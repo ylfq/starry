@@ -38,6 +38,14 @@ const props = defineProps<{
   connect: (from: string, to: string, input: string, output?: string) => ConnectOutcome
   compatiblePorts: (pending: PortRef) => Set<string>
   metrics?: CanvasLayoutMetrics
+  /** 允许的最小缩放倍率（默认 0.15；宿主可下调以接入低缩放 LOD 叠加层）。 */
+  minZoom?: number
+  /** 世界节点与连线层的整体不透明度（0..1，用于 LOD 平滑淡出）。 */
+  worldOpacity?: number
+  /** 为真时左键拖拽空白画布直接平移而非框选（适用于宏观漫游模式）。 */
+  panOnDrag?: boolean
+  /** 为真时禁用空白双击触发 `add` 事件。 */
+  disableDblclickAdd?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -86,6 +94,10 @@ const viewport = useViewport(
   metaById,
   node => positionOfNode(node),
   props.metrics ?? DEFAULT_LAYOUT_METRICS,
+  {
+    ...(props.minZoom !== undefined ? { minZoom: props.minZoom } : {}),
+    fitMinZoom: 0.24,
+  },
 )
 
 function anchor(port: PortRef): Point {
@@ -122,6 +134,7 @@ const dragCtrl = useCanvasDrag({
   metaById,
   selectedIds: () => props.selectedIds,
   metrics: props.metrics ?? DEFAULT_LAYOUT_METRICS,
+  panOnDrag: () => Boolean(props.panOnDrag),
   onSelect: id => emit('select', id),
   onSelectMany: (ids, primary) => emit('select-many', ids, primary),
   onMoveMany: updates => emit('move-many', updates),
@@ -157,12 +170,19 @@ watch(
 defineExpose({
   fit: viewport.fit,
   centerPoint: viewport.centerPoint,
+  setZoom: viewport.setZoom,
+  focusPoint: viewport.focusPoint,
   bounds: viewport.bounds,
   offset: viewport.offset,
   zoom: viewport.zoom,
   previewPosition: viewport.previewPosition,
   isRectVisible: viewport.isRectVisible,
 })
+
+const effectiveWorldOpacity = computed(() =>
+  props.worldOpacity === undefined ? 1 : Math.max(0, Math.min(1, props.worldOpacity)),
+)
+const worldInteractive = computed(() => effectiveWorldOpacity.value > 0.12)
 
 const wires = computed(() =>
   describeWires(props.graph.edges, metaById.value, props.adapter, anchor, gradientPrefix),
@@ -206,11 +226,12 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
     tabindex="0"
     aria-label="节点画布"
     :class="{
-      'hand-tool': dragCtrl.tool.value === 'hand' || dragCtrl.spaceDown.value,
+      'hand-tool': dragCtrl.tool.value === 'hand' || dragCtrl.spaceDown.value || Boolean(panOnDrag),
       dragging: dragCtrl.drag.value?.kind === 'pan',
       marqueeing: dragCtrl.drag.value?.kind === 'marquee' && dragCtrl.drag.value.moved,
       wiring: wiring.pending.value,
       'drop-active': !!drop.dropPreview.value,
+      'grid-hidden': effectiveWorldOpacity < 0.08,
     }"
     :style="{
       backgroundPosition: `${viewport.offset.value.x}px ${viewport.offset.value.y}px`,
@@ -224,7 +245,7 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
     @auxclick="$event.button === 1 && $event.preventDefault()"
     @pointerdown="dragCtrl.beginDrag($event)"
     @wheel="viewport.wheel"
-    @dblclick.self="emit('add')"
+    @dblclick.self="!disableDblclickAdd && emit('add')"
     @dragenter="drop.onDragOver"
     @dragover="drop.onDragOver"
     @dragleave="drop.onDragLeave"
@@ -232,8 +253,10 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
   >
     <div
       class="world"
+      :class="{ 'world-passive': !worldInteractive }"
       :style="{
         transform: `translate(${viewport.offset.value.x}px,${viewport.offset.value.y}px) scale(${viewport.zoom.value})`,
+        opacity: effectiveWorldOpacity,
       }"
     >
       <CanvasWireLayer
@@ -328,6 +351,18 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
 
     <div v-if="dragCtrl.marqueeStyle.value" class="selection-marquee" :style="dragCtrl.marqueeStyle.value" aria-hidden="true" />
 
+    <slot
+      name="overlay"
+      :bounds="viewport.bounds.value"
+      :offset="viewport.offset.value"
+      :zoom="viewport.zoom.value"
+      :meta-by-id="metaById"
+      :local="viewport.local"
+      :world="viewport.world"
+      :focus-point="viewport.focusPoint"
+      :fit="viewport.fit"
+    />
+
     <CanvasToolbar
       :tool="dragCtrl.tool.value"
       :zoom="viewport.zoom.value"
@@ -367,6 +402,9 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
   outline: 1px solid #76ccb1;
   outline-offset: -2px;
 }
+.graph-surface.grid-hidden {
+  background-image: none;
+}
 .world {
   position: absolute;
   left: 0;
@@ -374,6 +412,12 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
   width: 0;
   height: 0;
   transform-origin: 0 0;
+}
+.world.world-passive {
+  pointer-events: none;
+}
+.world.world-passive :deep(*) {
+  pointer-events: none !important;
 }
 .dragging,
 .dragging :deep(*) {

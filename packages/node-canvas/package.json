@@ -1,5 +1,6 @@
 {
   "name": "@starry/node-canvas",
+  "description": "零领域耦合的通用节点图拓扑核心与 Vue 3 可视化画布渲染引擎",
   "private": true,
   "version": "0.1.0",
   "type": "module",

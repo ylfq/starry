@@ -1,5 +1,6 @@
 {
   "name": "@starry/studio",
+  "description": "繁星（Starry）WebGPU 程序化纹理节点编辑器主体（WGSL 与 WebGPU 适配装配层）",
   "private": true,
   "version": "0.0.0",
   "type": "module",

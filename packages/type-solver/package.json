@@ -1,5 +1,6 @@
 {
   "name": "@starry/type-solver",
+  "description": "零领域耦合的高性能有限域多轴位掩码类型求解与按需单态化引擎",
   "private": true,
   "version": "0.1.0",
   "type": "module",

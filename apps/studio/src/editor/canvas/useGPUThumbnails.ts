@@ -34,6 +34,7 @@ export function useGPUThumbnails(
     offset: Ref<Point>
     zoom: Ref<number>
     previewPosition: (node: GNode) => Point
+    suspended?: Ref<boolean>
   },
 ) {
   const gpu = inject(gpuServiceKey)
@@ -45,6 +46,7 @@ export function useGPUThumbnails(
   let dprMedia: MediaQueryList | null = null
 
   function isVisible(nodeId: string): boolean {
+    if (viewport.suspended?.value) return false
     const node = nodesById.value.get(nodeId)
     if (!node) return false
     const { width, height } = viewport.bounds.value
@@ -109,7 +111,7 @@ export function useGPUThumbnails(
   )
 
   watch(
-    [() => viewport.offset.value, () => viewport.bounds.value, () => props.graph.nodes],
+    [() => viewport.offset.value, () => viewport.bounds.value, () => props.graph.nodes, () => viewport.suspended?.value],
     () => {
       for (const [id, canvas] of canvases) {
         if (!nodesById.value.has(id)) {

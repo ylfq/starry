@@ -78,6 +78,7 @@ const emit = defineEmits<{
 .canvas-tools,
 .cable-help {
   position: absolute;
+  z-index: 6;
   background: #212425;
   border: 1px solid #393d3e;
   box-shadow: 0 4px 14px #0003;
