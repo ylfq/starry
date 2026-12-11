@@ -1,0 +1,206 @@
+/**
+ * 节点图核心数据结构与编译器契约定义。
+ * 供图定义、类型推断、拓扑分析、着色器编译及编辑器画布共享。
+ */
+
+import type { MathType, MatrixType, ScalarType, VectorType } from '../math'
+import type { ConcreteBindings, GenericClause, TypeScheme } from '@starry/type-solver'
+import type { NodeInputs } from './compile/NodeInputs'
+import type { NodeOutput, ShaderOps } from './compile/ShaderOperations'
+
+/** 全局唯一的节点类型标识（每个概念节点对应唯一的 `kind`）。 */
+export type Kind = string
+
+/** 端口数据类型（直接复用 WGSL 数学类型集合）。 */
+export type PortType = MathType
+/** 节点本地可编辑参数值类型：标量数字、十六进制颜色字符串或向量/矩阵分量数组。 */
+export type ParamValue = number | string | number[]
+/** 节点参数键值对映射表。 */
+export type Params = Record<string, ParamValue>
+
+/** 节点实例模型：文档保存节点坐标、本地参数与默认签名；推断产生的视图与原节点共用 `id`。 */
+export interface GNode {
+  id: string
+  kind: Kind
+  x: number
+  y: number
+  params: Params
+  /** 是否在节点卡片上方显示独立 WebGPU 缩略图预览。 */
+  preview?: boolean
+  /** 多态节点的签名标识；省略时使用该节点的默认签名。 */
+  signature?: string
+  /** 仅保存用户在其他签名上编辑过的参数快照，切换回该签名时恢复。 */
+  overloadParams?: Partial<Record<string, Params>>
+}
+
+/** 节点间单向数据连线：从上游输出端口指向下游唯一输入端口。 */
+export interface Edge {
+  from: string
+  to: string
+  input: string
+  /** 单输出节点省略此字段；多输出节点用端口键（如 `x`/`y`/`z`/`w`、`f1`/`f2`/`cell`）指定来源通道。 */
+  output?: string
+}
+
+/** 完整节点图文档模型。 */
+export interface Graph {
+  nodes: GNode[]
+  edges: Edge[]
+}
+
+/** 端口与参数共用的基础字段元信息。 */
+interface Field {
+  key: string
+  label: string
+  description?: string | undefined
+}
+
+/** 标量滑块/拖拽数值参数描述。 */
+export interface RangeParam extends Field {
+  type: 'range'
+  valueType?: ScalarType
+  min: number
+  max: number
+  step: number
+  /** 软范围仅限制拖拽进度条区间，允许手动输入范围外的合法数值。 */
+  softRange?: boolean
+}
+
+/** RGB 十六进制颜色选择器参数描述。 */
+export interface ColorParam extends Field {
+  type: 'color'
+}
+
+/** 向量或方阵分量弹窗参数描述。 */
+export interface TupleParam extends Field {
+  type: 'tuple'
+  valueType: VectorType | MatrixType
+}
+
+/** 节点本地可编辑参数联合类型。 */
+export type Param = RangeParam | ColorParam | TupleParam
+
+/** 节点输入端口描述符。 */
+export interface InputPort extends Field {
+  type: PortType
+}
+
+/** 节点输出端口描述符。 */
+export interface OutputPort {
+  key?: string
+  label: string
+  type: PortType
+}
+
+/** 运算库弹窗与左侧快捷搜索的节点索引元数据。 */
+export interface NodeLibraryMeta {
+  /** 运算库中的展示名称（如 `'+'`、`'clamp'`、`'Split'`、`'Combine'`）。 */
+  name: string
+  /** 运算库分类名称（如 `'算术'`、`'组合与拆分'`、`'向量与几何'`）。 */
+  group: string
+  /** 是否属于「组合与拆分」组件类节点。 */
+  component?: boolean
+  /** 是否参与左侧「基础运算」快捷搜索结果（默认 `true`）。 */
+  quickSearch?: boolean
+  /** 附加搜索别名词条。 */
+  search?: string[]
+}
+
+/** 单态化后的具体端口签名（按需实例化并缓存，避免启动期预展开组合爆炸）。 */
+export interface NodeSignature {
+  id: string
+  label?: string
+  en?: string
+  inputs: InputPort[]
+  outputs: OutputPort[]
+  output: PortType | null
+  params: Param[]
+  defaults: Readonly<Params>
+  previewType?: PortType
+  pivot?: PortType
+  /** 对应的类 TS 泛型子句与具体类型参数绑定。 */
+  bindings: ConcreteBindings
+  compile?: NodeCompiler
+}
+
+/** 节点着色器编译上下文，屏蔽具体后端（TSL/WebGPU 或纯求值器）实现细节。 */
+export interface NodeCompileContext<T> {
+  node: GNode
+  signature: NodeSignature
+  uv: T
+  time: T
+  ops: ShaderOps<T>
+  inputs: NodeInputs<T>
+}
+
+/** 节点编译函数签名：返回单个原生强类型表达式或拆分多通道输出。 */
+export type NodeCompiler = <T>(ctx: NodeCompileContext<T>) => NodeOutput<T>
+
+/** 按需将一条泛型子句与具体绑定实例化为 `NodeSignature` 的工厂函数。 */
+export type MonomorphFactory = (
+  clause: GenericClause,
+  bindings: ConcreteBindings,
+  ports: {
+    inputs: readonly { key: string; type: PortType; laneIndex?: number }[]
+    outputs: readonly { key?: string; type: PortType; laneIndex?: number }[]
+  },
+  id: string,
+  pivot: PortType | undefined,
+) => NodeSignature
+
+/**
+ * 统一的多态节点定义契约。
+ * 节点直接声明类 TS 泛型类型方案 `scheme`，由类型推断引擎执行双向位掩码合一并按需单态化。
+ */
+export interface NodeDefinition {
+  kind: Kind
+  label: string
+  en: string
+  group: string
+  color: string
+  description?: string
+  /** 图标名称；省略时默认回退到 `kind`。 */
+  icon?: string
+  /** 节点声明的类 TS 泛型类型方案（唯一类型真相源）。 */
+  scheme: TypeScheme<PortType>
+  /** 默认具体签名（首态视图）。 */
+  defaultSignature: NodeSignature
+  /** 默认签名的便捷输入端口视图。 */
+  inputs: InputPort[]
+  /** 默认签名的便捷输出端口视图。 */
+  outputs: OutputPort[]
+  /** 默认签名的单输出类型（多输出或无输出节点为 `null`）。 */
+  output: PortType | null
+  /** 默认签名的便捷参数列表。 */
+  params: Param[]
+  /** 默认签名的参数默认值表。 */
+  defaults: Readonly<Params>
+  /** 是否包含多态泛型参数或多条重载子句。 */
+  isPolymorphic: boolean
+  /** 连线时是否允许按 `scheme` 自动推断并切换具体签名。 */
+  overloadable: boolean
+  /** 是否在右侧属性面板提供未连线时的默认维度/类型切换入口。 */
+  signatureSelectable?: boolean
+  /** 节点上方缩略图默认是否开启。 */
+  defaultPreview?: boolean
+  /** 卡片输出行显示的简短数学公式。 */
+  formula?: string
+  /** 是否依赖采样坐标（可按已连接的输入动态判断）。 */
+  spatial?: boolean | ((connectedInputs: ReadonlySet<string>) => boolean)
+  /** 是否直接依赖动画时钟。 */
+  animated?: boolean
+  /** 在无空间依赖且单标量输出时是否启用实时标量读数。 */
+  readout?: boolean
+  /** 默认预览值类型覆写（多输出拆分节点用于决定 RGB 预览映射方式）。 */
+  previewType?: PortType
+  /** 运算库索引元数据；省略表示不在运算库弹窗中展示。 */
+  library?: NodeLibraryMeta
+  /** 按具体绑定按需实例化并缓存 `NodeSignature`。 */
+  instantiate: (bindings: ConcreteBindings) => NodeSignature
+  /** 按持久化 `signatureId` 按需查找或实例化 `NodeSignature`。 */
+  resolveSignature: (signatureId?: string) => NodeSignature | null
+  /** 返回可供属性面板手选切换的全部候选具体签名。 */
+  selectableSignatures: () => readonly NodeSignature[]
+  /** 节点级默认编译实现（具体签名未覆写时使用）。 */
+  compile: NodeCompiler
+}

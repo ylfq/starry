@@ -1,0 +1,20 @@
+import { defineNode } from '../../NodeDefinitionFactory'
+import { scalarParam } from '../../ParamSpecs'
+import type { NodeDefinition } from '../../GraphTypes'
+
+export const valueNode: NodeDefinition = defineNode({
+  kind: 'value',
+  label: '数值',
+  en: 'Value',
+  group: '输入',
+  color: '#8db5a6',
+  description: '输出一个可编辑的标量常数。',
+  formula: 'float',
+  output: 'scalar',
+  readout: true,
+  wrapOutput: true,
+  params: [scalarParam('value', '数值', 0.5, -10, 10, '输出的标量常数值')],
+  compile({ inputs: { scalar } }) {
+    return scalar('value')
+  },
+})

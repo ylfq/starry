@@ -1,0 +1,33 @@
+/** 数学基础类型与结构特征模块统一导出入口。 */
+
+export {
+  arg,
+  argumentKeys,
+  components,
+  isScalarType,
+  laneCount,
+  laneType,
+  matrixIdentity,
+  matrixSize,
+  matrixTypes,
+  normalizeLane,
+  op,
+  scalarTypes,
+  scalarWgsl,
+  shortVector,
+  typeName,
+  unit,
+  validLane,
+  vectorTypes,
+  widths,
+  type MathInput,
+  type MathOptions,
+  type MathSpec,
+  type MathType,
+  type MatrixType,
+  type ScalarType,
+  type VectorType,
+  type WgslHelper,
+  type Width,
+} from './MathTypes'
+export { aggregateDistance, scalarLabel, typeTraits, type TypeTraits } from './TypeTraits'

@@ -1,0 +1,280 @@
+/* ============================================================================
+ * 响应式断点、低高度紧凑布局与系统减少动态偏好
+ * ============================================================================ */
+
+/* 超宽桌面端：适当放大侧栏间距与列表行高 */
+@media (min-width: 1550px) {
+  .preview-section,
+  .properties {
+    padding-left: 23px;
+    padding-right: 23px;
+  }
+  .library-item {
+    height: 38px;
+  }
+  .library-group + .library-group {
+    margin-top: 15px;
+  }
+}
+/* 中等桌面端（≤1100px）：收紧左右侧栏宽度 */
+@media (max-width: 1100px) {
+  .workbench {
+    grid-template-columns: 173px minmax(0, 1fr) 258px;
+  }
+  .panel-heading {
+    padding-left: 16px;
+  }
+  .preview-section,
+  .properties {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .workspace-head {
+    padding: 0 16px;
+  }
+  .graph-count {
+    font-size: 10px;
+  }
+  .topbar {
+    height: 58px;
+  }
+  .node-list {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .library-item {
+    height: 32px;
+  }
+  .search-field {
+    margin-left: 12px;
+    margin-right: 12px;
+  }
+}
+/* 紧凑平板端（≤880px）：隐藏节点计数与分隔线 */
+@media (max-width: 880px) {
+  .workbench {
+    grid-template-columns: 150px minmax(0, 1fr) 225px;
+  }
+  .preview-section,
+  .properties {
+    padding: 16px 11px;
+  }
+  .graph-count {
+    display: none;
+  }
+  .workspace-tools .separator {
+    display: none;
+  }
+  .segmented button {
+    padding: 0 5px;
+  }
+  .workspace-head {
+    min-height: 65px;
+  }
+}
+/* 移动端单面板切换模式（≤730px） */
+@media (max-width: 730px) {
+  .topbar {
+    padding: 0 12px;
+    gap: 10px;
+    height: 55px;
+  }
+  .brand {
+    padding-right: 10px;
+    gap: 7px;
+  }
+  .brand img {
+    width: 29px;
+    height: 29px;
+  }
+  .wordmark strong {
+    font-size: 19px;
+  }
+  .wordmark small {
+    font-size: 6px;
+    letter-spacing: 1.3px;
+  }
+  .breadcrumb {
+    gap: 0;
+  }
+  .breadcrumb > svg,
+  .breadcrumb > span,
+  .breadcrumb > i,
+  .saved,
+  .return-studio-button small {
+    display: none;
+  }
+  .view-tab {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .tab-count {
+    display: none;
+  }
+  .top-actions {
+    gap: 4px;
+  }
+  .export-button {
+    height: 32px;
+    padding: 0 9px;
+  }
+  .mobile-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    flex: none;
+    border-bottom: 1px solid var(--border);
+    background: #191d1b;
+    height: 43px;
+  }
+  .mobile-tabs button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    color: #a5b1a9;
+    font-size: 12px;
+  }
+  .mobile-tabs button.active {
+    color: var(--mint);
+    box-shadow: inset 0 -2px var(--mint);
+  }
+  .workbench {
+    display: block;
+    position: relative;
+  }
+  .workbench > .workspace,
+  .workbench > .library-panel,
+  .workbench > .inspector-panel {
+    height: 100%;
+  }
+  .workbench:not([data-mobile='graph']) > .workspace,
+  .workbench:not([data-mobile='library']) > .library-panel,
+  .workbench:not([data-mobile='inspector']) > .inspector-panel {
+    display: none;
+  }
+  .workspace-head {
+    min-height: 62px;
+  }
+  .workspace-head h1 {
+    font-size: 18px;
+  }
+  .graph-count {
+    display: block;
+  }
+  .workspace-tools .separator {
+    display: block;
+  }
+  .library-panel,
+  .inspector-panel {
+    border: 0;
+  }
+  .library-panel .library-item {
+    height: 40px;
+  }
+  .library-group + .library-group {
+    margin-top: 4px;
+  }
+  .help-link {
+    min-height: 42px;
+  }
+  .statusbar {
+    height: 24px;
+    padding: 0 10px;
+  }
+  .status-foot-code {
+    display: none !important;
+  }
+  .right-status i {
+    display: none !important;
+  }
+  .inspector-panel {
+    display: block;
+    overflow-y: auto;
+  }
+  .preview-section,
+  .properties {
+    padding: 20px;
+  }
+  .preview-frame {
+    max-height: 45vh;
+    aspect-ratio: 1.25;
+  }
+  .expanded .preview-frame {
+    max-height: none;
+  }
+  .segmented button {
+    height: 28px;
+    padding: 0 10px;
+  }
+  .parameter {
+    margin-top: 16px;
+  }
+  .icon-button {
+    width: 34px;
+    height: 34px;
+  }
+  .toast {
+    width: max-content;
+    max-width: 90vw;
+    bottom: 32px;
+  }
+  .preview-section.expanded {
+    inset: 4vh 3vw;
+  }
+  .group-head {
+    min-height: 34px;
+  }
+  .panel-heading {
+    padding-top: 16px;
+  }
+  .search-field {
+    height: 38px;
+  }
+}
+/* 矮屏桌面端（高度 ≤680px）：压缩垂直留白 */
+@media (max-height: 680px) and (min-width: 731px) {
+  .workspace-head {
+    min-height: 60px;
+  }
+  .panel-heading,
+  .preview-section,
+  .properties {
+    padding-top: 13px;
+  }
+  .topbar {
+    height: 52px;
+  }
+  .library-item {
+    height: 28px;
+  }
+  .library-group + .library-group {
+    margin-top: 4px;
+  }
+  .preview-frame {
+    aspect-ratio: 1.5;
+  }
+  .statusbar {
+    height: 23px;
+  }
+}
+/* 矮屏移动端（高度 ≤500px） */
+@media (max-height: 500px) and (max-width: 730px) {
+  .workspace-head {
+    min-height: 47px;
+  }
+  .workspace-head .eyebrow {
+    display: none;
+  }
+}
+/* 尊重系统「减弱动态效果」无障碍偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *:before,
+  *:after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

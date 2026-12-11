@@ -1,0 +1,152 @@
+/* ============================================================================
+ * 底部状态栏、全局提示气泡与多功能模态对话框
+ * ============================================================================ */
+.statusbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 27px;
+  padding: 0 17px;
+  border-top: 1px solid var(--border);
+  background: #16191a;
+  color: #98a39c;
+  font: 10px var(--mono);
+  gap: 2px;
+}
+.statusbar span {
+  gap: 7px;
+}
+.status-caption {
+  color: #aec6b5;
+}
+.statusbar i {
+  height: 10px;
+}
+.right-status {
+  margin-left: auto;
+}
+.status-foot-code {
+  font-size: 9px;
+  letter-spacing: 0.9px;
+}
+/* 悬浮提示 Toast 与原生 <dialog> 对话框 */
+.toast {
+  position: fixed;
+  bottom: 43px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  background: #27382e;
+  color: #d9f3e3;
+  border: 1px solid #587561;
+  border-radius: 6px;
+  padding: 9px 14px;
+  box-shadow: 0 4px 18px #0007;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  pointer-events: none;
+}
+.dialog {
+  border: 1px solid #414a43;
+  background: #202523;
+  color: #e1e8e2;
+  border-radius: 10px;
+  box-shadow: 0 20px 80px #0008;
+  width: min(385px, calc(100vw - 30px));
+  padding: 0;
+}
+.dialog::backdrop {
+  background: #090c0bd1;
+}
+.dialog-inner {
+  padding: 23px;
+}
+.dialog-inner header,
+.document-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.dialog-inner h2 {
+  font-size: 19px;
+  margin-top: 6px;
+}
+.dialog-inner p {
+  font-size: 12px;
+  line-height: 1.8;
+  color: #b4c0b6;
+  margin: 13px 0;
+}
+.shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid #353d37;
+  padding: 8px 0;
+  font-size: 12px;
+}
+.dialog-resolution {
+  justify-content: space-between;
+  font-size: 12px;
+  margin: 15px 0;
+}
+.dialog-resolution select {
+  appearance: auto;
+  padding-right: 8px;
+}
+.dialog-choice {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  background: #2b332d;
+  border: 1px solid #414d44;
+  border-radius: 5px;
+  padding: 12px;
+  margin-top: 8px;
+  color: #c3e9cf;
+}
+.dialog-choice span {
+  flex: 1;
+}
+.dialog-choice strong,
+.dialog-choice small {
+  display: block;
+}
+.dialog-choice strong {
+  font-size: 13px;
+  color: #e3ebe5;
+}
+.dialog-choice small {
+  font-size: 10px;
+  color: #b0beb3;
+  margin-top: 4px;
+}
+.rename-label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  margin: 20px 0;
+}
+.rename-label input {
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid #485249;
+  background: #171b18;
+  border-radius: 5px;
+  color: inherit;
+}
+.document-controls button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid #414a43;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.mobile-tabs {
+  display: none;
+}

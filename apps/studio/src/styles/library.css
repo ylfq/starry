@@ -1,0 +1,89 @@
+/* ============================================================================
+ * 节点库双列运算快捷区、WGSL 运算库入口与搜索结果样式
+ * ============================================================================ */
+
+/* 基础运算与组合拆分双列紧凑网格 */
+.math-group .group-items {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 4px;
+  margin: 2px 4px;
+}
+.math-group .library-item {
+  height: 29px;
+  gap: 5px;
+  padding: 0 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.math-group .kind-icon {
+  width: 21px;
+  height: 21px;
+  border-radius: 4px;
+}
+.math-group .kind-icon svg {
+  width: 13px;
+  height: 13px;
+}
+.math-group .item-add {
+  display: none;
+}
+
+/* WGSL 运算库入口按钮与快捷检索项 */
+.browse-math,
+.math-result {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  grid-column: 1 / -1;
+  border-radius: 5px;
+  color: #d8cfea;
+  text-align: left;
+  min-width: 0;
+}
+.browse-math {
+  padding: 7px 9px;
+  border: 1px solid #474352;
+  background: #302e37;
+  font-size: 12px;
+}
+.browse-math span:last-child {
+  margin-left: auto;
+}
+.browse-math:hover,
+.math-result:hover {
+  background: #3a3544;
+}
+.math-result {
+  padding: 5px 10px;
+  font: 11px var(--mono);
+  overflow-wrap: anywhere;
+}
+.node-description {
+  overflow-wrap: anywhere;
+}
+.tuple-dialog,
+.math-dialog {
+  margin: auto;
+}
+
+/* 运算快捷区响应式适配 */
+@media (min-width: 731px) and (max-width: 990px) {
+  .math-group .group-items {
+    margin: 2px 0;
+    gap: 2px;
+  }
+  .math-group .library-item {
+    gap: 3px;
+    padding: 0 2px;
+  }
+  .math-group .kind-icon {
+    width: 18px;
+    height: 20px;
+  }
+}
+@media (max-width: 730px) {
+  .math-group .library-item {
+    min-height: 38px;
+    padding-left: 10px;
+  }
+}

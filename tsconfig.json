@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/type-solver" },
+    { "path": "./packages/node-canvas" },
+    { "path": "./apps/studio" }
+  ]
+}

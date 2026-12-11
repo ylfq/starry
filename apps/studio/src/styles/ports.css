@@ -1,0 +1,86 @@
+/* ============================================================================
+ * 端口类型全局悬停提示浮层与画布标题类型图例
+ * ============================================================================ */
+.graph-port-tip {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  display: grid;
+  gap: 3px;
+  max-width: calc(100vw - 12px);
+  padding: 7px 10px;
+  background: #1f2725;
+  border: 1px solid #46564f;
+  border-radius: 5px;
+  box-shadow: 0 4px 16px #0006;
+  color: #dce7df;
+  font:
+    11px/1.45 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+}
+.graph-port-tip strong {
+  font-size: 10px;
+  font-weight: 550;
+  color: #acb9b0;
+}
+.graph-port-tip > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.graph-port-tip code {
+  font: 10px/1.2 var(--mono);
+  color: var(--type-color);
+  background: color-mix(in srgb, var(--type-color) 14%, #1b1e20);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+/* 画布标题栏中的端口类型图例 */
+.canvas-heading-line {
+  display: flex;
+  align-items: baseline;
+  gap: 15px;
+}
+.port-legend {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 0;
+  padding: 0 0 0 13px;
+  border-left: 1px solid var(--border);
+  list-style: none;
+}
+.port-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 10px/1.2 var(--mono);
+  color: #bac4bd;
+}
+.port-legend i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--type-color);
+  flex: none;
+}
+@media (max-width: 990px) {
+  .canvas-heading .eyebrow {
+    display: none;
+  }
+  /* 画布标题栏中的端口类型图例 */
+.canvas-heading-line {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .canvas-heading-line h1 {
+    margin: 0;
+  }
+  .port-legend {
+    border: 0;
+    padding: 0;
+    gap: 10px;
+  }
+}

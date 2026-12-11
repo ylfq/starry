@@ -1,0 +1,9 @@
+/* 全局样式入口：按层叠优先级依次加载主题令牌、布局、检查器、对话框与响应式规则；组件内部细节由各 SFC 局部样式维护。 */
+@import './styles/base.css';
+@import './styles/workspace.css';
+@import './styles/inspector.css';
+@import './styles/dialogs.css';
+@import './styles/responsive.css';
+@import './styles/playback.css';
+@import './styles/ports.css';
+@import './styles/library.css';
