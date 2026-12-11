@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify package boundaries
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs'
+          import path from 'node:path'
+
+          const checks = [
+            { dir: 'packages/type-solver/src', forbidden: ['@starry/node-canvas', '@starry/studio', 'three', 'vue'] },
+            { dir: 'packages/node-canvas/src', forbidden: ['@starry/type-solver', '@starry/studio', 'three'] },
+          ]
+
+          function walk(dir) {
+            return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+              const full = path.join(dir, entry.name)
+              return entry.isDirectory() ? walk(full) : [full]
+            })
+          }
+
+          for (const { dir, forbidden } of checks) {
+            for (const file of walk(dir)) {
+              const text = fs.readFileSync(file, 'utf8')
+              for (const mod of forbidden) {
+                const escaped = mod.replace('/', '\\/')
+                const re = new RegExp(`(?:from|import)\\s*['"]${escaped}(?:['"/])`)
+                if (re.test(text)) {
+                  console.error(`Boundary violation in ${file}: forbidden import "${mod}"`)
+                  process.exit(1)
+                }
+              }
+            }
+          }
+          console.log('Package boundary check passed.')
+          EOF
+
+      - name: Typecheck monorepo
+        run: pnpm typecheck
+
+      - name: Build studio
+        run: pnpm --filter @starry/studio build
