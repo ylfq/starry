@@ -13,21 +13,41 @@ import {
 } from '../core/LayoutEngine'
 import type { Point } from '../core/WirePath'
 
+/** 视口缩放边界配置。 */
+export interface ViewportZoomBounds {
+  readonly minZoom?: number | undefined
+  readonly maxZoom?: number | undefined
+  readonly fitMinZoom?: number | undefined
+}
+
 /** 视口状态与坐标换算句柄。 */
 export type ViewportController<TNode extends BaseGraphNode = BaseGraphNode> = ReturnType<typeof useViewport<TNode>>
 
-/** 管理画布容器尺寸观测、平移偏移、指针锚定缩放、矩形可见性判断与 `fit()` 自动居中。 */
+/** 管理画布容器尺寸观测、平移偏移、指针锚定缩放、平滑聚焦、矩形可见性判断与 `fit()` 自动居中。 */
 export function useViewport<TNode extends BaseGraphNode>(
   surface: Ref<HTMLElement | undefined>,
   nodes: () => readonly TNode[],
   metaById: ComputedRef<Map<string, NodeRenderMeta>>,
   position: (node: TNode) => Point,
   metrics: CanvasLayoutMetrics = DEFAULT_LAYOUT_METRICS,
+  zoomBounds: ViewportZoomBounds = {},
 ) {
+  const minZoom = zoomBounds.minZoom ?? 0.15
+  const maxZoom = zoomBounds.maxZoom ?? 2
+  const fitMinZoom = zoomBounds.fitMinZoom ?? Math.max(0.15, minZoom)
   const bounds = ref({ width: 0, height: 0 })
   const offset = ref<Point>({ x: 0, y: 0 })
   const zoom = ref(1)
   let observer: ResizeObserver | undefined
+  let animFrame = 0
+
+  /** 取消正在进行的视口过渡动画（用户滚轮或拖拽时立刻接管）。 */
+  function cancelAnimation(): void {
+    if (animFrame) {
+      cancelAnimationFrame(animFrame)
+      animFrame = 0
+    }
+  }
 
   /** 计算指定节点上方居中预览框的世界坐标。 */
   function previewPosition(node: TNode): Point {
@@ -78,10 +98,55 @@ export function useViewport<TNode extends BaseGraphNode>(
 
   /** 以指定局部锚点为中心设置缩放倍率，确保缩放前后锚点下方世界坐标不动。 */
   function setZoom(next: number, pivot: Point = { x: bounds.value.width / 2, y: bounds.value.height / 2 }): void {
+    cancelAnimation()
     const fixed = world(pivot)
-    const scale = Math.min(2, Math.max(0.15, next))
+    const scale = Math.min(maxZoom, Math.max(minZoom, next))
     offset.value = { x: pivot.x - fixed.x * scale, y: pivot.y - fixed.y * scale }
     zoom.value = scale
+  }
+
+  /** 将视口平滑过渡并聚焦到指定世界坐标点与目标缩放倍率（尊重系统减少动态效果偏好）。 */
+  function focusPoint(worldPt: Point, targetZoom = 1, durationMs = 360): void {
+    cancelAnimation()
+    const { width, height } = bounds.value
+    if (!width || !height) return
+    const clampedZoom = Math.min(maxZoom, Math.max(minZoom, targetZoom))
+    const targetOffset: Point = {
+      x: width / 2 - worldPt.x * clampedZoom,
+      y: height / 2 - worldPt.y * clampedZoom,
+    }
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+    if (reduced || durationMs <= 0) {
+      zoom.value = clampedZoom
+      offset.value = targetOffset
+      return
+    }
+    const startZoom = zoom.value
+    const startOffset = { ...offset.value }
+    const startTime = performance.now()
+    const logStart = Math.log(startZoom)
+    const logEnd = Math.log(clampedZoom)
+    // 以世界中心点做对数缩放插值，保持视觉缩放速率恒定流畅
+    const startCenter = world({ x: width / 2, y: height / 2 })
+
+    const step = (now: number) => {
+      const rawT = Math.min(1, (now - startTime) / durationMs)
+      const t = 1 - Math.pow(1 - rawT, 3)
+      const curZoom = Math.exp(logStart + (logEnd - logStart) * t)
+      const cx = startCenter.x + (worldPt.x - startCenter.x) * t
+      const cy = startCenter.y + (worldPt.y - startCenter.y) * t
+      zoom.value = curZoom
+      offset.value =
+        rawT >= 1
+          ? targetOffset
+          : {
+              x: width / 2 - cx * curZoom + (startOffset.x - (width / 2 - startCenter.x * startZoom)) * (1 - t),
+              y: height / 2 - cy * curZoom + (startOffset.y - (height / 2 - startCenter.y * startZoom)) * (1 - t),
+            }
+      if (rawT < 1) animFrame = requestAnimationFrame(step)
+      else animFrame = 0
+    }
+    animFrame = requestAnimationFrame(step)
   }
 
   /** 计算所有节点卡片及其已展开预览框的联合世界包围盒。 */
@@ -108,8 +173,9 @@ export function useViewport<TNode extends BaseGraphNode>(
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
   })
 
-  /** 自适应缩放并居中显示整张节点图（同时计入实际 SVG `.wire-visible` 曲线边界）。 */
-  function fit(): void {
+  /** 自适应缩放并居中显示整张节点图（同时计入实际 SVG `.wire-visible` 曲线边界；支持平滑动画过渡）。 */
+  function fit(animate = false): void {
+    cancelAnimation()
     const { width, height } = bounds.value
     if (!width || !height) return
     const cards = extent.value
@@ -129,10 +195,15 @@ export function useViewport<TNode extends BaseGraphNode>(
     const marginX = width < 550 ? 16 : 33
     const usableHeight = Math.max(110, height - 75)
     const scale = Math.max(
-      0.15,
+      fitMinZoom,
       Math.min(1.12, (width - 2 * marginX) / graphWidth, (usableHeight - 32) / graphHeight),
     )
-    zoom.value = Math.abs(1 - scale) < 0.07 ? Math.min(1, scale) : scale
+    const targetZoom = Math.abs(1 - scale) < 0.07 ? Math.min(1, scale) : scale
+    if (animate) {
+      focusPoint({ x: (left + right) * 0.5, y: (top + bottom) * 0.5 }, targetZoom, 380)
+      return
+    }
+    zoom.value = targetZoom
     offset.value = {
       x: (width - graphWidth * zoom.value) / 2 - left * zoom.value,
       y: (usableHeight - graphHeight * zoom.value) / 2 - top * zoom.value + 12,
@@ -142,6 +213,7 @@ export function useViewport<TNode extends BaseGraphNode>(
   /** 处理画布滚轮事件：默认指针中心缩放，按住 Shift 平移。 */
   function wheel(event: WheelEvent): void {
     event.preventDefault()
+    cancelAnimation()
     if (event.shiftKey) {
       offset.value = { x: offset.value.x - event.deltaY, y: offset.value.y - event.deltaX }
       return
@@ -163,7 +235,10 @@ export function useViewport<TNode extends BaseGraphNode>(
       observer.observe(surface.value)
     }
   })
-  onBeforeUnmount(() => observer?.disconnect())
+  onBeforeUnmount(() => {
+    cancelAnimation()
+    observer?.disconnect()
+  })
 
   return {
     bounds,
@@ -173,6 +248,8 @@ export function useViewport<TNode extends BaseGraphNode>(
     world,
     centerPoint,
     setZoom,
+    focusPoint,
+    cancelAnimation,
     fit,
     wheel,
     previewPosition,

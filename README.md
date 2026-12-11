@@ -67,9 +67,9 @@ pnpm dev
 
 仓库采用 pnpm workspace 对称 Monorepo 组织，拆分为两个零领域耦合的通用子包与一个载入 WGSL/WebGPU 适配的编辑器主体：
 
-- `packages/type-solver`（`@starry/type-solver`）：零运行时依赖的通用有限域多轴位掩码类型求解包。包含领域规则预编译查找表（`CompiledDomain`）、可配置类 TS 泛型签名解析器（`SignatureParser`）、位掩码合一器（`BitmaskUnifier`）、Kahn 拓扑前向求解器（`GraphTypeSolver`）、下游子图增量兼容端口探测器（`IncrementalCompat`）以及按需单态化双索引缓存（`PolymorphicRegistry`）。
-- `packages/node-canvas`（`@starry/node-canvas`）：仅依赖 Vue 3 的通用节点图核心与画布渲染子包。`core/` 提供零 Vue 依赖的图模型、拓扑索引、贝塞尔连线与布局引擎；画布组件（`GraphCanvas`、`CanvasNodeCard`、`CanvasWireLayer`、`CanvasToolbar`、`ScrubNumberField`）通过 `CanvasAdapter` 与具名插槽接入宿主领域表现。
-- `apps/studio`（`@starry/studio`）：繁星（Starry）编辑器主体。
+- [`packages/type-solver`](./packages/type-solver/README.md)（`@starry/type-solver`）：零运行时依赖的通用有限域多轴位掩码类型求解包。包含领域规则预编译查找表（`CompiledDomain`）、可配置类 TS 泛型签名解析器（`SignatureParser`）、位掩码合一器（`BitmaskUnifier`）、Kahn 拓扑前向求解器（`GraphTypeSolver`）、下游子图增量兼容端口探测器（`IncrementalCompat`）以及按需单态化双索引缓存（`PolymorphicRegistry`）。
+- [`packages/node-canvas`](./packages/node-canvas/README.md)（`@starry/node-canvas`）：仅依赖 Vue 3 的通用节点图核心与画布渲染子包。`core/` 提供零 Vue 依赖的图模型、拓扑索引、贝塞尔连线与布局引擎；画布组件（`GraphCanvas`、`CanvasNodeCard`、`CanvasWireLayer`、`CanvasToolbar`、`ScrubNumberField`）通过 `CanvasAdapter` 与具名插槽接入宿主领域表现。
+- [`apps/studio`](./apps/studio/README.md)（`@starry/studio`）：繁星（Starry）编辑器主体。
   - `src/adapters/`：`wgslTypeDomain.ts` 向 `@starry/type-solver` 载入 19 种 WGSL 数学类型、隐式转换矩阵、全标量输入守卫与中文诊断；`wgslCanvasAdapter.ts` 向 `@starry/node-canvas` 载入 19 色端口样式、布局宽度与泛型悬浮提示。
   - `src/math/`：定义 WGSL 数值类型、通道工具与正交特征距离。
   - `src/graph/`：管理 WGSL 节点契约、多态工厂（`NodeDefinitionFactory`、`TypedMathNodeFactory`、`NoiseNodeFactory`）、全量运算/噪声/变换节点库、图推断桥接（`GraphInference`）与 `compile/` 着色器编译。

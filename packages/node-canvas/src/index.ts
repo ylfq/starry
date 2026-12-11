@@ -29,7 +29,7 @@ export {
   type WireColorPair,
 } from './composables/WireConnections'
 
-export { useViewport, type ViewportController } from './composables/useViewport'
+export { useViewport, type ViewportController, type ViewportZoomBounds } from './composables/useViewport'
 export { useCanvasDrag, type CanvasDrag, type CanvasDragOptions } from './composables/useCanvasDrag'
 export { useCanvasWiring, type CanvasWiringOptions, type PortVisualStates } from './composables/useCanvasWiring'
 export { useCanvasDrop, type DropPreview } from './composables/useCanvasDrop'

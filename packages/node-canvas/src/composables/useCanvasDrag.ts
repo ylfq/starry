@@ -55,6 +55,7 @@ export interface CanvasDragOptions<TNode extends BaseGraphNode = BaseGraphNode> 
   metaById: ComputedRef<Map<string, NodeRenderMeta>>
   selectedIds: () => ReadonlySet<string>
   metrics?: CanvasLayoutMetrics
+  panOnDrag?: () => boolean
   onSelect: (id: string) => void
   onSelectMany: (ids: readonly string[], primary?: string) => void
   onMoveMany: (updates: readonly { id: string; x: number; y: number }[]) => void
@@ -117,6 +118,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
 
     if (event.button === 1) {
       if (element.closest('.canvas-tools')) return
+      options.viewport.cancelAnimation()
       if (document.activeElement instanceof HTMLElement && document.activeElement !== options.surface.value) {
         document.activeElement.blur()
       }
@@ -137,7 +139,8 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     }
     options.onClearWire()
 
-    if (tool.value === 'hand' || spaceDown.value) {
+    if (tool.value === 'hand' || spaceDown.value || (!node && options.panOnDrag?.())) {
+      options.viewport.cancelAnimation()
       drag.value = {
         kind: 'pan',
         pointerId: event.pointerId,
