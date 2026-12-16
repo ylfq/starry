@@ -1,3 +1,4 @@
+import { splitOutput } from '../../compile/ShaderOperations'
 import { defineNode } from '../../NodeDefinitionFactory'
 import type { NodeDefinition } from '../../GraphTypes'
 
@@ -7,11 +8,23 @@ export const uvNode: NodeDefinition = defineNode({
   en: 'UV Coordinates',
   group: '输入',
   color: '#6fa8d2',
-  description: '提供 [0, 1] 范围的二维采样坐标。配合「变换矩阵」与「坐标变换」节点可实现位移、旋转与缩放。',
-  output: 'uv',
+  description:
+    '多插槽直接输出网格顶点的 UV 0..3 纹理映射坐标通道（底层直接复用内置 Attribute uv / uv1..3 数据源）以及点精灵 PointUV。',
+  outputs: [
+    { key: 'uv0', label: 'UV 0', type: 'uv' },
+    { key: 'uv1', label: 'UV 1', type: 'uv' },
+    { key: 'uv2', label: 'UV 2', type: 'uv' },
+    { key: 'uv3', label: 'UV 3', type: 'uv' },
+    { key: 'pointUV', label: 'PointUV', type: 'uv' },
+  ],
+  previewType: 'uv',
   spatial: true,
-  wrapOutput: true,
-  compile({ uv }) {
-    return uv
+  compile({ ops }) {
+    const uv0 = ops.let(ops.attribute('builtin:attr:uv', 'uv'))
+    const uv1 = ops.let(ops.attribute('builtin:attr:uv1', 'uv'))
+    const uv2 = ops.let(ops.attribute('builtin:attr:uv2', 'uv'))
+    const uv3 = ops.let(ops.attribute('builtin:attr:uv3', 'uv'))
+    const pointUV = ops.let(ops.builtin('pointUV'))
+    return splitOutput(uv0, { uv0, uv1, uv2, uv3, pointUV })
   },
 })

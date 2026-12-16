@@ -32,7 +32,36 @@ interface LibraryGroup {
 const entry = (kind: Kind): LibraryEntry => ({ key: kind, kind })
 
 const libraryGroups: LibraryGroup[] = [
-  { name: '输入', en: 'INPUT', items: ['uv', 'value', 'time'].map(entry) },
+  { name: '输入', en: 'INPUT', items: ['uv', 'value', 'time', 'uniform'].map(entry) },
+  {
+    name: '几何与视角',
+    en: 'GEOMETRY',
+    items: [
+      'position',
+      'normal',
+      'tangent',
+      'cameraInfo',
+      'fresnel',
+      'frontFacing',
+      'vertexColor',
+      'vertexIndex',
+      'attribute',
+      'varying',
+    ].map(entry),
+  },
+  {
+    name: '坐标变换',
+    en: 'SPACE',
+    items: [
+      'localToWorld',
+      'worldToLocal',
+      'localToView',
+      'worldToView',
+      'viewToWorld',
+      'toClipSpace',
+      'tangentTransform',
+    ].map(entry),
+  },
   { name: '变换', en: 'TRANSFORM', items: ['transformMatrix', 'transform'].map(entry) },
   {
     name: componentGroup,
@@ -49,8 +78,33 @@ const libraryGroups: LibraryGroup[] = [
     en: 'NOISE',
     items: ['whiteNoise', 'valueNoise', 'perlinNoise', 'simplexNoise', 'voronoiNoise'].map(entry),
   },
-  { name: '颜色处理', en: 'COLOR', items: ['ramp', 'mix', 'multiply'].map(entry) },
-  { name: '输出', en: 'OUTPUT', items: [entry('output')] },
+  { name: '颜色处理', en: 'COLOR', items: ['ramp', 'mix', 'multiply', 'hsv'].map(entry) },
+  {
+    name: '材质与纹理',
+    en: 'MATERIAL',
+    items: [
+      'mapRange',
+      'heightToNormal',
+      'normalBlend',
+      'parallaxUV',
+      'triplanarCoord',
+      'triplanarBlend',
+      'imageTexture',
+    ].map(entry),
+  },
+  {
+    name: '材质着色',
+    en: 'SHADERS',
+    items: [
+      'basicMaterial',
+      'lambertMaterial',
+      'phongMaterial',
+      'toonMaterial',
+      'standardMaterial',
+      'physicalMaterial',
+    ].map(entry),
+  },
+  { name: '输出', en: 'OUTPUT', items: ['output', 'materialOutput', 'mrtOutput', 'vertexOutput'].map(entry) },
 ]
 
 const componentItems = mathItems.filter(item => item.component)

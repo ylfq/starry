@@ -28,5 +28,4 @@ export const combineMatrixNode: NodeDefinition = defineTypedMathNode({
     description: `输出方阵的第 ${laneIndex + 1} 列向量`,
     default: unit(width as Width, laneIndex),
   }),
-  wgsl: ({ outWgsl, inputs }) => `${outWgsl}(${inputs.map(p => p.key).join(', ')})`,
 })

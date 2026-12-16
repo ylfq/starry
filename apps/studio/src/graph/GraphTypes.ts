@@ -13,8 +13,8 @@ export type Kind = string
 
 /** 端口数据类型（直接复用 WGSL 数学类型集合）。 */
 export type PortType = MathType
-/** 节点本地可编辑参数值类型：标量数字、十六进制颜色字符串或向量/矩阵分量数组。 */
-export type ParamValue = number | string | number[]
+/** 节点本地可编辑参数值类型：标量数字、十六进制颜色/枚举字符串、布尔开关或向量/矩阵分量数组。 */
+export type ParamValue = number | string | number[] | boolean
 /** 节点参数键值对映射表。 */
 export type Params = Record<string, ParamValue>
 
@@ -27,6 +27,8 @@ export interface GNode {
   params: Params
   /** 是否在节点卡片上方显示独立 WebGPU 缩略图预览。 */
   preview?: boolean
+  /** 节点卡片缩略图几何映射模式覆写；省略时自动区分（材质节点及下游混合默认球面，其余常规节点默认平面）。 */
+  previewShape?: 'plane' | 'sphere'
   /** 多态节点的签名标识；省略时使用该节点的默认签名。 */
   signature?: string
   /** 仅保存用户在其他签名上编辑过的参数快照，切换回该签名时恢复。 */
@@ -53,6 +55,12 @@ interface Field {
   key: string
   label: string
   description?: string | undefined
+  /** 属性面板分组名称（供复杂材质节点按物理层归组折叠展示）。 */
+  section?: string | undefined
+  /** 是否同时生成左侧可连线输入端口（数值/颜色/元组默认 `true`；枚举/布尔/资产默认 `false`）。 */
+  port?: boolean | undefined
+  /** 是否属于影响着色器结构或管线状态的编译期配置（纳入 `subgraphKey` 触发后台重编译）。 */
+  compileTime?: boolean | undefined
 }
 
 /** 标量滑块/拖拽数值参数描述。 */
@@ -64,6 +72,8 @@ export interface RangeParam extends Field {
   step: number
   /** 软范围仅限制拖拽进度条区间，允许手动输入范围外的合法数值。 */
   softRange?: boolean
+  /** 为真时将「参数值是否大于 0」纳入结构缓存键；保持 0 时裁剪高开销分支，大于 0 后走 Uniform 平滑更新。 */
+  compileOnNonZero?: boolean | undefined
 }
 
 /** RGB 十六进制颜色选择器参数描述。 */
@@ -77,8 +87,40 @@ export interface TupleParam extends Field {
   valueType: VectorType | MatrixType
 }
 
+/** 离散枚举选项条目。 */
+export interface EnumOption {
+  readonly value: string
+  readonly label: string
+}
+
+/** 离散枚举选择器参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */
+export interface EnumParam extends Field {
+  type: 'enum'
+  options: readonly EnumOption[]
+  segmented?: boolean
+}
+
+/** 布尔开关参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */
+export interface BooleanParam extends Field {
+  type: 'boolean'
+}
+
+/** 位图贴图资产引用参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */
+export interface AssetParam extends Field {
+  type: 'asset'
+}
+
+/** 文本或着色器标识符名称参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */
+export interface StringParam extends Field {
+  type: 'string'
+  placeholder?: string | undefined
+  maxLength?: number | undefined
+  /** 为真时按 WGSL / TSL 变量标识符规范（字母/下划线开头，含字母数字下划线）规整输入。 */
+  identifier?: boolean | undefined
+}
+
 /** 节点本地可编辑参数联合类型。 */
-export type Param = RangeParam | ColorParam | TupleParam
+export type Param = RangeParam | ColorParam | TupleParam | EnumParam | BooleanParam | AssetParam | StringParam
 
 /** 节点输入端口描述符。 */
 export interface InputPort extends Field {

@@ -13,5 +13,4 @@ export const castBoolNode: NodeDefinition = defineTypedMathNode({
   search: ['构造与转换', '类型转换', 'cast', '转为 bool', 'bool'],
   types: ['<N extends GenDim, T extends Num>(a: gen<N, T>): gen<N, bool>'],
   params: { a: { default: 1 } },
-  wgsl: ({ outWgsl }) => `${outWgsl}(a)`,
 })

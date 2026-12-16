@@ -1,6 +1,5 @@
-import { components } from '../../../../math'
 import type { NodeDefinition } from '../../../GraphTypes'
-import { packingMathGroup, shaderPart } from '../MathNodeConstants'
+import { packingMathGroup } from '../MathNodeConstants'
 import { defineTypedMathNode } from '../TypedMathNodeFactory'
 
 export const unpack4xU8Node: NodeDefinition = defineTypedMathNode({
@@ -10,5 +9,4 @@ export const unpack4xU8Node: NodeDefinition = defineTypedMathNode({
   group: packingMathGroup,
   types: ['(a: u32): vec<4, u32>'],
   params: { a: { default: 0x04030201 } },
-  wgsl: `vec4<u32>(${components.map((_, i) => shaderPart(i, 8, false)).join(', ')})`,
 })

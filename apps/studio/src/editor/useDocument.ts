@@ -4,6 +4,7 @@
  */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { pruneAssetBlobsOnStartup } from '../gpu'
 import { defaultGraph } from '../graph'
 import { parseDocument, type DocumentState } from './DocumentCodec'
 
@@ -92,6 +93,7 @@ export function useDocument() {
 
   onMounted(() => {
     persist()
+    void pruneAssetBlobsOnStartup(Object.keys(doc.value.assets ?? {}))
     window.addEventListener('pagehide', persist)
     window.addEventListener('pointerdown', endTransaction, true)
   })

@@ -6,8 +6,20 @@
  */
 
 import { computed } from 'vue'
-import { nodeLabel, type GNode, type Param, type ParamValue } from '../graph'
+import {
+  BUILTIN_MATERIAL_ATTRIBUTES,
+  BUILTIN_UNIFORM_GROUPS,
+  nodeLabel,
+  resolveAttributeDef,
+  resolveUniformDef,
+  type GNode,
+  type MaterialAttributeDef,
+  type MaterialUniformDef,
+  type Param,
+  type ParamValue,
+} from '../graph'
 import { drivenRangeFill, drivenRangeText, type DrivenParamState } from '../editor/DrivenValues'
+import { portTypes } from '../editor/PortTypes'
 import ScrubNumberField from './ScrubNumberField.vue'
 import TupleField from './TupleField.vue'
 
@@ -16,9 +28,15 @@ const props = defineProps<{
   param: Param
   label?: string
   drivenState?: DrivenParamState | undefined
+  materialUniforms?: readonly MaterialUniformDef[] | undefined
+  materialAttributes?: readonly MaterialAttributeDef[] | undefined
 }>()
 
-const emit = defineEmits<{ change: [value: ParamValue]; finish: [] }>()
+const emit = defineEmits<{
+  change: [value: ParamValue]
+  finish: []
+  'open-material-defs': []
+}>()
 
 const displayLabel = computed(() => props.label ?? props.param.label)
 const name = computed(() => nodeLabel(props.node) + ' · ' + displayLabel.value)
@@ -49,6 +67,34 @@ function commitNumber(value: number): void {
 function commitTuple(value: number[]): void {
   if (driven.value) return
   emit('change', value)
+  emit('finish')
+}
+
+const isMaterialRefParam = computed(
+  () => (props.node.kind === 'uniform' || props.node.kind === 'attribute') && props.param.key === 'refId',
+)
+
+const customUniformOptions = computed(() => props.materialUniforms ?? [])
+const customAttributeOptions = computed(() => props.materialAttributes ?? [])
+
+const selectedMaterialDef = computed(() => {
+  const refId = typeof current.value === 'string' ? current.value : ''
+  if (!refId) return undefined
+  return props.node.kind === 'uniform'
+    ? resolveUniformDef(refId, customUniformOptions.value)
+    : props.node.kind === 'attribute'
+      ? resolveAttributeDef(refId, customAttributeOptions.value)
+      : undefined
+})
+
+const selectedDotColor = computed(() =>
+  selectedMaterialDef.value ? portTypes[selectedMaterialDef.value.type].color : '#7b8782',
+)
+
+function commitMaterialRef(event: Event): void {
+  const select = event.currentTarget
+  if (!(select instanceof HTMLSelectElement)) return
+  emit('change', select.value)
   emit('finish')
 }
 </script>
@@ -98,6 +144,46 @@ function commitTuple(value: number[]): void {
         </span>
         <span class="bar-value">{{ drivenRangeText(drivenState) }}</span>
       </span>
+    </template>
+    <template v-else-if="isMaterialRefParam">
+      <div class="inline-def-select-wrap" :class="{ unbound: !selectedMaterialDef }">
+        <i class="inline-def-dot" :style="{ background: selectedDotColor }" aria-hidden="true" />
+        <select
+          class="inline-def-select"
+          :value="selectedMaterialDef ? selectedMaterialDef.id : ''"
+          :aria-label="name"
+          @change="commitMaterialRef"
+        >
+          <option v-if="!selectedMaterialDef" value="">
+            — 选择 {{ node.kind === 'uniform' ? 'Uniform' : 'Attribute' }} —
+          </option>
+          <template v-if="node.kind === 'uniform'">
+            <optgroup v-if="customUniformOptions.length" label="自定义 Uniform">
+              <option v-for="def in customUniformOptions" :key="def.id" :value="def.id">
+                {{ def.name }} · {{ portTypes[def.type].short }}
+              </option>
+            </optgroup>
+            <optgroup v-for="grp in BUILTIN_UNIFORM_GROUPS" :key="grp.label" :label="grp.label">
+              <option v-for="def in grp.items" :key="def.id" :value="def.id">
+                {{ def.name }} · {{ portTypes[def.type].short }}
+              </option>
+            </optgroup>
+          </template>
+          <template v-else>
+            <optgroup v-if="customAttributeOptions.length" label="自定义 Attribute">
+              <option v-for="def in customAttributeOptions" :key="def.id" :value="def.id">
+                {{ def.name }} · {{ portTypes[def.type].short }}
+              </option>
+            </optgroup>
+            <optgroup label="内置 · 网格顶点属性">
+              <option v-for="def in BUILTIN_MATERIAL_ATTRIBUTES" :key="def.id" :value="def.id">
+                {{ def.name }} · {{ portTypes[def.type].short }}
+              </option>
+            </optgroup>
+          </template>
+        </select>
+        <span class="inline-def-caret" aria-hidden="true">▾</span>
+      </div>
     </template>
     <template v-else>
       <TupleField
@@ -271,5 +357,84 @@ function commitTuple(value: number[]): void {
   padding: 0 7px;
   font-size: 11px;
   line-height: 1.4;
+}
+.inline-def-empty-btn {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px dashed #4a6358;
+  background: #1d2a25;
+  color: #bce4d0;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.inline-def-empty-btn:hover {
+  background: #253830;
+  border-color: #669781;
+  color: #e6fff3;
+}
+.inline-def-empty-btn i {
+  font-style: normal;
+  color: #8ad4b2;
+}
+.inline-def-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+}
+.inline-def-dot {
+  position: absolute;
+  left: 7px;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.inline-def-select {
+  box-sizing: border-box;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  padding: 0 20px 0 19px;
+  border-radius: 4px;
+  border: 1px solid #2e3637;
+  background: #303637;
+  color: #e4eee9;
+  font: 11px/20px var(--canvas-mono, monospace);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-def-select:hover {
+  background: #384041;
+  border-color: #465253;
+}
+.inline-def-select:focus-visible {
+  outline: 1px solid #8ed9bf;
+  border-color: #8ed9bf;
+}
+.inline-def-select-wrap.unbound .inline-def-select {
+  border-color: #554328;
+  color: #ebd0a0;
+}
+.inline-def-select option {
+  background: #1b2021;
+  color: #e4eee9;
+}
+.inline-def-caret {
+  position: absolute;
+  right: 7px;
+  font-size: 10px;
+  color: #9ba7a2;
+  pointer-events: none;
 }
 </style>

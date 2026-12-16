@@ -43,7 +43,65 @@ const paths: Record<string, string> = {
   mix: '<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>',
   multiply: '<path d="m6 6 12 12M18 6 6 18"/>',
   output: '<path d="m12 2 9 5v10l-9 5-9-5V7zM3.5 7.5 12 12l8.5-4.5M12 12v9"/>',
+  materialOutput:
+    '<rect x="3.2" y="3.2" width="17.6" height="17.6" rx="3"/><circle cx="12" cy="12" r="5.2"/><circle cx="10.2" cy="10.2" r="1.4" fill="currentColor" stroke="none"/>',
+  mrtOutput:
+    '<rect x="3" y="3" width="7.5" height="7.5" rx="1.4"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.4"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.4"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.4"/><circle cx="6.75" cy="6.75" r="1.7" fill="currentColor" stroke="none"/>',
+  vertexOutput:
+    '<path d="m12 3 8 5-8 5-8-5zm-8 9 8 5 8-5"/><circle cx="12" cy="3" r="1.6" fill="currentColor" stroke="none"/><circle cx="20" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="4" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="13" r="1.6" fill="currentColor" stroke="none"/>',
+  uniform:
+    '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8.5 9v3.5a3.5 3.5 0 0 0 7 0V9"/>',
+  attribute:
+    '<path d="m12 3 8.5 5v8L12 21l-8.5-5V8z"/><circle cx="12" cy="3" r="1.7" fill="currentColor" stroke="none"/><circle cx="20.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><circle cx="3.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><path d="M12 12v9M3.5 8 12 12l8.5-4"/>',
+  vertexIndex:
+    '<circle cx="6.5" cy="7" r="2.2"/><circle cx="17.5" cy="7" r="2.2"/><circle cx="12" cy="17.5" r="2.2"/><path d="M8.5 8.1 15.5 7M7.7 9l3.1 6.5M16.3 9l-3.1 6.5"/>',
+  tangent:
+    '<path d="M4 18a9 9 0 0 1 16 0"/><path d="M4 11h16m0 0-3-3m3 3-3 3"/><circle cx="12" cy="11" r="2" fill="currentColor" stroke="none"/>',
+  varying:
+    '<circle cx="5.5" cy="12" r="2.5"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><path d="M8 12h8m-3-3 3 3-3 3" stroke-dasharray="2 1.5"/>',
+  cameraInfo:
+    '<rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="m15.5 10.5 6-3v9l-6-3z"/><circle cx="9" cy="12" r="2.3"/>',
+  spaceTransform:
+    '<path d="m7 4 4.5 2.6v5.2L7 14.4 2.5 11.8V6.6z"/><circle cx="17.5" cy="16" r="4"/><path d="M12 9h5.5v3m-2.2-1.8 2.2 1.8 2.2-1.8"/>',
+  clipSpace:
+    '<path d="m4 7 4-3h8l4 3-2.5 13h-11z"/><path d="M8 4l1.5 16M16 4l-1.5 16M5.2 13h13.6"/>',
+  tangentSpace:
+    '<path d="M5 19V7m0 0-2.5 2.5M5 7l2.5 2.5M5 19h12m0 0-2.5-2.5M17 19l-2.5 2.5M5 19l7-7m0 0h-3m3 0v3"/>',
+  basicMaterial: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4" stroke-dasharray="2 2"/>',
+  lambertMaterial:
+    '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M6.2 8.5H12M5 12h7M6.2 15.5H12"/>',
+  phongMaterial:
+    '<circle cx="12" cy="12" r="8.5"/><path d="m9.2 6.2.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="currentColor" stroke="none"/>',
+  toonMaterial:
+    '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 4c-2.4 5-2.4 11 0 16M14.6 4c-1.8 5-1.8 11 0 16"/>',
+  standardMaterial:
+    '<circle cx="12" cy="12" r="8.8"/><path d="M8.5 7.5a5 5 0 0 1 6.5 1.5M6.2 14.5c3.5 1.6 8.2.8 11.8-2.2"/><circle cx="9.2" cy="9.2" r="1.4" fill="currentColor" stroke="none"/>',
+  physicalMaterial:
+    '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5" stroke-dasharray="2.4 2"/><path d="M8.2 7.6a5 5 0 0 1 6.8 1"/><circle cx="9.2" cy="9.2" r="1.3" fill="currentColor" stroke="none"/>',
+  position: '<path d="M12 3v9m0 0 7.5 4.5M12 12 4.5 16.5"/><circle cx="12" cy="12" r="2.2"/>',
+  normal: '<path d="M4 19h16M12 19V5m0 0-4 4m4-4 4 4"/>',
+  fresnel:
+    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18" stroke-width="2.6"/><circle cx="12" cy="12" r="4.5" stroke-dasharray="2 2"/>',
+  frontFacing: '<path d="M5 6h9v12H5z"/><path d="M14 9h5v9h-5" stroke-dasharray="2 2"/><path d="m8 12 3-2v4z"/>',
+  vertexColor:
+    '<circle cx="12" cy="7.5" r="4"/><circle cx="8.5" cy="14.5" r="4"/><circle cx="15.5" cy="14.5" r="4"/>',
+  mapRange: '<path d="M4 7h6m4 0h6M4 17h3m4 0h9M10 7l-3 10m7-10-3 10"/>',
+  hsv: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v8.5l6 6M12 12 5 15.5"/>',
+  heightToNormal: '<path d="M3 18c3 0 4-7 9-7s6 7 9 7M12 11V4m0 0-2.5 2.5M12 4l2.5 2.5"/>',
+  normalBlend: '<path d="M6 18V8m0 0-2.5 2.5M6 8l2.5 2.5M18 18v-8m0 0-2.5 2.5M18 10l2.5 2.5M4 18h16"/>',
+  parallaxUV: '<path d="m4 9 8-4 8 4-8 4z"/><path d="m4 14 8 4 8-4M12 13v5"/>',
+  triplanarCoord: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12 4 7.5"/>',
+  triplanarBlend: '<circle cx="12" cy="7" r="3.5"/><circle cx="7.5" cy="15.5" r="3.5"/><circle cx="16.5" cy="15.5" r="3.5"/><path d="M12 10.5v2.5m-2.2 1 2.2-1 2.2 1"/>',
+  imageTexture: '<rect x="3" y="3" width="18" height="18" rx="2.2"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="m3.5 17 5-5 3.5 3.5 4-5.5 4.5 7"/>',
   // 预览与动画播放控制
+  crystal:
+    '<path d="m12 2 6.5 4.6v10.8L12 22l-6.5-4.6V6.6z"/><path d="M12 2 9.2 7.2v9.6L12 22m0-20 2.8 5.2v9.6L12 22M5.5 6.6l3.7.6h5.6l3.7-.6M5.5 17.4l3.7-.6h5.6l3.7.6"/>',
+  box: '<path d="m12 2.5 8.5 4.8v9.4L12 21.5l-8.5-4.8V7.3zM3.8 7.5 12 12l8.2-4.5M12 12v9.3"/>',
+  torus: '<ellipse cx="12" cy="12" rx="9" ry="5.6"/><ellipse cx="12" cy="12" rx="3.8" ry="2.1"/>',
+  cloth: '<path d="M3 7c4-2 6 2 9 0s5-2 9 0v10c-4-2-6 2-9 0s-5-2-9 0z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8m10.6 10.6 1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8m10.6-10.6 1.8-1.8"/>',
+  layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/>',
+  code: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-2-12-4 14"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off':
     '<path d="m3 3 18 18M9 5.4a12 12 0 0 1 3-.4c6.5 0 10 7 10 7a18 18 0 0 1-3 3.8M6.6 6.6A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.4-1.4m-7.6-7.8a3 3 0 0 0 4.4 4.4"/>',

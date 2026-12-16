@@ -9,7 +9,7 @@ import type { ConcreteBindings, TypeScheme } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
 import { isSplitOutput } from './compile/ShaderOperations'
 import type { InputPort, NodeCompiler, NodeSignature, OutputPort, Param, Params, PortType } from './GraphTypes'
-import { paramInputType, type ParamSpec } from './ParamSpecs'
+import { isPortParam, paramInputType, type ParamSpec } from './ParamSpecs'
 
 /** 单次单态化回调返回的具体端口、参数与编译覆写规格。 */
 export interface MonomorphSpec {
@@ -50,6 +50,7 @@ export function buildNodeSignature(
   const baseInputs = spec.inputs ?? []
   const existing = new Set(baseInputs.map(port => port.key))
   const extraInputs = params
+    .filter(isPortParam)
     .filter(p => !existing.has(p.key))
     .map(p => ({ key: p.key, label: p.label, type: paramInputType(p) }))
   const inputs = [...baseInputs, ...extraInputs]
@@ -58,7 +59,7 @@ export function buildNodeSignature(
   let output: PortType | null
   if (spec.outputs) {
     outputs = spec.outputs
-    output = null
+    output = spec.outputs.length === 1 && spec.outputs[0]!.key === undefined ? spec.outputs[0]!.type : null
   } else if (spec.output) {
     outputs = [{ label: '输出', type: spec.output }]
     output = spec.output
@@ -101,6 +102,7 @@ export function synthesizeConcreteScheme(spec: Pick<MonomorphSpec, 'inputs' | 'o
   const baseInputs = spec.inputs ?? []
   const existing = new Set(baseInputs.map(p => p.key))
   const extraInputs = params
+    .filter(isPortParam)
     .filter(p => !existing.has(p.key))
     .map(p => ({ key: p.key, type: paramInputType(p) }))
   const allInputs = [...baseInputs, ...extraInputs]

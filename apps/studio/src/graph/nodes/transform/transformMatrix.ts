@@ -1,52 +1,6 @@
-import { arg, op } from '../../../math'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam, tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
-
-const trs2DSpec = op(
-  'transformMatrix:mat3',
-  '变换矩阵',
-  'TRS',
-  '变换',
-  [arg('translate', 'uv', [0, 0], '位移'), arg('rotation', 'scalar', 0, '旋转角度'), arg('scale', 'uv', [1, 1], '缩放')],
-  'mat3',
-  `let rad = radians(rotation);
-let c = cos(rad);
-let s = sin(rad);
-return mat3x3<f32>(
-  vec3<f32>(c * scale.x, s * scale.x, 0.0),
-  vec3<f32>(-s * scale.y, c * scale.y, 0.0),
-  vec3<f32>(translate.x, translate.y, 1.0)
-);`,
-  { wgslBody: true },
-)
-
-const trs3DSpec = op(
-  'transformMatrix:mat4',
-  '变换矩阵',
-  'TRS',
-  '变换',
-  [
-    arg('translate', 'color', [0, 0, 0], '位移'),
-    arg('rotation', 'color', [0, 0, 0], '旋转角度'),
-    arg('scale', 'color', [1, 1, 1], '缩放'),
-  ],
-  'mat4',
-  `let r = radians(rotation);
-let cx = cos(r.x);
-let sx = sin(r.x);
-let cy = cos(r.y);
-let sy = sin(r.y);
-let cz = cos(r.z);
-let sz = sin(r.z);
-return mat4x4<f32>(
-  vec4<f32>(cz * cy, sz * cy, -sy, 0.0) * scale.x,
-  vec4<f32>(cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx, 0.0) * scale.y,
-  vec4<f32>(cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx, 0.0) * scale.z,
-  vec4<f32>(translate.x, translate.y, translate.z, 1.0)
-);`,
-  { wgslBody: true },
-)
 
 export const transformMatrixNode: NodeDefinition = defineNode({
   kind: 'transformMatrix',
@@ -63,6 +17,7 @@ export const transformMatrixNode: NodeDefinition = defineNode({
   idStyle: 'pivot',
   overloadable: true,
   signatureSelectable: true,
+  wrapOutput: true,
   library: {
     name: 'TRS',
     group: '矩阵运算',
@@ -82,11 +37,19 @@ export const transformMatrixNode: NodeDefinition = defineNode({
           tupleParam('scale', '缩放', 'uv', [1, 1], '沿 X / Y 坐标轴的缩放比例'),
         ],
         compile({ ops, inputs }) {
-          return ops.math(trs2DSpec, [
-            inputs.typed('translate', 'uv', [0, 0]),
-            inputs.typed('rotation', 'scalar', [0]),
-            inputs.typed('scale', 'uv', [1, 1]),
-          ])
+          const tr = ops.let(inputs.typed('translate', 'uv', [0, 0]))
+          const sc = ops.let(inputs.typed('scale', 'uv', [1, 1]))
+          const rad = ops.let(ops.radians(inputs.typed('rotation', 'scalar', [0])))
+          const c = ops.let(ops.cos(rad))
+          const s = ops.let(ops.sin(rad))
+          const sx = ops.comp(sc, 'x')
+          const sy = ops.comp(sc, 'y')
+          return ops.mat(
+            'mat3',
+            ops.vec('color', ops.mul(c, sx), ops.mul(s, sx), ops.n(0)),
+            ops.vec('color', ops.mul(ops.sub(0, s), sy), ops.mul(c, sy), ops.n(0)),
+            ops.vec('color', ops.comp(tr, 'x'), ops.comp(tr, 'y'), ops.n(1)),
+          )
         },
       }
     }
@@ -99,11 +62,41 @@ export const transformMatrixNode: NodeDefinition = defineNode({
         tupleParam('scale', '缩放', 'color', [1, 1, 1], '沿 X / Y / Z 坐标轴的缩放比例'),
       ],
       compile({ ops, inputs }) {
-        return ops.math(trs3DSpec, [
-          inputs.typed('translate', 'color', [0, 0, 0]),
-          inputs.typed('rotation', 'color', [0, 0, 0]),
-          inputs.typed('scale', 'color', [1, 1, 1]),
-        ])
+        const tr = ops.let(inputs.typed('translate', 'color', [0, 0, 0]))
+        const sc = ops.let(inputs.typed('scale', 'color', [1, 1, 1]))
+        const r = ops.let(ops.radians(inputs.typed('rotation', 'color', [0, 0, 0])))
+        const rx = ops.comp(r, 'x')
+        const ry = ops.comp(r, 'y')
+        const rz = ops.comp(r, 'z')
+        const cx = ops.let(ops.cos(rx))
+        const sx = ops.let(ops.sin(rx))
+        const cy = ops.let(ops.cos(ry))
+        const sy = ops.let(ops.sin(ry))
+        const cz = ops.let(ops.cos(rz))
+        const sz = ops.let(ops.sin(rz))
+        const c0 = ops.mul(ops.vec('vec4', ops.mul(cz, cy), ops.mul(sz, cy), ops.sub(0, sy), ops.n(0)), ops.comp(sc, 'x'))
+        const c1 = ops.mul(
+          ops.vec(
+            'vec4',
+            ops.sub(ops.mul(ops.mul(cz, sy), sx), ops.mul(sz, cx)),
+            ops.add(ops.mul(ops.mul(sz, sy), sx), ops.mul(cz, cx)),
+            ops.mul(cy, sx),
+            ops.n(0),
+          ),
+          ops.comp(sc, 'y'),
+        )
+        const c2 = ops.mul(
+          ops.vec(
+            'vec4',
+            ops.add(ops.mul(ops.mul(cz, sy), cx), ops.mul(sz, sx)),
+            ops.sub(ops.mul(ops.mul(sz, sy), cx), ops.mul(cz, sx)),
+            ops.mul(cy, cx),
+            ops.n(0),
+          ),
+          ops.comp(sc, 'z'),
+        )
+        const c3 = ops.vec('vec4', ops.comp(tr, 'x'), ops.comp(tr, 'y'), ops.comp(tr, 'z'), ops.n(1))
+        return ops.mat('mat4', c0, c1, c2, c3)
       },
     }
   },

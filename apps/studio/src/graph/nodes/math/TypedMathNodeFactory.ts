@@ -67,8 +67,9 @@ export interface TypedMathNodeSpec {
   portMeta?: (
     info: TypedMathParamInfo,
   ) => { label?: string; description?: string; default?: number | number[] } | undefined
-  wgsl: TypedWgslTemplate
-  wgslBody?: boolean
+  /** 可选自定义 WGSL 代码模板（仅 Three.js TSL 未原生内置的底层 WGSL 函数需要提供）。 */
+  wgsl?: TypedWgslTemplate | undefined
+  wgslBody?: boolean | undefined
 }
 
 /** 单态化后缓存的轻量数学签名快照，供编译期构建实际 `MathSpec` 使用。 */
@@ -95,6 +96,9 @@ function resolveMathSpec(
   const key = `${nodeSpec.kind}|${sigId}|${inputTypes.join(',')}`
   let cached = compiledSpecCache.get(key)
   if (!cached) {
+    if (nodeSpec.wgsl === undefined) {
+      throw new Error(`节点 ${nodeSpec.kind} 未提供原生 TSL 内联映射或自定义 WGSL 模板`)
+    }
     const emitted =
       typeof nodeSpec.wgsl === 'function'
         ? nodeSpec.wgsl({
@@ -147,8 +151,12 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
       return useNativeScalar ? { ...param, type: incoming, defaults: [param.defaults[0] ?? 0] } : param
     })
 
-    const runtimeSpec = resolveMathSpec(spec, signature.id, mathSig, effectiveInputs)
+    const inputTypes = effectiveInputs.map(p => p.type)
     const args = effectiveInputs.map(p => inputs.typed(p.key, p.type, p.defaults))
+    const nativeOut = ops.intrinsic(spec.kind, args, inputTypes, mathSig.output)
+    if (nativeOut !== null) return nativeOut
+
+    const runtimeSpec = resolveMathSpec(spec, signature.id, mathSig, effectiveInputs)
     return ops.math(runtimeSpec, args)
   }
 

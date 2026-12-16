@@ -99,6 +99,10 @@ export function resolveDrivenParam(
     }
   }
 
+  if (param.type !== 'tuple') {
+    return { kind: 'pending' }
+  }
+
   const expectedCount = laneCount(param.valueType)
   const lanes =
     readout.lanes.length === expectedCount

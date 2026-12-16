@@ -117,7 +117,7 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
     defaults: defaultSignature.defaults,
     isPolymorphic,
     overloadable: spec.overloadable ?? isPolymorphic,
-    ...(spec.signatureSelectable ? { signatureSelectable: true } : {}),
+    ...(spec.signatureSelectable !== undefined ? { signatureSelectable: spec.signatureSelectable } : {}),
     ...(spec.defaultPreview ? { defaultPreview: true } : {}),
     ...(spec.formula !== undefined ? { formula: spec.formula } : {}),
     ...(spec.spatial !== undefined ? { spatial: spec.spatial } : {}),

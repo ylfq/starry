@@ -30,5 +30,4 @@ export const combineNode: NodeDefinition = defineTypedMathNode({
       default: Number(laneIndex === 0),
     }
   },
-  wgsl: ({ outWgsl, inputs }) => `${outWgsl}(${inputs.map(p => p.key).join(', ')})`,
 })

@@ -1,25 +1,39 @@
 /**
  * 统一 GPU 帧调度与渲染编排服务。
- * 组合设备上下文、共享 Uniform 仓库、异步程序缓存、表面注册表与数值读数内核，
+ * 组合双场景设备上下文、共享 Uniform 仓库、贴图资产仓库、异步程序缓存、表面注册表与数值读数内核，
  * 仅在存在脏表面或待派发读数时挂载 `requestAnimationFrame`，空闲时零开销。
  */
 
-import { shallowRef, watch, type InjectionKey, type Ref } from 'vue'
+import { ref, shallowRef, watch, type InjectionKey, type Ref } from 'vue'
 import {
   affectedDescendants,
+  cloneMaterialAttributeDef,
+  cloneMaterialUniformDef,
+  hasMaterialShaderAncestor,
   indexResolvedGraph,
+  isMaterialShaderKind,
+  isOutputKind,
+  isVertexOutputKind,
+  materialDefsStructuralStamp,
+  resolveThumbShapeFromIndex,
   subgraphKey,
   usesTimeFromIndex,
+  type GNode,
   type Graph,
   type GraphIndex,
+  type MaterialAttributeDef,
+  type MaterialUniformDef,
+  type OutputKind,
+  type ThumbShape,
 } from '../graph'
-import { GPUContext, type PreviewMode } from './GPUContext'
-import { makeSurfaceMaterial } from './MaterialFactory'
+import { GPUContext, type PreviewChannel, type PreviewMode } from './GPUContext'
+import { makeSurfaceMaterial, type BakeChannel } from './MaterialFactory'
 import { ProgramCache, type CompiledProgram } from './ProgramCache'
 import { ReadoutKernel } from './ReadoutKernel'
 import { emptyReadoutPlan, planGraphReadouts, type GraphReadoutPlan } from './ReadoutPlanner'
-import { SurfaceRegistry } from './SurfaceRegistry'
-import { exportGraphPNG, renderGraphBlob } from './TextureExporter'
+import { SurfaceRegistry, type MainViewConfig } from './SurfaceRegistry'
+import { TextureAssetStore, type TextureAssetRecord } from './TextureAssetStore'
+import { exportGraphPNG, exportMrtArchiveZip, renderGraphBlob } from './TextureExporter'
 import { UniformStore } from './UniformStore'
 
 /** 判断两个节点 ID 集合内容是否一致。 */
@@ -35,22 +49,33 @@ function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 export class GPUService {
   readonly ctx = new GPUContext()
   readonly store = new UniformStore()
+  readonly assets: TextureAssetStore
   readonly programs: ProgramCache
   readonly readoutKernel: ReadoutKernel
   private readonly surfaces: SurfaceRegistry
 
   /** 需要展示标量读数的节点 ID 集合。 */
   readonly readoutNodes: Ref<ReadonlySet<string>> = shallowRef(new Set())
-  /** 输出随采样坐标（UV）逐像素变化的空间节点 ID 集合。 */
+  /** 输出随采样坐标（UV 或三维几何）逐像素变化的空间节点 ID 集合。 */
   readonly spatialNodes: Ref<ReadonlySet<string>> = shallowRef(new Set())
   /** 首次编译尚未产出首帧的缩略图节点 ID 集合（透传自表面注册表）。 */
   readonly compilingNodes: Ref<ReadonlySet<string>>
+  /** 当前主预览正在呈现的独立终点类型（`output` 纹理输出、`materialOutput` 常规材质输出或 `mrtOutput` MRT 材质输出）。 */
+  readonly activeOutputKind: Ref<OutputKind> = ref('output')
 
   private graph: Graph = { nodes: [], edges: [] }
   private index: GraphIndex = { nodes: new Map(), incoming: new Map(), outgoing: new Map() }
+  private materialDefs: { uniforms: MaterialUniformDef[]; attributes: MaterialAttributeDef[] } = {
+    uniforms: [],
+    attributes: [],
+  }
+  private materialDefsStamp = ''
   private readoutPlan: GraphReadoutPlan = emptyReadoutPlan()
   private lastReadoutKey = ''
 
+  private preferredOutput: OutputKind = 'materialOutput'
+  private previewChannel: PreviewChannel = 'target0'
+  private envIntensity = 1
   private selectedId = ''
   private seconds = 0
   private storeNeedsSync = false
@@ -61,12 +86,16 @@ export class GPUService {
   constructor() {
     this.surfaces = new SurfaceRegistry(this.ctx)
     this.compilingNodes = this.surfaces.compilingNodes
+    this.assets = new TextureAssetStore(() => {
+      if (this.surfaces.markAllDirty()) this.wake()
+    })
     this.programs = new ProgramCache(this.ctx, this.store, fullKey => this.handleProgramReady(fullKey))
     this.readoutKernel = new ReadoutKernel(this.ctx, this.store, () => this.wake())
 
     this.ctx.onRecovered(() => {
       this.programs.clear()
       this.store.clear()
+      this.assets.markAllNeedsUpdate()
       this.readoutKernel.reset()
       this.surfaces.reattachAll()
       this.lastReadoutKey = ''
@@ -87,17 +116,161 @@ export class GPUService {
     this.wake()
   }
 
-  private outputNode() {
-    return this.graph.nodes.find(n => n.kind === 'output')
+  /** 解析当前生效的终点节点（`output`、`materialOutput` 与 `mrtOutput` 各自独立，并存时按最近选中的终点类型决定）。 */
+  outputNode(): GNode | undefined {
+    const preferred = this.graph.nodes.find(n => n.kind === this.preferredOutput)
+    const chosen =
+      preferred ??
+      this.graph.nodes.find(n => n.kind === 'mrtOutput') ??
+      this.graph.nodes.find(n => n.kind === 'materialOutput') ??
+      this.graph.nodes.find(n => isOutputKind(n.kind))
+    const kind: OutputKind = chosen && isOutputKind(chosen.kind) ? chosen.kind : 'output'
+    if (this.activeOutputKind.value !== kind) {
+      this.activeOutputKind.value = kind
+    }
+    return chosen
+  }
+
+  /** 显式指定当画布同时存在多个独立终点节点时主视窗预览哪一个。 */
+  setPreferredOutput(kind: OutputKind): void {
+    if (this.preferredOutput === kind) return
+    this.preferredOutput = kind
+    if (this.refreshProgramKeys()) {
+      this.surfaces.syncCompilingSet(this.programs)
+      this.wake()
+    }
+  }
+
+  /** 切换 PBR 材质单通道诊断检视模式。 */
+  setPreviewChannel(channel: PreviewChannel): void {
+    if (this.previewChannel === channel) return
+    this.previewChannel = channel
+    if (this.refreshProgramKeys()) {
+      this.wake()
+    }
+  }
+
+  /** 更新场景环境贴图强度倍率（零着色器重编译，同步刷新主视窗与受环境光影响的材质节点缩略图）。 */
+  setEnvIntensity(intensity: number): void {
+    const clamped = Number.isFinite(intensity) ? Math.max(0, intensity) : 1
+    if (Object.is(this.envIntensity, clamped)) return
+    this.envIntensity = clamped
+
+    let shouldWake = false
+    if (this.surfaces.main) {
+      this.surfaces.main.envIntensity = clamped
+      this.surfaces.main.dirty = true
+      shouldWake = true
+    }
+
+    const matSeeds = new Set<string>()
+    for (const node of this.graph.nodes) {
+      if (isMaterialShaderKind(node.kind)) matSeeds.add(node.id)
+    }
+    if (matSeeds.size > 0) {
+      const affected = affectedDescendants(this.index, matSeeds)
+      if (this.surfaces.markAffectedDirty(affected, this.outputNode()?.id)) {
+        shouldWake = true
+      }
+    }
+    if (shouldWake) this.wake()
+  }
+
+  /** 同步文档内嵌的用户自定义位图贴图资产表。 */
+  setAssets(records: Readonly<Record<string, TextureAssetRecord>> | undefined): void {
+    if (this.assets.syncAssets(records)) {
+      if (this.surfaces.markAllDirty()) this.wake()
+    }
+  }
+
+  /** 将材质级预定义 Uniform 最新值写入共享 `UniformStore`，并返回受影响的 `uniform` 节点 ID 集合。 */
+  private syncMaterialUniformNodes(): Set<string> {
+    const changedDefIds = this.store.syncMaterialUniforms(this.materialDefs.uniforms)
+    const changedNodeIds = new Set<string>()
+    if (changedDefIds.size === 0) return changedNodeIds
+    for (const node of this.graph.nodes) {
+      if (node.kind === 'uniform' && changedDefIds.has(String(node.params.refId ?? ''))) {
+        changedNodeIds.add(node.id)
+      }
+    }
+    return changedNodeIds
+  }
+
+  /**
+   * 同步材质级预定义的 `Uniform` 与 `Attribute` 列表：
+   * - `Uniform.value` 变化走 `UniformStore` 零着色器重编译实时热更新；
+   * - 新增/删除定义或修改 `type` / `Attribute.name` 时刷新程序缓存键并触发后台预编译。
+   */
+  setMaterialDefs(
+    uniforms: readonly MaterialUniformDef[] | undefined,
+    attributes: readonly MaterialAttributeDef[] | undefined,
+  ): void {
+    this.materialDefs = {
+      uniforms: (uniforms ?? []).map(cloneMaterialUniformDef),
+      attributes: (attributes ?? []).map(cloneMaterialAttributeDef),
+    }
+    let shouldWake = this.markAffectedDirty(this.syncMaterialUniformNodes())
+
+    const nextStamp = materialDefsStructuralStamp(this.materialDefs)
+    if (nextStamp !== this.materialDefsStamp) {
+      this.materialDefsStamp = nextStamp
+      if (this.refreshProgramKeys()) {
+        this.surfaces.syncCompilingSet(this.programs)
+        shouldWake = true
+      }
+      const nextReadoutKey = this.computeReadoutKey()
+      if (nextReadoutKey !== this.lastReadoutKey) {
+        this.readoutsDirty = true
+        this.lastReadoutKey = nextReadoutKey
+        shouldWake = true
+      }
+    }
+    if (shouldWake) this.wake()
+  }
+
+  private vertexOutputNode(): GNode | undefined {
+    return this.graph.nodes.find(n => isVertexOutputKind(n.kind))
+  }
+
+  private isMainAnimated(): boolean {
+    const out = this.outputNode()
+    const vert = this.vertexOutputNode()
+    return (
+      (out ? usesTimeFromIndex(this.index, out.id) : false) ||
+      (vert ? usesTimeFromIndex(this.index, vert.id) : false)
+    )
   }
 
   private mainProgramKey(): string {
     const out = this.outputNode()
-    return 'main:' + (out ? subgraphKey(this.index, out.id) : 'empty')
+    if (!out) return 'main:empty'
+    const ch = out.kind === 'mrtOutput' ? this.previewChannel : 'target0'
+    const vert = this.vertexOutputNode()
+    const vertKey = vert ? `:vert(${subgraphKey(this.index, vert.id)})` : ''
+    const defsKey = this.materialDefsStamp ? `:defs(${this.materialDefsStamp})` : ''
+    return `main:${out.kind}:${ch}:${subgraphKey(this.index, out.id)}${vertKey}${defsKey}`
   }
 
   private thumbProgramKey(nodeId: string): string {
-    return 'thumb:' + subgraphKey(this.index, nodeId)
+    const shape = resolveThumbShapeFromIndex(this.index, nodeId)
+    const defsKey = this.materialDefsStamp ? `:defs(${this.materialDefsStamp})` : ''
+    return `thumb:${shape}:${subgraphKey(this.index, nodeId)}${defsKey}`
+  }
+
+  private computeReadoutKey(): string {
+    return JSON.stringify([
+      this.materialDefsStamp,
+      this.readoutPlan.items.map(it => [it.key, it.type, subgraphKey(this.index, it.nodeId)]),
+    ])
+  }
+
+  private refreshProgramKeys(): boolean {
+    return this.surfaces.updateProgramKeys(
+      this.mainProgramKey(),
+      this.isMainAnimated(),
+      nodeId => this.thumbProgramKey(nodeId),
+      nodeId => this.readoutPlan.nodes.get(nodeId)?.animated ?? false,
+    )
   }
 
   /** 根据发生参数变动的节点集合，沿着有向边向下游传播脏标记。 */
@@ -105,6 +278,11 @@ export class GPUService {
     if (changedNodes.size === 0) return false
     const affected = affectedDescendants(this.index, changedNodes)
     let shouldWake = this.surfaces.markAffectedDirty(affected, this.outputNode()?.id)
+    const vertId = this.vertexOutputNode()?.id
+    if (this.surfaces.main && vertId && affected.has(vertId)) {
+      this.surfaces.main.dirty = true
+      shouldWake = true
+    }
     if (this.readoutPlan.items.some(it => affected.has(it.nodeId))) {
       this.readoutsDirty = true
       shouldWake = true
@@ -125,38 +303,35 @@ export class GPUService {
       this.spatialNodes.value = this.readoutPlan.spatialNodes
     }
 
-    const out = this.outputNode()
-    const mainAnimated = out ? usesTimeFromIndex(this.index, out.id) : false
-    this.surfaces.updateProgramKeys(
-      this.mainProgramKey(),
-      mainAnimated,
-      nodeId => this.thumbProgramKey(nodeId),
-      nodeId => this.readoutPlan.nodes.get(nodeId)?.animated ?? false,
-    )
+    this.refreshProgramKeys()
 
-    const nextReadoutKey = JSON.stringify(
-      this.readoutPlan.items.map(it => [it.key, it.type, subgraphKey(this.index, it.nodeId)]),
-    )
+    const nextReadoutKey = this.computeReadoutKey()
     if (nextReadoutKey !== this.lastReadoutKey) {
       this.readoutsDirty = true
       this.lastReadoutKey = nextReadoutKey
     }
 
     const changedParams = this.store.sync(resolved, this.index.nodes)
+    for (const id of this.syncMaterialUniformNodes()) changedParams.add(id)
     this.markAffectedDirty(changedParams)
 
     this.surfaces.syncCompilingSet(this.programs)
     this.wake()
   }
 
-  /** 节点属性修改时仅同步共享 uniform，并按受影响的下游表面按需唤醒渲染。 */
+  /** 节点属性修改时同步共享 uniform，并检测编译期配置参数变动以按需刷新着色器程序键。 */
   syncParams(resolved?: Graph): void {
     if (resolved && resolved !== this.graph) {
       this.setGraph(resolved)
       return
     }
+    let shouldWake = this.refreshProgramKeys()
     const changed = this.store.sync(this.graph, this.index.nodes)
-    if (this.markAffectedDirty(changed)) this.wake()
+    if (this.markAffectedDirty(changed)) shouldWake = true
+    if (shouldWake) {
+      this.surfaces.syncCompilingSet(this.programs)
+      this.wake()
+    }
   }
 
   /** 更新全局动画时间，仅唤醒依赖时间的表面与读数。 */
@@ -171,10 +346,31 @@ export class GPUService {
     if (anyDirty) this.wake()
   }
 
-  /** 更新当前选中节点，用于提高该节点缩略图的预编译与绘制优先级。 */
+  /** 更新当前选中节点：提高该节点缩略图编译优先级，并在选中独立终点节点时切换当前主预览目标。 */
   setSelected(nodeId: string): void {
     if (this.selectedId === nodeId) return
     this.selectedId = nodeId
+
+    const selectedNode = this.index.nodes.get(nodeId)
+    if (selectedNode && isOutputKind(selectedNode.kind) && this.preferredOutput !== selectedNode.kind) {
+      this.preferredOutput = selectedNode.kind
+      if (this.refreshProgramKeys()) {
+        this.wake()
+        return
+      }
+    } else if (selectedNode && isVertexOutputKind(selectedNode.kind) && this.preferredOutput === 'output') {
+      const matTarget =
+        this.graph.nodes.find(n => n.kind === 'mrtOutput') ??
+        this.graph.nodes.find(n => n.kind === 'materialOutput')
+      if (matTarget && isOutputKind(matTarget.kind)) {
+        this.preferredOutput = matTarget.kind
+        if (this.refreshProgramKeys()) {
+          this.wake()
+          return
+        }
+      }
+    }
+
     const surface = this.surfaces.getThumbnail(nodeId)
     if (surface && surface.visible && surface.dirty) {
       this.wake()
@@ -182,17 +378,24 @@ export class GPUService {
   }
 
   /** 挂载材质主预览画布。 */
-  attachMain(canvas: HTMLCanvasElement, width: number, height: number, mode: PreviewMode, yaw: number): void {
-    const out = this.outputNode()
-    const animated = out ? usesTimeFromIndex(this.index, out.id) : false
-    if (this.surfaces.attachMain(canvas, width, height, mode, yaw, this.mainProgramKey(), animated)) {
+  attachMain(
+    canvas: HTMLCanvasElement,
+    width: number,
+    height: number,
+    mode: PreviewMode,
+    yaw: number,
+    view?: MainViewConfig,
+  ): void {
+    if (
+      this.surfaces.attachMain(canvas, width, height, mode, yaw, this.mainProgramKey(), this.isMainAnimated(), view)
+    ) {
       this.wake()
     }
   }
 
-  /** 更新主预览画布尺寸、平面/球体模式或球体旋转角。 */
-  configureMain(width: number, height: number, mode: PreviewMode, yaw: number): void {
-    if (this.surfaces.configureMain(width, height, mode, yaw)) {
+  /** 更新主预览画布尺寸、几何体模式、轨道姿态或照明环境。 */
+  configureMain(width: number, height: number, mode: PreviewMode, yaw: number, view?: MainViewConfig): void {
+    if (this.surfaces.configureMain(width, height, mode, yaw, view)) {
       this.wake()
     }
   }
@@ -229,14 +432,36 @@ export class GPUService {
     this.surfaces.detachThumbnail(nodeId, this.programs, canvas)
   }
 
-  /** 导出当前节点图结果为 PNG 文件下载。 */
-  async exportPNG(size: number, seconds: number, filename: string): Promise<void> {
-    await exportGraphPNG(this.ctx, this.store, this.graph, size, seconds, filename)
+  /** 导出当前激活输出节点的结果为单张 PNG 文件下载。 */
+  async exportPNG(size: number, seconds: number, filename: string, channel?: BakeChannel): Promise<void> {
+    const out = this.outputNode()
+    await exportGraphPNG(this.ctx, this.store, this.graph, size, seconds, filename, {
+      targetId: out?.id,
+      channel,
+      assets: this.assets,
+      envIntensity: this.envIntensity,
+      materialDefs: this.materialDefs,
+    })
+  }
+
+  /** 单遍硬件 MRT 烘焙当前 `mrtOutput` 的全部已连接渲染目标并下载为 `.zip` 归档。 */
+  async exportMrtZip(size: number, seconds: number, projectName: string): Promise<void> {
+    const out = this.outputNode()
+    await exportMrtArchiveZip(this.ctx, this.store, this.graph, size, seconds, projectName, {
+      targetId: out?.id,
+      assets: this.assets,
+      envIntensity: this.envIntensity,
+      materialDefs: this.materialDefs,
+    })
   }
 
   /** 将当前或指定节点图离屏渲染为 PNG `Blob`。 */
   async renderBlob(width: number, height: number, seconds = 0, graphOverride?: Graph): Promise<Blob> {
-    return renderGraphBlob(this.ctx, this.store, graphOverride ?? this.graph, width, height, seconds)
+    return renderGraphBlob(this.ctx, this.store, graphOverride ?? this.graph, width, height, seconds, undefined, {
+      assets: this.assets,
+      envIntensity: this.envIntensity,
+      materialDefs: this.materialDefs,
+    })
   }
 
   private handleProgramReady(fullKey: string): void {
@@ -246,18 +471,41 @@ export class GPUService {
     if (matched) this.wake()
   }
 
-  private buildMainProgram(index: GraphIndex, outId: string | undefined, fullKey: string): CompiledProgram {
+  private buildMainProgram(
+    index: GraphIndex,
+    outId: string | undefined,
+    channel: PreviewChannel,
+    fullKey: string,
+  ): CompiledProgram {
     const out = outId ? index.nodes.get(outId) : undefined
     const uniforms = new Set<string>()
-    const { material, sphere } = makeSurfaceMaterial(index, out, this.store, uniforms, { sphere: true })
-    return { fullKey, material, sphere, uniforms }
+    const { material, sphere, pbrScene } = makeSurfaceMaterial(index, out, this.store, uniforms, {
+      sphere: true,
+      channel,
+      assets: this.assets,
+      envSampler: this.ctx.samplePmrem,
+      materialDefs: this.materialDefs,
+    })
+    return { fullKey, material, sphere, pbrScene, uniforms }
   }
 
   private buildThumbProgram(index: GraphIndex, nodeId: string, fullKey: string): CompiledProgram {
     const node = index.nodes.get(nodeId)
     const uniforms = new Set<string>()
-    const { material, sphere } = makeSurfaceMaterial(index, node, this.store, uniforms, { sphere: false })
-    return { fullKey, material, sphere, uniforms }
+    const thumbShape: ThumbShape = resolveThumbShapeFromIndex(index, nodeId)
+    const shadedThumb = Boolean(
+      node && (isMaterialShaderKind(node.kind) || hasMaterialShaderAncestor(index, nodeId)),
+    )
+    const { material, sphere, pbrScene } = makeSurfaceMaterial(index, node, this.store, uniforms, {
+      sphere: false,
+      thumbnail: true,
+      thumbShape,
+      shadedThumb,
+      assets: this.assets,
+      envSampler: this.ctx.samplePmrem,
+      materialDefs: this.materialDefs,
+    })
+    return { fullKey, material, sphere, pbrScene, uniforms }
   }
 
   /** 按需注册单次动画帧回调（不空转）。 */
@@ -275,23 +523,37 @@ export class GPUService {
 
     if (this.storeNeedsSync) {
       this.storeNeedsSync = false
-      this.markAffectedDirty(this.store.sync(this.graph, this.index.nodes))
+      const changed = this.store.sync(this.graph, this.index.nodes)
+      for (const id of this.syncMaterialUniformNodes()) changed.add(id)
+      this.markAffectedDirty(changed)
     }
     this.store.seconds.value = this.seconds
 
     const snapshotIndex = this.index
-    const outId = this.outputNode()?.id
+    const out = this.outputNode()
+    const outId = out?.id
+    const channel = this.previewChannel
     let compilingChanged = false
 
     // 1. 主预览（最高优先级 0）
     const main = this.surfaces.main
     if (main && (main.dirty || main.activeProgramKey !== main.programKey)) {
       const mainKey = main.programKey
-      const ready = this.programs.request(mainKey, 0, () => this.buildMainProgram(snapshotIndex, outId, mainKey))
+      const ready = this.programs.request(mainKey, 0, () =>
+        this.buildMainProgram(snapshotIndex, outId, channel, mainKey),
+      )
       if (ready) {
-        this.markAffectedDirty(this.store.sync(this.graph, this.index.nodes))
-        if (ready.sphere) ready.sphere.value = main.mode === 'sphere' ? 1 : 0
-        this.ctx.drawSurface(main.target, main.width, main.height, ready.material, main.mode, main.yaw)
+        const changed = this.store.sync(this.graph, this.index.nodes)
+        for (const id of this.syncMaterialUniformNodes()) changed.add(id)
+        this.markAffectedDirty(changed)
+        if (ready.sphere) ready.sphere.value = main.mode !== 'plane' ? 1 : 0
+        this.ctx.drawSurface(main.target, main.width, main.height, ready.material, main.mode, main.yaw, {
+          pitch: main.pitch,
+          zoom: main.zoom,
+          exposure: main.exposure,
+          envIntensity: main.envIntensity,
+          pbrScene: ready.pbrScene,
+        })
         main.activeProgramKey = mainKey
         main.dirty = false
       }
@@ -306,7 +568,9 @@ export class GPUService {
       const ready = this.programs.request(key, priority, () => this.buildThumbProgram(snapshotIndex, nodeId, key))
       if (ready) {
         const firstFrame = surface.activeProgramKey === ''
-        this.ctx.drawSurface(surface.target, surface.pixelSize, surface.pixelSize, ready.material, 'plane', 0)
+        this.ctx.drawSurface(surface.target, surface.pixelSize, surface.pixelSize, ready.material, 'plane', 0, {
+          envIntensity: this.envIntensity,
+        })
         surface.activeProgramKey = key
         surface.dirty = false
         if (firstFrame) compilingChanged = true
@@ -320,7 +584,7 @@ export class GPUService {
     // 3. 派发数值读数计算
     if (this.readoutsDirty || this.readoutKernel.needsCatchup) {
       this.readoutsDirty = false
-      this.readoutKernel.dispatch(this.index, this.readoutPlan.items, this.readoutPlan.totalWords)
+      this.readoutKernel.dispatch(this.index, this.readoutPlan.items, this.readoutPlan.totalWords, this.materialDefs)
     }
   }
 
@@ -335,6 +599,7 @@ export class GPUService {
     this.surfaces.disposeAll()
     this.programs.clear()
     this.readoutKernel.dispose()
+    this.assets.dispose()
     this.store.clear()
     await this.ctx.dispose()
   }

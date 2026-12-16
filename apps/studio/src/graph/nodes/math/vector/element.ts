@@ -12,5 +12,4 @@ export const elementNode: NodeDefinition = defineTypedMathNode({
   search: ['向量与几何', 'vecN', 'vec<N, T>', 'index', 'element', '索引', '下标'],
   types: ['<N, T>(a: vec<N, T>, b: i32): T'],
   params: { a: { default: 'unit' }, b: { label: '分量索引', default: 0 } },
-  wgsl: ({ width }) => `a[clamp(b, 0, ${width - 1})]`,
 })

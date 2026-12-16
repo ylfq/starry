@@ -1,13 +1,15 @@
 <script setup lang="ts">
 /**
  * 节点属性面板中的单个参数行编辑器。
- * 根据参数定义（标量范围、方阵、向量或颜色）及是否被上游连线驱动，渲染可交互控件或实时只读展示条。
+ * 支持标量范围、方阵、向量、颜色、离散枚举（分段胶囊或下拉框）、布尔开关与位图贴图资产（内置选择 + 本地上传）。
  */
 
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Param, ParamValue } from '../graph'
+import { BUILTIN_TEXTURE_ASSETS, type TextureAssetRecord } from '../gpu'
 import { laneType, matrixSize } from '../math'
 import { drivenRangeFill, drivenRangeText, formatTupleLane, type DrivenParamState } from '../editor/DrivenValues'
+import Icon from './Icon.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
 import TupleField from './TupleField.vue'
 
@@ -16,12 +18,16 @@ const props = defineProps<{
   value: ParamValue | undefined
   driven: boolean
   drivenState: DrivenParamState | undefined
+  assets?: Readonly<Record<string, TextureAssetRecord>> | undefined
 }>()
 
 const emit = defineEmits<{
   edit: [value: ParamValue]
+  uploadAsset: [record: TextureAssetRecord]
   finish: []
 }>()
+
+const assetFileInput = ref<HTMLInputElement>()
 
 const drivenFillStyle = computed<Record<string, string> | undefined>(() => {
   if (props.param.type !== 'range') return undefined
@@ -35,6 +41,13 @@ const drivenTuple = computed<number[] | null>(() =>
 
 const drivenColorHex = computed<string | null>(() =>
   props.drivenState?.kind === 'color' ? props.drivenState.hex : null,
+)
+
+const customAssetOptions = computed(() =>
+  Object.entries(props.assets ?? {}).map(([id, rec]) => ({
+    id,
+    label: `已导入 · ${rec.name}`,
+  })),
 )
 
 function tupleValue(): number[] {
@@ -70,6 +83,109 @@ function toggleBoolLane(index: number): void {
   emit('edit', next)
   emit('finish')
 }
+
+function selectEnum(nextVal: string): void {
+  if (props.value === nextVal) return
+  emit('edit', nextVal)
+  emit('finish')
+}
+
+function onEnumSelectChange(event: Event): void {
+  const select = event.currentTarget
+  if (select instanceof HTMLSelectElement) {
+    selectEnum(select.value)
+  }
+}
+
+function toggleBoolean(): void {
+  emit('edit', !Boolean(props.value))
+  emit('finish')
+}
+
+function onAssetSelectChange(event: Event): void {
+  const select = event.currentTarget
+  if (select instanceof HTMLSelectElement) {
+    emit('edit', select.value)
+    emit('finish')
+  }
+}
+
+function normalizeTextParam(raw: string, identifier?: boolean, maxLength = 48): string {
+  const trimmed = raw.trim().slice(0, maxLength)
+  if (!identifier || trimmed === '') return trimmed
+  const cleaned = trimmed.replace(/[^a-zA-Z0-9_]/g, '_')
+  return /^[0-9]/.test(cleaned) ? `_${cleaned}`.slice(0, maxLength) : cleaned
+}
+
+function onStringInputCommit(event: Event): void {
+  if (props.param.type !== 'string') return
+  const input = event.currentTarget
+  if (!(input instanceof HTMLInputElement)) return
+  const next = normalizeTextParam(input.value, props.param.identifier, props.param.maxLength ?? 48)
+  if (input.value !== next) input.value = next
+  if (next !== String(props.value ?? '')) {
+    emit('edit', next)
+  }
+  emit('finish')
+}
+
+function onStringKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Enter') {
+    const input = event.currentTarget
+    if (input instanceof HTMLInputElement) input.blur()
+  }
+}
+
+/** 读取本地图片并在超出 1024px 时自动等比缩放为原生二进制 `Blob`（零 Base64 字符串膨胀，直接交由 IndexedDB 托管）。 */
+async function onAssetFileChosen(event: Event): Promise<void> {
+  const input = event.currentTarget
+  if (!(input instanceof HTMLInputElement)) return
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !file.type.startsWith('image/')) return
+
+  const objectUrl = URL.createObjectURL(file)
+  let img: HTMLImageElement
+  try {
+    img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('解码图片失败'))
+      el.src = objectUrl
+    })
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+
+  const maxSide = 1024
+  let w = Math.max(1, img.naturalWidth)
+  let h = Math.max(1, img.naturalHeight)
+  let blob: Blob = file
+
+  if (w > maxSide || h > maxSide || file.size > 750_000) {
+    const scale = Math.min(1, maxSide / Math.max(w, h))
+    w = Math.max(1, Math.round(w * scale))
+    h = Math.max(1, Math.round(h * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx2d = canvas.getContext('2d')
+    if (ctx2d) {
+      ctx2d.drawImage(img, 0, 0, w, h)
+      const mime = file.type === 'image/png' ? 'image/png' : 'image/webp'
+      const encoded = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mime, 0.9))
+      if (encoded) blob = encoded
+    }
+  }
+
+  emit('uploadAsset', {
+    name: file.name.slice(0, 48),
+    blob,
+    width: w,
+    height: h,
+  })
+  emit('finish')
+}
 </script>
 
 <template>
@@ -102,6 +218,99 @@ function toggleBoolLane(index: number): void {
           :title="param.description"
           @change="emit('edit', $event)"
           @finish="emit('finish')"
+        />
+      </div>
+    </template>
+
+    <template v-else-if="param.type === 'enum'">
+      <div v-if="param.segmented" class="enum-param-row">
+        <span class="enum-label">{{ param.label }}</span>
+        <div class="enum-pills" role="group" :aria-label="param.label">
+          <button
+            v-for="opt in param.options"
+            :key="opt.value"
+            type="button"
+            :class="{ active: String(value) === opt.value }"
+            :aria-pressed="String(value) === opt.value"
+            @click="selectEnum(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+      <label v-else class="enum-select-row">
+        <span class="enum-label">{{ param.label }}</span>
+        <select :value="String(value ?? '')" :aria-label="param.label" @change="onEnumSelectChange">
+          <option v-for="opt in param.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="param.type === 'boolean'">
+      <button
+        type="button"
+        class="blender-prop-bar bool-bar config-bool"
+        :class="{ active: Boolean(value) }"
+        :aria-pressed="Boolean(value)"
+        @click="toggleBoolean"
+      >
+        <span class="bar-left">
+          <span>{{ param.label }}</span>
+        </span>
+        <span class="bool-indicator">
+          <i />
+          {{ value ? '开启' : '关闭' }}
+        </span>
+      </button>
+    </template>
+
+    <template v-else-if="param.type === 'string'">
+      <label class="string-param-row">
+        <span class="enum-label">{{ param.label }}</span>
+        <input
+          type="text"
+          class="string-param-input"
+          :class="{ mono: param.identifier }"
+          :value="String(value ?? '')"
+          :placeholder="param.placeholder"
+          :maxlength="param.maxLength ?? 48"
+          :aria-label="param.label"
+          spellcheck="false"
+          autocomplete="off"
+          @change="onStringInputCommit"
+          @keydown="onStringKeydown"
+        />
+      </label>
+    </template>
+
+    <template v-else-if="param.type === 'asset'">
+      <div class="asset-param-box">
+        <div class="asset-head">
+          <span class="enum-label">{{ param.label }}</span>
+          <button type="button" class="asset-upload-btn" @click="assetFileInput?.click()">
+            <Icon name="folder" :size="12" />
+            上传图片
+          </button>
+        </div>
+        <select
+          class="asset-select"
+          :value="String(value ?? 'builtin:checker')"
+          :aria-label="param.label"
+          @change="onAssetSelectChange"
+        >
+          <optgroup v-if="customAssetOptions.length" label="项目已导入贴图">
+            <option v-for="opt in customAssetOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
+          </optgroup>
+          <optgroup label="内置程序化测试纹理">
+            <option v-for="opt in BUILTIN_TEXTURE_ASSETS" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
+          </optgroup>
+        </select>
+        <input
+          ref="assetFileInput"
+          hidden
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          @change="onAssetFileChosen"
         />
       </div>
     </template>
@@ -230,3 +439,156 @@ function toggleBoolLane(index: number): void {
     </template>
   </div>
 </template>
+
+<style scoped>
+.enum-param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 0 2px;
+}
+.enum-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+.enum-label {
+  font-size: 11px;
+  color: #aeb8b3;
+}
+.enum-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
+  gap: 3px;
+  padding: 2px;
+  border-radius: 5px;
+  background: #171b1c;
+  border: 1px solid #2d3434;
+}
+.enum-pills button {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 3.5px;
+  font-size: 11px;
+  color: #9ba5a0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.enum-pills button:hover {
+  color: #dde6e1;
+}
+.enum-pills button.active {
+  background: #2e463b;
+  color: #d6fae6;
+  font-weight: 560;
+  box-shadow: inset 0 0 0 1px #52846c;
+}
+.enum-select-row select,
+.asset-select {
+  background: #232829;
+  border: 1px solid #384041;
+  color: #dce5e0;
+  border-radius: 4px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.config-bool {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 9px;
+  height: 26px;
+  border-radius: 4px;
+  border: 1px solid #2e3536;
+  background: #222728;
+  color: #c2ccc7;
+}
+.config-bool.active {
+  background: #21352c;
+  border-color: #46735d;
+  color: #dff7ea;
+}
+.bool-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 10.5px var(--mono);
+  color: #8f9b95;
+}
+.bool-indicator i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5c6662;
+}
+.config-bool.active .bool-indicator {
+  color: #a6ecc7;
+}
+.config-bool.active .bool-indicator i {
+  background: #7ef2b6;
+  box-shadow: 0 0 6px #7ef2b688;
+}
+.asset-param-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 5px 0 3px;
+}
+.asset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.asset-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: #22352c;
+  border: 1px solid #3f6954;
+  color: #c7f0da;
+}
+.asset-upload-btn:hover {
+  background: #2c473a;
+  color: #ebfff4;
+}
+.asset-select {
+  width: 100%;
+}
+.string-param-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+.string-param-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 170px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid #384041;
+  background: #181c1d;
+  color: #e4eee8;
+  font-size: 11.5px;
+}
+.string-param-input.mono {
+  font: 11.5px var(--mono);
+}
+.string-param-input:focus {
+  outline: none;
+  border-color: #6bb596;
+  background: #141819;
+}
+</style>

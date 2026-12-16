@@ -1,4 +1,3 @@
-import { arg, op } from '../../../math'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
@@ -7,30 +6,10 @@ import { matrixIdentity } from '../../../math'
 const id3 = matrixIdentity(3)
 const id4 = matrixIdentity(4)
 
-const transform2DSpec = op(
-  'transform:uv',
-  '坐标变换',
-  'Transform',
-  '变换',
-  [arg('coord', 'uv', [0, 0], '坐标'), arg('matrix', 'mat3', id3, '变换矩阵')],
-  'uv',
-  '(matrix * vec3<f32>(coord, 1.0)).xy',
-)
-
-const transform3DSpec = op(
-  'transform:color',
-  '坐标变换',
-  'Transform',
-  '变换',
-  [arg('coord', 'color', [0, 0, 0], '坐标'), arg('matrix', 'mat4', id4, '变换矩阵')],
-  'color',
-  '(matrix * vec4<f32>(coord, 1.0)).xyz',
-)
-
 export const transformNode: NodeDefinition = defineNode({
   kind: 'transform',
-  label: '坐标变换',
-  en: 'Transform',
+  label: '矩阵变换',
+  en: 'Matrix Transform',
   group: '变换',
   color: '#7ec4a8',
   icon: 'transform',
@@ -43,6 +22,7 @@ export const transformNode: NodeDefinition = defineNode({
   idStyle: 'pivot',
   overloadable: true,
   signatureSelectable: true,
+  wrapOutput: true,
   library: {
     name: 'Transform',
     group: '矩阵运算',
@@ -55,8 +35,12 @@ export const transformNode: NodeDefinition = defineNode({
         inputs: [{ key: 'coord', label: '坐标', type: 'uv' }],
         output: 'uv',
         params: [tupleParam('matrix', '变换矩阵', 'mat3', id3, '应用于二维坐标的齐次变换矩阵')],
-        compile({ uv, ops, inputs }) {
-          return ops.math(transform2DSpec, [inputs.input('coord', uv), inputs.typed('matrix', 'mat3', id3)])
+        compile({ ops, inputs }) {
+          const fallbackUv = ops.attribute('builtin:attr:uv', 'uv')
+          const c = ops.let(inputs.input('coord', fallbackUv))
+          const homog = ops.vec('color', ops.comp(c, 'x'), ops.comp(c, 'y'), ops.n(1))
+          const res = ops.let(ops.mul(inputs.typed('matrix', 'mat3', id3), homog))
+          return ops.vec('uv', ops.comp(res, 'x'), ops.comp(res, 'y'))
         },
       }
     }
@@ -65,13 +49,17 @@ export const transformNode: NodeDefinition = defineNode({
       inputs: [{ key: 'coord', label: '坐标', type: 'color' }],
       output: 'color',
       params: [tupleParam('matrix', '变换矩阵', 'mat4', id4, '应用于三维坐标的齐次变换矩阵')],
-      compile({ uv, ops, inputs }) {
-        const fallback = ops.vec('color', ops.comp(uv, 'x'), ops.comp(uv, 'y'), ops.n(0))
-        return ops.math(transform3DSpec, [inputs.input('coord', fallback), inputs.typed('matrix', 'mat4', id4)])
+      compile({ ops, inputs }) {
+        const fallbackUv = ops.let(ops.attribute('builtin:attr:uv', 'uv'))
+        const fallback = ops.vec('color', ops.comp(fallbackUv, 'x'), ops.comp(fallbackUv, 'y'), ops.n(0))
+        const c = ops.let(inputs.input('coord', fallback))
+        const homog = ops.vec('vec4', ops.comp(c, 'x'), ops.comp(c, 'y'), ops.comp(c, 'z'), ops.n(1))
+        const res = ops.let(ops.mul(inputs.typed('matrix', 'mat4', id4), homog))
+        return ops.vec('color', ops.comp(res, 'x'), ops.comp(res, 'y'), ops.comp(res, 'z'))
       },
     }
   },
-  compile({ uv }) {
-    return uv
+  compile({ ops }) {
+    return ops.attribute('builtin:attr:uv', 'uv')
   },
 })

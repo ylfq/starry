@@ -5,14 +5,31 @@
  */
 
 import {
+  adaptUniformValueForType,
+  BUILTIN_ATTRIBUTE_NAMES,
+  BUILTIN_MATERIAL_ATTRIBUTES,
+  BUILTIN_MATERIAL_UNIFORMS,
+  BUILTIN_UNIFORM_NAMES,
   catalog,
   defaultParams,
   definitionOf,
   findSignatureByInputs,
   hasSignature,
+  isAttributeMathType,
   isKind,
+  isUniformMathType,
+  pruneInvalidEdges,
+  resolveAttributeDef,
+  resolveUniformDef,
+  sanitizeShaderIdent,
   signatureOf,
+  uniqueMaterialDefName,
+  type Edge,
+  type GNode,
   type Kind,
+  type MaterialAttributeDef,
+  type MaterialUniformDef,
+  type MaterialUniformValue,
   type ParamValue,
   type PortType,
 } from '../graph'
@@ -222,29 +239,402 @@ function migrateNode(raw: unknown): unknown {
   return migrated
 }
 
-/** 对未校验的原始 JSON 节点图对象执行原地兼容迁移（包含 `voronoiCell` → `voronoiNoise` 多输出迁移）。 */
+/** 旧版 `modelTransform` 输出端口到内置 `Uniform` 定义 ID 的映射表。 */
+const legacyModelTransformPortToUniform: Record<string, string> = {
+  worldMatrix: 'builtin:uni:modelWorldMatrix',
+  worldInverse: 'builtin:uni:modelWorldMatrixInverse',
+  modelView: 'builtin:uni:modelViewMatrix',
+  normalMatrix: 'builtin:uni:modelNormalMatrix',
+  position: 'builtin:uni:modelPosition',
+  scale: 'builtin:uni:modelScale',
+  direction: 'builtin:uni:modelDirection',
+  viewPosition: 'builtin:uni:modelViewPosition',
+  radius: 'builtin:uni:modelRadius',
+}
+
+/** 对未校验的原始 JSON 节点图对象执行原地兼容迁移（包含 `voronoiCell` → `voronoiNoise`、多插槽 `uv`、纯本地几何 + 坐标变换节点、`cameraInfo` 聚合及旧版一体式 `materialOutput` 拆分迁移）。 */
 export function migrateRawDocument(value: unknown): void {
   if (!isRecord(value) || !isRecord(value.graph) || !Array.isArray(value.graph.nodes)) return
   const legacyVoronoiCellIds = new Set<string>()
-  const migratedNodes = value.graph.nodes.map(raw => {
+  const removedPropertyIds = new Set<string>()
+  const legacyUvOutputMap = new Map<string, string>()
+  const legacyViewDirOutputMap = new Map<string, string>()
+  const legacyModelTransformNodes = new Map<string, { x: number; y: number }>()
+  const extraOutNodes: Record<string, unknown>[] = []
+  const extraOutEdges: Record<string, unknown>[] = []
+  const legacyMatOutMap = new Map<string, { matId: string; outId: string }>()
+
+  const filteredRawNodes = value.graph.nodes.filter(raw => {
+    if (isRecord(raw) && raw.kind === 'property') {
+      if (typeof raw.id === 'string') removedPropertyIds.add(raw.id)
+      return false
+    }
+    if (isRecord(raw) && raw.kind === 'modelTransform' && typeof raw.id === 'string') {
+      legacyModelTransformNodes.set(raw.id, {
+        x: typeof raw.x === 'number' ? raw.x : 0,
+        y: typeof raw.y === 'number' ? raw.y : 0,
+      })
+      return false
+    }
+    return true
+  })
+
+  const migratedNodes = filteredRawNodes.map(raw => {
     if (isRecord(raw) && raw.kind === 'voronoiCell' && typeof raw.id === 'string') {
       legacyVoronoiCellIds.add(raw.id)
       return { ...raw, kind: 'voronoiNoise' }
     }
+    if (isRecord(raw) && raw.kind === 'uv' && typeof raw.id === 'string') {
+      const ch = isRecord(raw.params) ? String(raw.params.channel ?? '0') : '0'
+      const outPort =
+        ch === '1'
+          ? 'uv1'
+          : ch === '2'
+            ? 'uv2'
+            : ch === '3'
+              ? 'uv3'
+              : ch === 'point'
+                ? 'pointUV'
+                : 'uv0'
+      legacyUvOutputMap.set(raw.id, outPort)
+      return { ...raw, params: {} }
+    }
+    if (
+      isRecord(raw) &&
+      raw.kind === 'position' &&
+      typeof raw.id === 'string' &&
+      isRecord(raw.params) &&
+      'space' in raw.params
+    ) {
+      const sp = String(raw.params.space ?? 'world')
+      if (sp === 'world') return { ...raw, kind: 'localToWorld', params: { mode: 'point' } }
+      if (sp === 'worldDir') return { ...raw, kind: 'localToWorld', params: { mode: 'direction' } }
+      if (sp === 'view') return { ...raw, kind: 'localToView', params: { mode: 'point' } }
+      if (sp === 'geometry') {
+        return { ...raw, kind: 'attribute', signature: 'color', params: { refId: 'builtin:attr:position' } }
+      }
+      return { ...raw, kind: 'position', params: {} }
+    }
+    if (
+      isRecord(raw) &&
+      raw.kind === 'normal' &&
+      typeof raw.id === 'string' &&
+      isRecord(raw.params) &&
+      'space' in raw.params
+    ) {
+      const sp = String(raw.params.space ?? 'world')
+      if (sp === 'world') return { ...raw, kind: 'localToWorld', params: { mode: 'normal' } }
+      if (sp === 'view' || sp === 'flat') return { ...raw, kind: 'localToView', params: { mode: 'normal' } }
+      if (sp === 'geometry') {
+        return { ...raw, kind: 'attribute', signature: 'color', params: { refId: 'builtin:attr:normal' } }
+      }
+      return { ...raw, kind: 'normal', params: {} }
+    }
+    if (isRecord(raw) && raw.kind === 'viewDirection' && typeof raw.id === 'string') {
+      const sp = isRecord(raw.params) ? String(raw.params.space ?? 'world') : 'world'
+      legacyViewDirOutputMap.set(raw.id, sp === 'view' ? 'viewDirView' : 'viewDir')
+      return { ...raw, kind: 'cameraInfo', params: {} }
+    }
+    if (
+      isRecord(raw) &&
+      (raw.kind === 'tangent' || raw.kind === 'fresnel' || raw.kind === 'triplanarCoord') &&
+      isRecord(raw.params) &&
+      'space' in raw.params
+    ) {
+      const restParams = { ...raw.params }
+      delete restParams.space
+      return { ...raw, params: restParams }
+    }
+    // 仅当旧版 `materialOutput` 带有历史混合枚举 `shadingModel` 时，才拆分为独立材质节点 + 常规 `materialOutput`
+    if (
+      isRecord(raw) &&
+      raw.kind === 'materialOutput' &&
+      typeof raw.id === 'string' &&
+      isRecord(raw.params) &&
+      'shadingModel' in raw.params
+    ) {
+      const oldParams = raw.params
+      const model = String(oldParams.shadingModel ?? 'standard')
+      const matKind: Kind =
+        model === 'unlit'
+          ? 'basicMaterial'
+          : model === 'toon'
+            ? 'toonMaterial'
+            : model === 'physical'
+              ? 'physicalMaterial'
+              : 'standardMaterial'
+      const matId = `${matKind}-migrated`
+      const outId = `materialOutput-migrated`
+      const x = typeof raw.x === 'number' ? raw.x : 1100
+      const y = typeof raw.y === 'number' ? raw.y : 40
+
+      const matSig = signatureOf(matKind)
+      const matFallback = defaultParams(matKind)
+      const matParams: Record<string, ParamValue> = {}
+      for (const field of matSig.params) {
+        const existing = oldParams[field.key]
+        matParams[field.key] = isValidParamValue(field, existing) ? existing : matFallback[field.key]!
+      }
+
+      const outSig = signatureOf('materialOutput')
+      const outFallback = defaultParams('materialOutput')
+      const outParams: Record<string, ParamValue> = {}
+      for (const field of outSig.params) {
+        const existing = oldParams[field.key]
+        outParams[field.key] = isValidParamValue(field, existing) ? existing : outFallback[field.key]!
+      }
+
+      legacyMatOutMap.set(raw.id, { matId, outId })
+      extraOutNodes.push({ id: outId, kind: 'materialOutput', x: x + 310, y, params: outParams })
+      extraOutEdges.push({ from: matId, to: outId, input: 'color' })
+      return { id: matId, kind: matKind, x, y, params: matParams }
+    }
     return migrateNode(raw)
   })
+  migratedNodes.push(...extraOutNodes)
+
   const voronoiIds = new Set(
     migratedNodes
       .filter((n): n is Record<string, unknown> => isRecord(n) && n.kind === 'voronoiNoise' && typeof n.id === 'string')
       .map(n => n.id as string),
   )
+  const cameraInfoIds = new Set(
+    migratedNodes
+      .filter((n): n is Record<string, unknown> => isRecord(n) && n.kind === 'cameraInfo' && typeof n.id === 'string')
+      .map(n => n.id as string),
+  )
+  const spawnedModelUniformNodes = new Map<string, Record<string, unknown>>()
+  const spawnedClipSpaceNodes = new Map<string, Record<string, unknown>>()
+  let needsEdgePrune = removedPropertyIds.size > 0
+
   const migratedEdges = Array.isArray(value.graph.edges)
-    ? value.graph.edges.map(raw => {
-        if (!isRecord(raw) || typeof raw.from !== 'string' || raw.output !== undefined) return raw
-        if (legacyVoronoiCellIds.has(raw.from)) return { ...raw, output: 'cell' }
-        if (voronoiIds.has(raw.from)) return { ...raw, output: 'f1' }
-        return raw
-      })
+    ? [
+        ...value.graph.edges
+          .filter(raw => {
+            if (!isRecord(raw)) return true
+            if (typeof raw.from === 'string' && removedPropertyIds.has(raw.from)) return false
+            if (typeof raw.to === 'string' && removedPropertyIds.has(raw.to)) return false
+            return true
+          })
+          .map(raw => {
+            if (!isRecord(raw) || typeof raw.from !== 'string') return raw
+            const fromId = raw.from
+            let next: Record<string, unknown> = raw
+            if (legacyModelTransformNodes.has(fromId)) {
+              const pos = legacyModelTransformNodes.get(fromId)!
+              const port = typeof next.output === 'string' ? next.output : 'worldMatrix'
+              const refId = legacyModelTransformPortToUniform[port] ?? 'builtin:uni:modelWorldMatrix'
+              const uniNodeId = `${fromId}-${port}`
+              if (!spawnedModelUniformNodes.has(uniNodeId)) {
+                const offsetIdx = spawnedModelUniformNodes.size
+                spawnedModelUniformNodes.set(uniNodeId, {
+                  id: uniNodeId,
+                  kind: 'uniform',
+                  x: pos.x,
+                  y: pos.y + offsetIdx * 90,
+                  params: { refId },
+                })
+              }
+              const copy: Record<string, unknown> = { ...next, from: uniNodeId }
+              delete copy.output
+              next = copy
+            } else if (cameraInfoIds.has(fromId) && next.output === 'clipSpace') {
+              const clipNodeId = `${fromId}-toClipSpace`
+              if (!spawnedClipSpaceNodes.has(clipNodeId)) {
+                const camNode = migratedNodes.find(
+                  (n): n is Record<string, unknown> => isRecord(n) && n.id === fromId,
+                )
+                spawnedClipSpaceNodes.set(clipNodeId, {
+                  id: clipNodeId,
+                  kind: 'toClipSpace',
+                  x: camNode && typeof camNode.x === 'number' ? camNode.x : 0,
+                  y: (camNode && typeof camNode.y === 'number' ? camNode.y : 0) + 180,
+                  params: { fromSpace: 'local' },
+                })
+              }
+              next = { ...next, from: clipNodeId, output: 'clip' }
+            } else if (next.output === undefined) {
+              if (legacyVoronoiCellIds.has(fromId)) next = { ...next, output: 'cell' }
+              else if (voronoiIds.has(fromId)) next = { ...next, output: 'f1' }
+              else if (legacyUvOutputMap.has(fromId)) next = { ...next, output: legacyUvOutputMap.get(fromId)! }
+              else if (legacyViewDirOutputMap.has(fromId)) {
+                next = { ...next, output: legacyViewDirOutputMap.get(fromId)! }
+              }
+            } else if (next.output === 'vertexF32' || next.output === 'instanceF32') {
+              needsEdgePrune = true
+            }
+            if (typeof next.to === 'string' && legacyMatOutMap.has(next.to)) {
+              const pair = legacyMatOutMap.get(next.to)!
+              const inp = String(next.input ?? '')
+              next = {
+                ...next,
+                to: inp === 'opacity' || inp === 'displacement' ? pair.outId : pair.matId,
+              }
+            }
+            return next
+          }),
+        ...extraOutEdges,
+      ]
     : value.graph.edges
-  value.graph = { ...value.graph, nodes: migratedNodes, edges: migratedEdges }
+
+  for (const [mtId, pos] of legacyModelTransformNodes) {
+    const hasSpawned = [...spawnedModelUniformNodes.keys()].some(id => id.startsWith(`${mtId}-`))
+    if (!hasSpawned) {
+      spawnedModelUniformNodes.set(mtId, {
+        id: mtId,
+        kind: 'uniform',
+        x: pos.x,
+        y: pos.y,
+        params: { refId: 'builtin:uni:modelWorldMatrix' },
+      })
+    }
+  }
+  migratedNodes.push(...spawnedModelUniformNodes.values(), ...spawnedClipSpaceNodes.values())
+
+  // 规整材质级 `uniforms` / `attributes` 定义，并将早期节点内联 `name` / `value` 迁移至材质级定义与只选 `refId`
+  const uniformList: MaterialUniformDef[] = []
+  const uniformIds = new Set<string>()
+  const uniformNames = new Set<string>(BUILTIN_UNIFORM_NAMES)
+  if (Array.isArray(value.uniforms)) {
+    for (const item of value.uniforms) {
+      if (!isRecord(item) || typeof item.id !== 'string' || !item.id || uniformIds.has(item.id)) continue
+      if (!isUniformMathType(item.type)) continue
+      const safeName = uniqueMaterialDefName(
+        typeof item.name === 'string' ? item.name : 'uParam',
+        'uParam',
+        uniformNames,
+      )
+      uniformIds.add(item.id)
+      uniformNames.add(safeName)
+      uniformList.push({
+        id: item.id,
+        name: safeName,
+        type: item.type,
+        value: adaptUniformValueForType(item.value as MaterialUniformValue | undefined, item.type),
+      })
+    }
+  }
+
+  const attributeList: MaterialAttributeDef[] = []
+  const attributeIds = new Set<string>()
+  const attributeNames = new Set<string>(BUILTIN_ATTRIBUTE_NAMES)
+  if (Array.isArray(value.attributes)) {
+    for (const item of value.attributes) {
+      if (!isRecord(item) || typeof item.id !== 'string' || !item.id || attributeIds.has(item.id)) continue
+      if (!isAttributeMathType(item.type)) continue
+      const safeName = uniqueMaterialDefName(
+        typeof item.name === 'string' ? item.name : 'aCustom',
+        'aCustom',
+        attributeNames,
+      )
+      attributeIds.add(item.id)
+      attributeNames.add(safeName)
+      attributeList.push({
+        id: item.id,
+        name: safeName,
+        type: item.type,
+      })
+    }
+  }
+
+  const uniformPrimarySig = definitionOf('uniform').defaultSignature.id
+  const attributePrimarySig = definitionOf('attribute').defaultSignature.id
+
+  for (const rawNode of migratedNodes) {
+    if (!isRecord(rawNode)) continue
+    if (rawNode.kind === 'uniform') {
+      const p = isRecord(rawNode.params) ? rawNode.params : {}
+      let refId = typeof p.refId === 'string' ? p.refId : ''
+      if (!refId && typeof p.name === 'string' && p.name.trim()) {
+        const legacyType =
+          typeof rawNode.signature === 'string' && isUniformMathType(rawNode.signature)
+            ? rawNode.signature
+            : 'scalar'
+        const desiredName = sanitizeShaderIdent(p.name, 'uParam')
+        const builtinHit = BUILTIN_MATERIAL_UNIFORMS.find(
+          u => u.name === desiredName && u.type === legacyType,
+        )
+        if (builtinHit) {
+          refId = builtinHit.id
+        } else {
+          let matched = uniformList.find(u => u.name === desiredName && u.type === legacyType)
+          if (!matched) {
+            let nextId = `u_mig_${uniformList.length + 1}`
+            while (uniformIds.has(nextId)) nextId = `u_mig_${uniformList.length + 1}_${Math.random().toString(36).slice(2, 6)}`
+            const uniqueName = uniqueMaterialDefName(desiredName, 'uParam', uniformNames)
+            matched = {
+              id: nextId,
+              name: uniqueName,
+              type: legacyType,
+              value: adaptUniformValueForType(p.value as MaterialUniformValue | undefined, legacyType),
+            }
+            uniformIds.add(nextId)
+            uniformNames.add(uniqueName)
+            uniformList.push(matched)
+          }
+          refId = matched.id
+        }
+      }
+      const bound = resolveUniformDef(refId, uniformList)
+      const targetType = bound ? bound.type : 'scalar'
+      rawNode.params = { refId: bound ? bound.id : '' }
+      if (targetType === uniformPrimarySig) delete rawNode.signature
+      else rawNode.signature = targetType
+      delete rawNode.overloadParams
+    } else if (rawNode.kind === 'attribute') {
+      const p = isRecord(rawNode.params) ? rawNode.params : {}
+      let refId = typeof p.refId === 'string' ? p.refId : ''
+      if (!refId && typeof p.name === 'string' && p.name.trim()) {
+        const legacyType =
+          typeof rawNode.signature === 'string' && isAttributeMathType(rawNode.signature)
+            ? rawNode.signature
+            : 'color'
+        const desiredName = sanitizeShaderIdent(p.name, 'position')
+        const builtinHit = BUILTIN_MATERIAL_ATTRIBUTES.find(
+          a => a.name === desiredName && a.type === legacyType,
+        )
+        if (builtinHit) {
+          refId = builtinHit.id
+        } else {
+          let matched = attributeList.find(a => a.name === desiredName && a.type === legacyType)
+          if (!matched) {
+            let nextId = `a_mig_${attributeList.length + 1}`
+            while (attributeIds.has(nextId)) nextId = `a_mig_${attributeList.length + 1}_${Math.random().toString(36).slice(2, 6)}`
+            const uniqueName = uniqueMaterialDefName(desiredName, 'aCustom', attributeNames)
+            matched = {
+              id: nextId,
+              name: uniqueName,
+              type: legacyType,
+            }
+            attributeIds.add(nextId)
+            attributeNames.add(uniqueName)
+            attributeList.push(matched)
+          }
+          refId = matched.id
+        }
+      }
+      const bound = resolveAttributeDef(refId, attributeList)
+      const targetType = bound ? bound.type : 'color'
+      rawNode.params = { refId: bound ? bound.id : '' }
+      if (targetType === attributePrimarySig) delete rawNode.signature
+      else rawNode.signature = targetType
+      delete rawNode.overloadParams
+    }
+  }
+
+  if (uniformList.length > 0) value.uniforms = uniformList
+  else if ('uniforms' in value && Array.isArray(value.uniforms)) delete value.uniforms
+
+  if (attributeList.length > 0) value.attributes = attributeList
+  else if ('attributes' in value && Array.isArray(value.attributes)) delete value.attributes
+
+  const finalEdges =
+    needsEdgePrune && Array.isArray(migratedEdges)
+      ? pruneInvalidEdges({
+          nodes: migratedNodes as unknown as GNode[],
+          edges: migratedEdges as unknown as Edge[],
+        })
+      : migratedEdges
+
+  value.graph = { ...value.graph, nodes: migratedNodes, edges: finalEdges }
 }

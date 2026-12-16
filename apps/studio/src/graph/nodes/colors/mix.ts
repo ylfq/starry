@@ -18,10 +18,10 @@ export const mixNode: NodeDefinition = defineNode({
   output: 'color',
   wrapOutput: true,
   params: [rangeParam('factor', '混合比例', 0.5, 0, 1, 0.01, { description: '从颜色 A 过渡到颜色 B 的混合权重（0 为 A，1 为 B）' })],
-  compile({ ops: { n, vec, add, sub, mul }, inputs: { color, scalar } }) {
+  compile({ ops: { n, vec, mix }, inputs: { color, scalar } }) {
     const a = color('a', vec('color', n(0))),
       b = color('b', vec('color', n(1))),
       factor = scalar('factor')
-    return add(a, mul(sub(b, a), factor))
+    return mix(a, b, factor)
   },
 })

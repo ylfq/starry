@@ -1,11 +1,18 @@
 /**
- * 内置着色器案例库目录与查询入口。
+ * 内置着色器与三维 PBR 材质案例库目录与查询入口。
  * 作为独立顶层模块位于 `graph` 之上、`gpu` 与 `editor` 之下，彻底避免渲染层与编辑层循环依赖。
  */
 
 import { defaultGraph, type Graph } from '../graph'
 import { glacierGraph, indigoGraph, pulseGraph } from './ClassicCases'
 import { auroraWarpGraph, iridescentSilkGraph, moltenCausticsGraph, oceanCausticsGraph } from './FluidCases'
+import {
+  celadonJadeGraph,
+  damascusSteelGraph,
+  iridescentCarbonGraph,
+  moltenObsidianGraph,
+  sapphireJadeDissolveGraph,
+} from './MaterialCases'
 import {
   chromaticVortexGraph,
   cyberKaleidoscopeGraph,
@@ -14,7 +21,7 @@ import {
 } from './OpticalCases'
 
 /** 案例库筛选分类标识。 */
-export type ShowcaseCategoryId = 'all' | 'dynamic' | 'fluid' | 'optical' | 'classic'
+export type ShowcaseCategoryId = 'all' | 'pbr' | 'dynamic' | 'fluid' | 'optical' | 'classic'
 
 /** 案例分类页签元信息。 */
 export interface ShowcaseCategory {
@@ -26,10 +33,11 @@ export interface ShowcaseCategory {
 /** 案例库顶部筛选栏分类定义列表。 */
 export const showcaseCategories: readonly ShowcaseCategory[] = [
   { id: 'all', label: '全部案例', en: 'ALL' },
+  { id: 'pbr', label: 'PBR 物理材质', en: 'PBR MATERIALS' },
   { id: 'dynamic', label: '动态特效', en: 'ANIMATED' },
   { id: 'fluid', label: '流体与噪声', en: 'FLUID & NOISE' },
   { id: 'optical', label: '极坐标与光影', en: 'POLAR & OPTICS' },
-  { id: 'classic', label: '经典材质', en: 'CLASSIC' },
+  { id: 'classic', label: '经典纹理', en: 'CLASSIC' },
 ] as const
 
 /** 单个着色器案例的完整描述与节点图工厂。 */
@@ -46,8 +54,68 @@ export interface ShowcaseCase {
   readonly build: () => Graph
 }
 
-/** 全部 12 个内置着色器案例元数据注册表。 */
+/** 全部 17 个内置着色器与三维物理材质案例元数据注册表。 */
 const showcaseDefinitions = [
+  {
+    id: 'molten-obsidian',
+    code: 'PBR—001',
+    title: '熔脉黑曜玄武岩',
+    en: 'Molten Obsidian Rock',
+    category: 'pbr',
+    animated: true,
+    tint: '#ff7a45',
+    description: '标准 PBR 玄武岩材质与 Phong 高光熔晶材质经裂隙遮罩实时混合，输出至四路 MRT 并驱动三维顶点法线置换。',
+    tags: ['双材质混合', 'MRT 四目标', '顶点置换'],
+    build: moltenObsidianGraph,
+  },
+  {
+    id: 'damascus-steel',
+    code: 'PBR—002',
+    title: '锻造大马士革钢',
+    en: 'Damascus Forged Steel',
+    category: 'pbr',
+    animated: false,
+    tint: '#94b8d7',
+    description: '各向异性抛光亮钢（Physical）与酸洗哑光暗铁（Standard）两个独立材质节点按折叠锻纹遮罩混编，连入常规单目标「材质输出」。',
+    tags: ['Physical+Standard', '各向异性', '常规材质输出'],
+    build: damascusSteelGraph,
+  },
+  {
+    id: 'celadon-jade',
+    code: 'PBR—003',
+    title: '冰翠羊脂清漆玉',
+    en: 'Celadon Clearcoat Jade',
+    category: 'pbr',
+    animated: false,
+    tint: '#6ee7b7',
+    description: '局部三维单纯形云絮调制玉色与透射深度，配合极低粗糙清漆釉面与球面菲涅尔温润边缘光，直出常规单目标「材质输出」。',
+    tags: ['Physical 透射', '清漆釉面', '常规材质输出'],
+    build: celadonJadeGraph,
+  },
+  {
+    id: 'sapphire-jade-dissolve',
+    code: 'PBR—005',
+    title: '蓝宝冰翠晶化消融',
+    en: 'Sapphire & Jade Dissolve',
+    category: 'pbr',
+    animated: true,
+    tint: '#4fa8ff',
+    description: '高折射色散的晶莹皇家刚玉蓝宝石（IOR 1.77 + 三波长火彩）与温润冰翠羊脂清漆玉，经三维域扭曲噪声与时间相变动画实时消融交替，并在交界前沿激发出冰晶辉光边。',
+    tags: ['蓝宝石色散', '时间噪声消融', '双宝石相变'],
+    build: sapphireJadeDissolveGraph,
+  },
+  {
+    id: 'iridescent-carbon',
+    code: 'PBR—004',
+    title: '虹彩碳纤维编织',
+    en: 'Iridescent Carbon Weave',
+    category: 'pbr',
+    animated: false,
+    tint: '#a78bfa',
+    description: '同一碳纤贴图同步驱动写实虹彩物理材质（Target 0）与卡通色阶材质（MRT 1），可在 MRT 2×2 四宫格同屏对比双着色流。',
+    tags: ['写实+卡通双MRT', '薄膜虹彩', '高度转法线'],
+    build: iridescentCarbonGraph,
+  },
   {
     id: 'aurora-warp',
     code: 'FX—001',

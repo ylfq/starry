@@ -7,7 +7,7 @@
 import { ref, type Ref } from 'vue'
 import { Fn, instancedArray, vec2 } from 'three/tsl'
 import { ReadbackBuffer, type ComputeNode, type StorageBufferNode } from 'three/webgpu'
-import { subgraphKey, type GraphIndex } from '../graph'
+import { materialDefsStructuralStamp, subgraphKey, type GraphIndex, type MaterialDefinitions } from '../graph'
 import { laneType } from '../math'
 import { buildExpression } from './ExpressionBuilder'
 import type { GPUContext } from './GPUContext'
@@ -63,8 +63,17 @@ export class ReadoutKernel {
   }
 
   /** 按读数项与祖先子图结构键按需重建单线程 Compute 节点。 */
-  private ensureKernel(index: GraphIndex, items: ReadoutItem[], totalWords: number): void {
-    const key = JSON.stringify(items.map(item => [item.key, item.type, subgraphKey(index, item.nodeId)]))
+  private ensureKernel(
+    index: GraphIndex,
+    items: ReadoutItem[],
+    totalWords: number,
+    materialDefs?: MaterialDefinitions,
+  ): void {
+    const defsStamp = materialDefsStructuralStamp(materialDefs)
+    const key = JSON.stringify([
+      defsStamp,
+      items.map(item => [item.key, item.type, subgraphKey(index, item.nodeId)]),
+    ])
     if (key === this.kernelKey && this.computeNode && this.storageNode) return
 
     this.releaseKernel()
@@ -80,6 +89,11 @@ export class ReadoutKernel {
           this.store.seconds,
           uniforms,
           item.output,
+          'compute',
+          undefined,
+          undefined,
+          undefined,
+          materialDefs,
         )
         encodeValue(out, item.offset, value, item.type)
       }
@@ -92,7 +106,12 @@ export class ReadoutKernel {
   }
 
   /** 派发一次读数计算并异步解码回读结果。 */
-  dispatch(index: GraphIndex, items: ReadoutItem[], totalWords: number): void {
+  dispatch(
+    index: GraphIndex,
+    items: ReadoutItem[],
+    totalWords: number,
+    materialDefs?: MaterialDefinitions,
+  ): void {
     if (items.length === 0 || totalWords === 0) {
       this.needsCatchup = false
       if (Object.keys(this.values.value).length > 0) this.values.value = {}
@@ -111,7 +130,7 @@ export class ReadoutKernel {
     this.needsCatchup = false
     const byteLength = totalWords * 4
     this.ensureSlotCapacity(slot, byteLength)
-    this.ensureKernel(index, items, totalWords)
+    this.ensureKernel(index, items, totalWords, materialDefs)
     if (!this.computeNode || !this.storageNode) return
 
     const snapshot = items.slice()

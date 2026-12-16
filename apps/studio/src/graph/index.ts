@@ -4,7 +4,12 @@
  */
 
 export type {
+  AssetParam,
+  BooleanParam,
+  ColorParam,
   Edge,
+  EnumOption,
+  EnumParam,
   GNode,
   Graph,
   InputPort,
@@ -21,14 +26,19 @@ export type {
   ParamValue,
   PortType,
   RangeParam,
-  ColorParam,
+  StringParam,
   TupleParam,
 } from './GraphTypes'
 export {
+  assetParam,
+  booleanParam,
   cloneParamValue,
   colorParam,
+  enumParam,
+  isPortParam,
   rangeParam,
   scalarParam,
+  stringParam,
   tupleParam,
   type ParamSpec,
 } from './ParamSpecs'
@@ -37,6 +47,8 @@ export { defineNode, type NodeSpec } from './NodeDefinitionFactory'
 export {
   catalog,
   defaultGraph,
+  defaultMaterialGraph,
+  defaultMrtMaterialGraph,
   defaultParams,
   defaultsOf,
   definitionOf,
@@ -46,7 +58,12 @@ export {
   hasSignature,
   inputsOf,
   isKind,
+  isMaterialOutputKind,
+  isMaterialShaderKind,
+  isOutputKind,
   isPreviewEnabled,
+  isSingletonEndpointKind,
+  isVertexOutputKind,
   makeNode,
   nodeDefinitions,
   nodeEn,
@@ -61,6 +78,12 @@ export {
   portTypeExprOf,
   signatureOf,
   signaturePivot,
+  visiblePhysicalInputKeys,
+  visiblePhysicalSections,
+  type MaterialOutputKind,
+  type MaterialShaderKind,
+  type OutputKind,
+  type VertexOutputKind,
 } from './NodeCatalog'
 export {
   adaptParamsForSignature,
@@ -78,13 +101,79 @@ export {
 export {
   affectedDescendants,
   ancestors,
+  defaultThumbShapeFromIndex,
+  hasMaterialShaderAncestor,
   indexGraph,
   indexResolvedGraph,
+  nodeStructuralStamp,
+  resolveThumbShapeFromIndex,
   subgraphKey,
   usesTime,
   usesTimeFromIndex,
   type GraphIndex,
+  type ThumbShape,
 } from './GraphTopology'
-export { compileGraph } from './compile'
-export type { ComponentKey, NodeOutput, ShaderOps, SplitOutput } from './compile/ShaderOperations'
+export { compileGraph, createCompileSession, type CompileSession } from './compile'
+export {
+  compileNativeIntrinsic,
+  DIRECT_TSL_INTRINSICS,
+  tslTypeOf,
+  type NativeTslBackend,
+  type TslDataType,
+  type TslIntrinsicFn,
+} from './compile/NativeIntrinsics'
+export type { NodeInputs } from './compile/NodeInputs'
+export {
+  isSplitOutput,
+  sanitizeShaderIdent,
+  splitOutput,
+} from './compile/ShaderOperations'
+export type {
+  ComponentKey,
+  EnvCombineMode,
+  LitSurfaceCommon,
+  MaterialShadeSpec,
+  NodeOutput,
+  ShaderBuiltin,
+  ShaderOps,
+  SplitOutput,
+  TextureColorSpace,
+  TextureSampleOptions,
+  TextureSampleResult,
+  TextureWrapMode,
+  VaryingInterpolation,
+  VaryingSampling,
+} from './compile/ShaderOperations'
+export {
+  adaptUniformValueForType,
+  ATTRIBUTE_MATH_TYPES,
+  BUILTIN_ATTRIBUTE_NAMES,
+  BUILTIN_MATERIAL_ATTRIBUTES,
+  BUILTIN_MATERIAL_UNIFORMS,
+  BUILTIN_UNIFORM_GROUPS,
+  BUILTIN_UNIFORM_NAMES,
+  cloneMaterialAttributeDef,
+  cloneMaterialUniformDef,
+  defaultUniformLanesFor,
+  defaultUniformValueForType,
+  findBuiltinAttributeDef,
+  findBuiltinUniformDef,
+  isAnimatedBuiltinUniformId,
+  isAttributeMathType,
+  isUniformMathType,
+  materialDefsStructuralStamp,
+  resolveAttributeDef,
+  resolveUniformDef,
+  UNIFORM_MATH_TYPES,
+  uniformValueToLanes,
+  uniqueMaterialDefName,
+  type AnyMaterialAttributeDef,
+  type AnyMaterialUniformDef,
+  type BuiltinMaterialAttributeDef,
+  type BuiltinMaterialUniformDef,
+  type MaterialAttributeDef,
+  type MaterialDefinitions,
+  type MaterialUniformDef,
+  type MaterialUniformValue,
+} from './MaterialDefs'
 export type { TypeDiagnostic } from '@starry/type-solver'

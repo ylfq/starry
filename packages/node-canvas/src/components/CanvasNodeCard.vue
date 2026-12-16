@@ -187,11 +187,12 @@ function onNodeKeydown(event: KeyboardEvent): void {
         v-for="port in meta.inputs"
         :key="port.key"
         class="port-row"
-        :class="{ 'has-param': !!port.hasParam }"
+        :class="{ 'has-param': !!port.hasParam, portless: !!port.portless }"
         :data-port-node="node.id"
-        :data-input="port.key"
+        :data-input="port.portless ? undefined : port.key"
       >
         <button
+          v-if="!port.portless"
           type="button"
           class="port input-port"
           :data-port-node="node.id"
@@ -220,9 +221,14 @@ function onNodeKeydown(event: KeyboardEvent): void {
           class="param-slot"
           @pointerdown.capture="$event.button === 0 && emit('select-for-edit')"
           @focusin="emit('select-for-edit')"
-          @contextmenu.prevent.stop="emit('disconnect', port.key)"
+          @contextmenu.prevent.stop="!port.portless && emit('disconnect', port.key)"
         >
-          <slot name="param-field" :node="node" :port="port" :connected="Boolean(connectedInputs?.has(port.key))" />
+          <slot
+            name="param-field"
+            :node="node"
+            :port="port"
+            :connected="Boolean(!port.portless && connectedInputs?.has(port.key))"
+          />
         </span>
       </div>
     </div>

@@ -4,7 +4,15 @@
  * 供 UI 组件直接导入格式化函数而不引入 GPU 运行时。
  */
 
-import { definitionOf, nodeSignature, outputTypeOf, paramsOf, type Graph, type GraphIndex } from '../graph'
+import {
+  definitionOf,
+  isAnimatedBuiltinUniformId,
+  nodeSignature,
+  outputTypeOf,
+  paramsOf,
+  type Graph,
+  type GraphIndex,
+} from '../graph'
 import { laneCount, type MathType, type ScalarType } from '../math'
 
 /** 单个节点的求值特征分析结果。 */
@@ -104,7 +112,10 @@ export function planGraphReadouts(graph: Graph, index: GraphIndex): GraphReadout
     const connectedInputs = new Set(inputs?.keys() ?? [])
     const localSpatial = typeof def.spatial === 'function' ? def.spatial(connectedInputs) : Boolean(def.spatial)
     const spatial = localSpatial || deps.some(d => d.spatial)
-    const animated = Boolean(def.animated) || deps.some(d => d.animated)
+    const localAnimated =
+      Boolean(def.animated) ||
+      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? '')))
+    const animated = localAnimated || deps.some(d => d.animated)
 
     const output = nodeSignature(node).output
     const scalarOutput =

@@ -22,6 +22,8 @@ export interface RenderInputPort {
   readonly typeId: string
   /** 为真时该输入行通过 `#param-field` 插槽渲染内联参数控件。 */
   readonly hasParam?: boolean
+  /** 为真时该行仅渲染行内参数控件，不生成左侧可连线输入圆点与端口命中目标。 */
+  readonly portless?: boolean
 }
 
 /** 节点单个输出端口渲染描述。 */

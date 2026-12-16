@@ -67,7 +67,7 @@ export function chromaticVortexGraph(): Graph {
   const finalMix = g.node('mix', 21, 0.2)
   const output = g.node('output', 22, 0.2)
 
-  g.link(uv, centered, 'a')
+  g.link(uv, centered, 'a', 'uv0')
   g.link(centered, radius, 'a')
   g.link(centered, xy, 'a')
   g.link(xy, angle, 'a', 'y')
@@ -215,9 +215,9 @@ export function quantumRipplesGraph(): Graph {
   g.link(x2, p2, 'a')
   g.link(y2, p2, 'b')
 
-  g.link(uv, d1, 'a')
+  g.link(uv, d1, 'a', 'uv0')
   g.link(p1, d1, 'b')
-  g.link(uv, d2, 'a')
+  g.link(uv, d2, 'a', 'uv0')
   g.link(p2, d2, 'b')
   g.link(clock, tWave1, 'a')
   g.link(clock, tWave2, 'a')
@@ -315,7 +315,7 @@ export function cyberKaleidoscopeGraph(): Graph {
   const finalColor = g.node('product', 17, -0.5, { signature: 'color' })
   const output = g.node('output', 18, -0.5)
 
-  g.link(uv, centered, 'a')
+  g.link(uv, centered, 'a', 'uv0')
   g.link(centered, radius, 'a')
   g.link(centered, xy, 'a')
   g.link(xy, angle, 'a', 'y')
@@ -427,7 +427,7 @@ export function plasmaReactorGraph(): Graph {
   const finalMix = g.node('mix', 17, 0.4)
   const output = g.node('output', 18, 0.4)
 
-  g.link(uv, centered, 'a')
+  g.link(uv, centered, 'a', 'uv0')
   g.link(centered, radius, 'a')
   g.link(centered, scaled, 'a')
   g.link(scaled, xy, 'a')
