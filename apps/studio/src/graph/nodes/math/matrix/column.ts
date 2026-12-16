@@ -9,5 +9,4 @@ export const matrixColumnNode: NodeDefinition = defineTypedMathNode({
   group: matrixMathGroup,
   types: ['<N>(a: mat<N>, b: i32): vec<N, f32>'],
   params: { b: { label: '列索引', default: 0 } },
-  wgsl: ({ width }) => `a[clamp(b, 0, ${width - 1})]`,
 })

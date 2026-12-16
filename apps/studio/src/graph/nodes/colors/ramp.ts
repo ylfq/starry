@@ -20,18 +20,15 @@ export const rampNode: NodeDefinition = defineNode({
     colorParam('highlight', '高光', '#f3c47b', '输入系数接近 1 时映射的高光颜色'),
     rangeParam('contrast', '对比度', 1.08, 0.25, 2, 0.01, { description: '以 0.5 为中心拉伸或压缩输入系数的对比度' }),
   ],
-  compile({ uv, ops: { comp, let: v, add, sub, mul, min, max }, inputs: { input, scalar, swatch } }) {
-    const clamp = (value: ReturnType<typeof v> | number) => min(1, max(0, value))
-    const mix = (a: ReturnType<typeof v>, b: ReturnType<typeof v>, f: ReturnType<typeof v>) =>
-      add(a, mul(sub(b, a), f))
+  compile({ uv, ops: { comp, let: v, add, sub, mul, clamp, mix }, inputs: { input, scalar, swatch } }) {
     const source = input('factor', comp(uv, 'x')),
       low = swatch('shadow'),
       mid = swatch('mid'),
       high = swatch('highlight'),
       contrast = scalar('contrast')
-    const f = v(clamp(add(0.5, mul(sub(source, 0.5), contrast))))
-    const a = v(clamp(mul(2, f))),
-      b = v(clamp(sub(mul(2, f), 1)))
+    const f = v(clamp(add(0.5, mul(sub(source, 0.5), contrast)), 0, 1))
+    const a = v(clamp(mul(2, f), 0, 1)),
+      b = v(clamp(sub(mul(2, f), 1), 0, 1))
     return mix(mix(low, mid, a), high, b)
   },
 })

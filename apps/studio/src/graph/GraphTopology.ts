@@ -13,7 +13,15 @@ import {
 } from '@starry/node-canvas/core'
 import { resolveGraph } from './GraphInference'
 import type { Edge, GNode, Graph } from './GraphTypes'
-import { definitionOf, isKind, nodeSignature, outputTypeOf, portAcceptsType } from './NodeCatalog'
+import { isAnimatedBuiltinUniformId } from './MaterialDefs'
+import {
+  definitionOf,
+  isKind,
+  isMaterialShaderKind,
+  nodeSignature,
+  outputTypeOf,
+  portAcceptsType,
+} from './NodeCatalog'
 
 /** 节点图双向邻接索引结构，供编译器与 GPU 脏区扩散调度器共享。 */
 export type GraphIndex = GraphAdjacencyIndex<GNode, Edge>
@@ -37,12 +45,28 @@ export function ancestors(index: GraphIndex, targetId: string): string[] {
   return collectAncestors(index, targetId)
 }
 
+/** 计算单个节点的编译结构指纹（包含解析后的 `signatureId`、`compileTime` 配置值及 `compileOnNonZero` 非零门控位）。 */
+export function nodeStructuralStamp(node: GNode): string {
+  const sig = nodeSignature(node)
+  let stamp = sig.id
+  for (const param of sig.params) {
+    if (param.compileTime) {
+      const val = node.params[param.key] ?? sig.defaults[param.key]
+      stamp += `|${param.key}=${String(val)}`
+    } else if (param.type === 'range' && param.compileOnNonZero) {
+      const val = Number(node.params[param.key] ?? sig.defaults[param.key] ?? 0)
+      stamp += `|${param.key}>0:${val > 0 ? 1 : 0}`
+    }
+  }
+  return stamp
+}
+
 /**
  * 计算目标节点及其全部祖先子图的稳定结构缓存键。
- * 包含子图内各节点的 `kind`、解析后的 `signature` 与连线拓扑；本地参数值经共享 uniform 动态更新，不进入缓存键。
+ * 包含子图内各节点的 `kind`、解析后的 `signature`、编译期开关参数与连线拓扑；数值参数经共享 uniform 动态更新，不进入缓存键。
  */
 export function subgraphKey(index: GraphIndex, targetId: string): string {
-  return computeSubgraphKey(index, targetId, node => nodeSignature(node).id)
+  return computeSubgraphKey(index, targetId, nodeStructuralStamp)
 }
 
 /** 收集指定起始节点集合所影响到的所有节点标识（包含自身及全部传递下游节点）。 */
@@ -50,12 +74,47 @@ export function affectedDescendants(index: GraphIndex, roots: Iterable<string>):
   return collectAffectedDescendants(index, roots)
 }
 
-/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点。 */
+/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含绑定了内置时钟 Uniform 的 `uniform` 节点）。 */
 export function usesTimeFromIndex(index: GraphIndex, targetId: string): boolean {
-  return hasMatchingAncestor(index, targetId, node => Boolean(definitionOf(node.kind).animated))
+  return hasMatchingAncestor(
+    index,
+    targetId,
+    node =>
+      Boolean(definitionOf(node.kind).animated) ||
+      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? ''))),
+  )
 }
 
 /** 仅跟踪目标节点可达的时间上游，避免无关时钟节点触发静态预览重绘。 */
 export function usesTime(graph: Graph, targetId: string): boolean {
   return usesTimeFromIndex(indexGraph(graph), targetId)
+}
+
+/** 节点卡片缩略图几何投影形状。 */
+export type ThumbShape = 'plane' | 'sphere'
+
+/** 判断目标节点的上游子图是否包含材质着色节点（用于识别材质混合下游节点）。 */
+export function hasMaterialShaderAncestor(index: GraphIndex, targetId: string): boolean {
+  return hasMatchingAncestor(index, targetId, node => isMaterialShaderKind(node.kind))
+}
+
+/** 计算节点在未手动覆写 `previewShape` 时的自动默认缩略图形状（材质及材质混合下游走球面，常规节点走平面）。 */
+export function defaultThumbShapeFromIndex(index: GraphIndex, nodeId: string): ThumbShape {
+  const node = index.nodes.get(nodeId)
+  if (!node) return 'plane'
+  if (isMaterialShaderKind(node.kind)) return 'sphere'
+  if (outputTypeOf(node) === 'color' && hasMaterialShaderAncestor(index, nodeId)) {
+    return 'sphere'
+  }
+  return 'plane'
+}
+
+/** 解析节点最终生效的卡片缩略图几何形状（优先采用用户手动切换的 `previewShape`，否则回退至自动语义区分）。 */
+export function resolveThumbShapeFromIndex(index: GraphIndex, nodeId: string): ThumbShape {
+  const node = index.nodes.get(nodeId)
+  if (!node) return 'plane'
+  if (node.previewShape === 'plane' || node.previewShape === 'sphere') {
+    return node.previewShape
+  }
+  return defaultThumbShapeFromIndex(index, nodeId)
 }

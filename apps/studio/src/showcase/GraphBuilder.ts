@@ -16,6 +16,9 @@ export interface BuilderNodeOptions {
   params?: Params
   id?: string
   preview?: boolean
+  previewShape?: 'plane' | 'sphere'
+  x?: number
+  y?: number
 }
 
 /** 案例节点图构造器：提供稳定节点 ID、整洁网格坐标和类型安全参数覆盖。 */
@@ -24,19 +27,20 @@ export class GraphBuilder {
   private readonly edges: Edge[] = []
   private readonly counts = new Map<string, number>()
 
-  /** 在指定网格 `(col, row)` 处追加一个节点并返回其唯一标识。 */
+  /** 在指定网格 `(col, row)`（或显式像素坐标 `x, y`）处追加一个节点并返回其唯一标识。 */
   node(kind: Kind, col: number, row: number, options?: BuilderNodeOptions): string {
     const seq = (this.counts.get(kind) ?? 0) + 1
     this.counts.set(kind, seq)
     const id = options?.id ?? `${kind}-${seq}`
-    const x = Math.round(col * COL_STEP)
-    const y = Math.round(row * ROW_STEP)
+    const x = Math.round(options?.x ?? col * COL_STEP)
+    const y = Math.round(options?.y ?? row * ROW_STEP)
     const base = makeNode(kind, x, y, options?.signature)
     this.nodes.push({
       ...base,
       id,
       params: { ...base.params, ...options?.params },
       ...(options?.preview !== undefined ? { preview: options.preview } : {}),
+      ...(options?.previewShape !== undefined ? { previewShape: options.previewShape } : {}),
     })
     return id
   }

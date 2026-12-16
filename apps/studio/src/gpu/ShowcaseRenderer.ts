@@ -1,13 +1,13 @@
 /**
  * 案例库专用的多表面实时 WebGPU 渲染调度器。
  * 复用全局唯一 `GPUContext` 设备并组合 `ShowcaseProgramPool`，
- * 仅对视口内可见表面做按需渲染、网格 30fps / 沉浸弹窗 60fps 帧率节流，以及标签页不可见自动暂停。
+ * 对 PBR 材质案例自动启用 3D IBL 球体视窗，仅对视口内可见表面按需渲染（网格 30fps / 沉浸弹窗 60fps）。
  */
 
 import { ref, watch, type Ref, type WatchStopHandle } from 'vue'
 import type { CanvasTarget } from 'three/webgpu'
 import type { ShowcaseId } from '../showcase'
-import type { GPUContext, PreviewMode } from './GPUContext'
+import { is3DPreviewMode, type GPUContext, type PreviewMode } from './GPUContext'
 import { ShowcaseProgramPool } from './ShowcaseProgramPool'
 
 /** 单个案例预览画布表面的运行时状态。 */
@@ -20,6 +20,9 @@ interface ShowcaseSurface {
   height: number
   mode: PreviewMode
   yaw: number
+  pitch: number
+  zoom: number
+  envIntensity: number
   autoSpin: boolean
   visible: boolean
   priority: number
@@ -33,6 +36,9 @@ export interface ShowcaseSurfaceOptions {
   height: number
   mode: PreviewMode
   yaw?: number
+  pitch?: number
+  zoom?: number
+  envIntensity?: number
   autoSpin?: boolean
   visible: boolean
   priority?: number
@@ -120,7 +126,8 @@ export class ShowcaseRenderer {
     this.lastTick = 0
     for (const surface of this.surfaces.values()) {
       const program = this.pool.get(surface.caseId)
-      if (program?.animated || (surface.mode === 'sphere' && surface.autoSpin)) {
+      const effectiveMode = program?.pbrScene && surface.mode === 'plane' && surface.priority > 0 ? 'sphere' : surface.mode
+      if (program?.animated || (is3DPreviewMode(effectiveMode) && surface.autoSpin)) {
         surface.dirty = true
       }
     }
@@ -161,6 +168,9 @@ export class ShowcaseRenderer {
       height: Math.max(1, Math.round(options.height)),
       mode: options.mode,
       yaw: options.yaw ?? 0,
+      pitch: options.pitch ?? 0.22,
+      zoom: options.zoom ?? 1,
+      envIntensity: options.envIntensity ?? 1,
       autoSpin: options.autoSpin ?? false,
       visible: options.visible,
       priority: options.priority ?? 1,
@@ -172,7 +182,7 @@ export class ShowcaseRenderer {
     this.schedule()
   }
 
-  /** 局部更新已挂载表面的尺寸、模式、可见性或绑定案例。 */
+  /** 局部更新已挂载表面的尺寸、模式、轨道姿态、可见性或绑定案例。 */
   update(key: string, patch: Partial<ShowcaseSurfaceOptions & { caseId: ShowcaseId }>): void {
     const surface = this.surfaces.get(key)
     if (!surface) return
@@ -202,7 +212,19 @@ export class ShowcaseRenderer {
     }
     if (patch.yaw !== undefined && surface.yaw !== patch.yaw) {
       surface.yaw = patch.yaw
-      if (surface.mode === 'sphere') changed = true
+      if (is3DPreviewMode(surface.mode)) changed = true
+    }
+    if (patch.pitch !== undefined && surface.pitch !== patch.pitch) {
+      surface.pitch = patch.pitch
+      if (is3DPreviewMode(surface.mode)) changed = true
+    }
+    if (patch.zoom !== undefined && surface.zoom !== patch.zoom) {
+      surface.zoom = patch.zoom
+      if (is3DPreviewMode(surface.mode)) changed = true
+    }
+    if (patch.envIntensity !== undefined && surface.envIntensity !== patch.envIntensity) {
+      surface.envIntensity = patch.envIntensity
+      changed = true
     }
     if (patch.autoSpin !== undefined && surface.autoSpin !== patch.autoSpin) {
       surface.autoSpin = patch.autoSpin
@@ -255,13 +277,20 @@ export class ShowcaseRenderer {
     this.schedule()
   }
 
+  private effectiveModeFor(surface: ShowcaseSurface, pbrScene: boolean): PreviewMode {
+    // 网格卡片（priority > 0）在平面视图下遇到 PBR 3D 物理材质时，自动以 3D 光照球体呈现真实反射质感
+    if (pbrScene && surface.mode === 'plane' && surface.priority > 0) return 'sphere'
+    return surface.mode
+  }
+
   private hasActiveAnimation(): boolean {
     if (!this.playing.value) return false
     for (const surface of this.surfaces.values()) {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      if (program.animated || (surface.mode === 'sphere' && surface.autoSpin)) return true
+      const mode = this.effectiveModeFor(surface, program.pbrScene)
+      if (program.animated || (is3DPreviewMode(mode) && surface.autoSpin)) return true
     }
     return false
   }
@@ -317,13 +346,20 @@ export class ShowcaseRenderer {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      const needsAnimatedFrame = shouldStep && (program.animated || (surface.mode === 'sphere' && surface.autoSpin))
+      const mode = this.effectiveModeFor(surface, program.pbrScene)
+      const is3D = is3DPreviewMode(mode)
+      const needsAnimatedFrame = shouldStep && (program.animated || (is3D && surface.autoSpin))
       if (!surface.dirty && !needsAnimatedFrame) continue
 
       program.store.seconds.value = t
-      if (program.sphere) program.sphere.value = surface.mode === 'sphere' ? 1 : 0
-      const yaw = surface.mode === 'sphere' ? surface.yaw + (surface.autoSpin ? t * 0.38 : 0) : 0
-      this.ctx.drawSurface(surface.target, surface.width, surface.height, program.material, surface.mode, yaw)
+      if (program.sphere) program.sphere.value = is3D ? 1 : 0
+      const yaw = is3D ? surface.yaw + (surface.autoSpin ? t * 0.38 : 0) : 0
+      this.ctx.drawSurface(surface.target, surface.width, surface.height, program.material, mode, yaw, {
+        pitch: surface.pitch,
+        zoom: surface.zoom,
+        envIntensity: surface.envIntensity,
+        pbrScene: program.pbrScene,
+      })
       surface.dirty = false
       surface.hasDrawn = true
     }

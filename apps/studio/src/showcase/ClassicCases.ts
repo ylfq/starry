@@ -27,7 +27,7 @@ export function pulseGraph(): Graph {
       { from: clock.id, to: rate.id, input: 'a' },
       { from: rate.id, to: shift.id, input: 'b' },
       { from: shift.id, to: trs.id, input: 'translate' },
-      { from: uv.id, to: xform.id, input: 'coord' },
+      { from: uv.id, output: 'uv0', to: xform.id, input: 'coord' },
       { from: trs.id, to: xform.id, input: 'matrix' },
       { from: xform.id, to: perlin.id, input: 'coord' },
       { from: perlin.id, to: ramp.id, input: 'factor' },

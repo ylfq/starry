@@ -13,5 +13,4 @@ export const bitcastI32Node: NodeDefinition = defineTypedMathNode({
   search: ['构造与转换', '位重解释', 'bitcast', 'i32'],
   types: ['<N extends GenDim, T extends f32 | u32>(a: gen<N, T>): gen<N, i32>'],
   params: { a: { f32: 1, u32: 1065353216 } },
-  wgsl: ({ outWgsl }) => `bitcast<${outWgsl}>(a)`,
 })

@@ -12,5 +12,4 @@ export const normalizeNode: NodeDefinition = defineTypedMathNode({
   search: ['向量与几何', 'vecN', 'vec<N, f32>', 'normalize', '单位化'],
   types: ['<N>(a: vec<N, f32>): vec<N, f32>'],
   params: { a: { default: 'unit' } },
-  wgsl: ({ outWgsl }) => ({ wgsl: `if (all(a == ${outWgsl}(0.0))) { return a; } return normalize(a);`, wgslBody: true }),
 })

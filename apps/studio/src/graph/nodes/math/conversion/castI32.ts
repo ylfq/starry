@@ -13,5 +13,4 @@ export const castI32Node: NodeDefinition = defineTypedMathNode({
   search: ['构造与转换', '类型转换', 'cast', '转为 i32', 'i32'],
   types: ['<N extends GenDim, T extends f32 | u32 | bool>(a: gen<N, T>): gen<N, i32>'],
   params: { a: { default: 1 } },
-  wgsl: ({ outWgsl }) => `${outWgsl}(a)`,
 })

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /**
  * 工作室多功能原生弹窗组件。
- * 统一承载「操作与快捷键帮助」「导出 PNG / JSON」「项目重命名与打开节点图」三种模式。
+ * 统一承载「操作与快捷键帮助」「导出 PNG / PBR 贴图包 / Three.js TSL 代码 / JSON 项目」
+ * 与「项目设置（重命名、打开 JSON、新建独立纹理图或独立 PBR 材质模板）」三种模式。
  */
 
 import { nextTick, ref } from 'vue'
 import type { GPUStatus } from '../gpu'
-import { parseDocument, serializeDocument, type DocumentState } from '../editor/DocumentCodec'
+import { parseDocument, serializeDocumentWithAssets, type DocumentState } from '../editor/DocumentCodec'
 import Icon from './Icon.vue'
 
 /** 弹窗支持展示的功能模式。 */
@@ -17,13 +18,19 @@ const props = defineProps<{
   resolution: number
   hasTimeNode: boolean
   gpuStatus: GPUStatus
+  hasMrtOutput: boolean
   exportPngAction: (size: number) => Promise<void>
+  exportMrtZipAction: (size: number) => Promise<void>
+  exportTslAction: () => void
 }>()
 
 const emit = defineEmits<{
   'update:resolution': [size: number]
   rename: [name: string]
   import: [doc: DocumentState]
+  'new-texture': []
+  'new-material': []
+  'new-mrt-material': []
   notify: [message: string]
 }>()
 
@@ -31,7 +38,7 @@ const dialog = ref<HTMLDialogElement>()
 const upload = ref<HTMLInputElement>()
 const modal = ref<DialogKind | ''>('')
 const rename = ref('')
-const busy = ref(false)
+const busyTask = ref<'png' | 'zip' | ''>('')
 
 const resolutionChoices = [256, 512, 1024, 2048] as const
 
@@ -40,7 +47,7 @@ const tips: readonly [string, string][] = [
   ['平移画布', '中键拖动 / 空格 + 拖动'],
   ['框选节点', '左键拖动（Shift 加选）'],
   ['全选节点', 'Ctrl A'],
-  ['缩放画布', '滚轮'],
+  ['缩放画布 / 3D 视窗', '滚轮'],
   ['适应画布', 'F'],
   ['删除选中节点', 'Delete'],
   ['撤销 / 重做', 'Ctrl Z / Ctrl Shift Z'],
@@ -69,6 +76,21 @@ function saveName(): void {
   close()
 }
 
+function createNewTexture(): void {
+  emit('new-texture')
+  close()
+}
+
+function createNewMaterial(): void {
+  emit('new-material')
+  close()
+}
+
+function createNewMrtMaterial(): void {
+  emit('new-mrt-material')
+  close()
+}
+
 function onResolutionChange(event: Event): void {
   const select = event.currentTarget
   if (select instanceof HTMLSelectElement) {
@@ -77,29 +99,58 @@ function onResolutionChange(event: Event): void {
 }
 
 async function handleExportPNG(): Promise<void> {
-  if (busy.value || props.gpuStatus !== 'ready') return
-  busy.value = true
+  if (busyTask.value || props.gpuStatus !== 'ready') return
+  busyTask.value = 'png'
   try {
     await props.exportPngAction(props.resolution)
     close()
-    emit('notify', 'PNG 纹理已导出')
+    emit('notify', 'PNG 图像已导出')
   } catch {
     emit('notify', '无法导出纹理，请重试')
   } finally {
-    busy.value = false
+    busyTask.value = ''
   }
 }
 
-function handleExportJSON(): void {
-  const file = new Blob([serializeDocument(props.doc)], { type: 'application/json' })
-  const url = URL.createObjectURL(file)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = props.doc.name + '.starry.json'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1500)
-  close()
-  emit('notify', '节点图已导出')
+async function handleExportMrtZip(): Promise<void> {
+  if (busyTask.value || props.gpuStatus !== 'ready') return
+  busyTask.value = 'zip'
+  try {
+    await props.exportMrtZipAction(props.resolution)
+    close()
+    emit('notify', 'MRT 多目标贴图包 (.zip) 已单遍烘焙导出')
+  } catch {
+    emit('notify', '无法烘焙 MRT 贴图包，请确认图中存在 MRT 材质输出节点')
+  } finally {
+    busyTask.value = ''
+  }
+}
+
+function handleExportTSL(): void {
+  try {
+    props.exportTslAction()
+    close()
+    emit('notify', '原生 Three.js TSL 代码模块已导出')
+  } catch {
+    emit('notify', '无法生成 TSL 代码，请检查节点连接')
+  }
+}
+
+async function handleExportJSON(): Promise<void> {
+  try {
+    const jsonText = await serializeDocumentWithAssets(props.doc)
+    const file = new Blob([jsonText], { type: 'application/json' })
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = props.doc.name + '.starry.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+    close()
+    emit('notify', '节点图项目已导出')
+  } catch {
+    emit('notify', '导出项目文件失败，请重试')
+  }
 }
 
 async function handleImportJSON(event: Event): Promise<void> {
@@ -108,12 +159,12 @@ async function handleImportJSON(event: Event): Promise<void> {
   const file = input.files?.[0]
   if (!file) return
   try {
-    if (file.size > 2_000_000) throw new Error('节点图文件过大')
+    if (file.size > 16_000_000) throw new Error('节点图文件过大')
     const next = parseDocument(await file.text())
     next.name = next.name.slice(0, 60)
     emit('import', next)
     close()
-    emit('notify', '已打开节点图')
+    emit('notify', '已打开节点图项目')
   } catch {
     emit('notify', '无法读取文件，请选择有效的繁星（Starry）节点图 JSON')
   } finally {
@@ -137,7 +188,7 @@ defineExpose({ open, isOpen })
         <div>
           <div class="eyebrow mint">STARRY STUDIO</div>
           <h2>
-            {{ modal === 'help' ? '操作与快捷键' : modal === 'export' ? '导出纹理与节点图' : '项目设置' }}
+            {{ modal === 'help' ? '操作与快捷键' : modal === 'export' ? '导出材质、纹理与代码' : '项目设置' }}
           </h2>
         </div>
         <button class="icon-button" aria-label="关闭" @click="close">
@@ -146,39 +197,66 @@ defineExpose({ open, isOpen })
       </header>
       <template v-if="modal === 'help'">
         <p>
-          从左侧点击或直接拖拽节点到画布即可创建节点，拖动标题调整位置。点击标题上的眼睛可切换独立预览。参数可在节点上编辑，也可由连线驱动。悬停端口或通过
-          Tab 聚焦可查看数据类型。
+          从左侧点击或直接拖拽节点到画布即可创建节点。「纹理输出」「材质输出（常规单目标）」与「MRT
+          材质输出（多渲染目标）」彼此独立；六种独立材质着色节点统一输出颜色信息，连入任一材质输出后渲染。
         </p>
         <div v-for="t in tips" :key="t[0]" class="shortcut">
           <span>{{ t[0] }}</span>
           <kbd>{{ t[1] }}</kbd>
         </div>
       </template>
+
       <template v-else-if="modal === 'export'">
-        <p>导出当前输出节点的平面纹理，或保存可继续编辑的节点图。</p>
+        <p>按所选分辨率单遍烘焙多渲染目标（MRT）贴图包，导出零损耗 Three.js WebGPU TSL / MRT 代码，或保存项目文件。</p>
         <label class="dialog-resolution">
-          纹理尺寸
+          烘焙尺寸
           <select :value="resolution" @change="onResolutionChange">
             <option v-for="s in resolutionChoices" :key="s" :value="s">{{ s }} × {{ s }}</option>
           </select>
         </label>
-        <button class="dialog-choice" :disabled="busy || gpuStatus !== 'ready'" @click="handleExportPNG">
-          <Icon name="image" />
+
+        <button
+          v-if="hasMrtOutput"
+          class="dialog-choice"
+          :disabled="!!busyTask || gpuStatus !== 'ready'"
+          @click="handleExportMrtZip"
+        >
+          <Icon name="layers" />
           <span>
-            <strong>{{ busy ? '正在生成 PNG…' : '导出 PNG 纹理' }}</strong>
-            <small>{{ hasTimeNode ? '按下导出时保存当前动画帧' : '按所选分辨率保存图像' }}</small>
+            <strong>{{ busyTask === 'zip' ? '正在单遍烘焙 MRT 贴图包…' : '导出 MRT 多目标贴图包 (.zip)' }}</strong>
+            <small>WebGPU 单遍多附件同时烘焙 Target 0 主颜色与全部已连接 MRT 附件及清单</small>
           </span>
           <Icon name="export" :size="16" />
         </button>
+
+        <button class="dialog-choice" :disabled="!!busyTask || gpuStatus !== 'ready'" @click="handleExportPNG">
+          <Icon name="image" />
+          <span>
+            <strong>{{ busyTask === 'png' ? '正在生成 PNG…' : '导出单张 PNG 图像' }}</strong>
+            <small>{{ hasTimeNode ? '保存当前动画时刻的平面/通道纹理' : '按所选分辨率导出当前激活输出或检视通道' }}</small>
+          </span>
+          <Icon name="export" :size="16" />
+        </button>
+
+        <button class="dialog-choice" @click="handleExportTSL">
+          <Icon name="code" />
+          <span>
+            <strong>导出 Three.js TSL 代码 (.ts)</strong>
+            <small>生成自包含 WebGPU NodeMaterial 模块（保留三维坐标、时间动画与顶点置换）</small>
+          </span>
+          <Icon name="export" :size="16" />
+        </button>
+
         <button class="dialog-choice" @click="handleExportJSON">
           <Icon name="json" />
           <span>
-            <strong>导出节点图</strong>
-            <small>包含连接与参数的 JSON 项目文件</small>
+            <strong>导出节点图项目 (.starry.json)</strong>
+            <small>包含完整节点拓扑、参数及内嵌贴图的 JSON 项目存档</small>
           </span>
           <Icon name="export" :size="16" />
         </button>
       </template>
+
       <template v-else>
         <label class="rename-label">
           项目名称
@@ -191,8 +269,56 @@ defineExpose({ open, isOpen })
           </button>
           <button class="primary" :disabled="!rename.trim()" @click="saveName">保存名称</button>
         </div>
+
+        <div class="template-divider">新建独立工作台模板（支持 Ctrl+Z 撤销恢复）</div>
+        <div class="template-grid three-cols">
+          <button type="button" class="dialog-choice compact" @click="createNewMaterial">
+            <Icon name="materialOutput" />
+            <span>
+              <strong>新建常规 3D 材质</strong>
+              <small>单颜色输出 · 通用兼容</small>
+            </span>
+          </button>
+          <button type="button" class="dialog-choice compact" @click="createNewMrtMaterial">
+            <Icon name="mrtOutput" />
+            <span>
+              <strong>新建 MRT 材质</strong>
+              <small>多渲染目标 G-Buffer</small>
+            </span>
+          </button>
+          <button type="button" class="dialog-choice compact" @click="createNewTexture">
+            <Icon name="output" />
+            <span>
+              <strong>新建 2D 纹理</strong>
+              <small>程序化平面「纹理输出」</small>
+            </span>
+          </button>
+        </div>
       </template>
     </div>
   </dialog>
   <input ref="upload" hidden type="file" accept=".json,application/json" @change="handleImportJSON" />
 </template>
+
+<style scoped>
+.template-divider {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #2e3534;
+  font-size: 11px;
+  color: #8f9b95;
+}
+.template-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.template-grid.three-cols {
+  grid-template-columns: repeat(3, 1fr);
+}
+.dialog-choice.compact {
+  margin-top: 0;
+  padding: 10px 11px;
+}
+</style>

@@ -1,14 +1,26 @@
 <script setup lang="ts">
 /**
  * 工作室主材质实时预览画布组件。
- * 将内部 `<canvas>` 挂载至全局 `GPUService` 主表面，支持容器尺寸自适应与球体模式拖拽/方向键旋转。
+ * 将内部 `<canvas>` 挂载至全局 `GPUService` 主表面，支持容器尺寸自适应、
+ * 三维几何体的双轴轨道旋转（yaw + pitch）、滚轮缩放（zoom）、方向键微调与双击复位。
  */
 
 import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { gpuServiceKey, type PreviewMode } from '../gpu'
+import { gpuServiceKey, is3DPreviewMode, type PreviewMode } from '../gpu'
 import { useSphereRotation } from '../editor/useSphereRotation'
 
-const props = defineProps<{ resolution: number; mode: PreviewMode }>()
+const props = withDefaults(
+  defineProps<{
+    resolution: number
+    mode: PreviewMode
+    exposure?: number
+    envIntensity?: number
+  }>(),
+  {
+    exposure: 1,
+    envIntensity: 1,
+  },
+)
 
 const frame = ref<HTMLDivElement>()
 const canvasEl = ref<HTMLCanvasElement>()
@@ -17,9 +29,9 @@ if (!gpu) throw new Error('缺少 GPUService 上下文')
 
 let observer: ResizeObserver | undefined
 
-const sphere = useSphereRotation({
+const orbit = useSphereRotation({
   container: frame,
-  enabled: () => props.mode === 'sphere',
+  enabled: () => is3DPreviewMode(props.mode),
   keyStep: 0.16,
   onChange: () => syncSurface(),
 })
@@ -31,10 +43,15 @@ function syncSurface(): void {
   const ratio = Math.min(window.devicePixelRatio || 1, 2, props.resolution / Math.max(w, h))
   const width = Math.max(1, Math.round(w * ratio))
   const height = Math.max(1, Math.round(h * ratio))
-  gpu!.attachMain(canvasEl.value, width, height, props.mode, sphere.yaw.value)
+  gpu!.attachMain(canvasEl.value, width, height, props.mode, orbit.yaw.value, {
+    pitch: orbit.pitch.value,
+    zoom: orbit.zoom.value,
+    exposure: props.exposure,
+    envIntensity: props.envIntensity,
+  })
 }
 
-watch([() => props.mode, () => props.resolution], syncSurface)
+watch([() => props.mode, () => props.resolution, () => props.exposure, () => props.envIntensity], syncSurface)
 
 onMounted(() => {
   observer = new ResizeObserver(syncSurface)
@@ -52,17 +69,19 @@ onBeforeUnmount(() => {
   <div
     ref="frame"
     class="texture-preview"
-    :class="{ globe: mode === 'sphere' }"
+    :class="{ globe: is3DPreviewMode(mode) }"
     role="img"
-    :aria-label="mode === 'sphere' ? '球体纹理预览，拖动或使用左右方向键旋转' : '平面纹理预览'"
-    :tabindex="mode === 'sphere' ? 0 : undefined"
-    :title="mode === 'sphere' ? '拖动以旋转球体' : undefined"
-    @pointerdown="sphere.startDrag"
-    @pointermove="sphere.moveDrag"
-    @pointerup="sphere.endDrag"
-    @pointercancel="sphere.endDrag"
-    @lostpointercapture="sphere.endDrag"
-    @keydown="sphere.onKeydown"
+    :aria-label="is3DPreviewMode(mode) ? '三维材质预览，拖动旋转、滚轮缩放、双击复位' : '平面纹理预览'"
+    :tabindex="is3DPreviewMode(mode) ? 0 : undefined"
+    :title="is3DPreviewMode(mode) ? '拖动旋转 · 滚轮缩放 · 双击复位相机' : undefined"
+    @pointerdown="orbit.startDrag"
+    @pointermove="orbit.moveDrag"
+    @pointerup="orbit.endDrag"
+    @pointercancel="orbit.endDrag"
+    @lostpointercapture="orbit.endDrag"
+    @wheel="orbit.onWheel"
+    @dblclick="orbit.onDblClick"
+    @keydown="orbit.onKeydown"
   >
     <canvas ref="canvasEl" />
   </div>
@@ -76,7 +95,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #171817;
+  background: #151716;
 }
 .texture-preview canvas {
   display: block;

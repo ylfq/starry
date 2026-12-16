@@ -17,10 +17,10 @@ export const multiplyNode: NodeDefinition = defineNode({
   output: 'color',
   wrapOutput: true,
   params: [rangeParam('gain', '增益', 1, 0, 3, 0.01, { description: '逐通道相乘后的整体亮度缩放倍数' })],
-  compile({ ops: { n, vec, mul, min, max }, inputs: { color, scalar } }) {
+  compile({ ops: { n, vec, mul, clamp }, inputs: { color, scalar } }) {
     const a = color('a', vec('color', n(1))),
       b = color('b', vec('color', n(1))),
       gain = scalar('gain')
-    return min(1, max(0, mul(mul(a, b), gain)))
+    return clamp(mul(mul(a, b), gain), 0, 1)
   },
 })

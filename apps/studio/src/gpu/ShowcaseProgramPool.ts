@@ -1,23 +1,25 @@
 /**
  * 案例库着色器程序池。
- * 为每个预设案例维护独立隔离的 `UniformStore` 与已编译材质，并串行异步预编译可见案例的 WGSL 管线，
- * 避免并发争抢全局 `GPUContext` 的共享编译场景。
+ * 为每个预设案例维护独立隔离的 `UniformStore`、内置贴图仓库与已编译 `NodeMaterial`（同时兼容 `output` 与 `materialOutput`），
+ * 并串行异步预编译可见案例的 WGSL 管线，避免并发争抢全局 `GPUContext` 的共享编译场景。
  */
 
 import { shallowRef, type Ref } from 'vue'
-import type { MeshBasicNodeMaterial, UniformNode } from 'three/webgpu'
-import { indexResolvedGraph, resolveGraph, usesTimeFromIndex } from '../graph'
+import type { NodeMaterial, UniformNode } from 'three/webgpu'
+import { indexResolvedGraph, isMaterialOutputKind, isOutputKind, resolveGraph, usesTimeFromIndex } from '../graph'
 import { showcaseGraph, type ShowcaseId } from '../showcase'
 import type { GPUContext } from './GPUContext'
 import { makeSurfaceMaterial } from './MaterialFactory'
+import { TextureAssetStore } from './TextureAssetStore'
 import { UniformStore } from './UniformStore'
 
 /** 单个案例库预设的已编译着色器程序。 */
 export interface CompiledShowcaseProgram {
   readonly caseId: ShowcaseId
   readonly store: UniformStore
-  readonly material: MeshBasicNodeMaterial
+  readonly material: NodeMaterial
   readonly sphere: UniformNode<'float', number> | null
+  readonly pbrScene: boolean
   readonly animated: boolean
 }
 
@@ -29,6 +31,7 @@ export class ShowcaseProgramPool {
   readonly failedIds: Ref<ReadonlySet<ShowcaseId>> = shallowRef(new Set())
 
   private readonly ctx: GPUContext
+  private readonly assets = new TextureAssetStore(() => {})
   private readonly programs = new Map<ShowcaseId, CompiledShowcaseProgram>()
   private readonly compiling = new Set<ShowcaseId>()
   private readonly failed = new Set<ShowcaseId>()
@@ -74,15 +77,24 @@ export class ShowcaseProgramPool {
       const raw = showcaseGraph(caseId)
       const resolved = resolveGraph(raw) ?? raw
       const index = indexResolvedGraph(resolved)
-      const out = resolved.nodes.find(n => n.kind === 'output')
+      const out =
+        resolved.nodes.find(n => isMaterialOutputKind(n.kind)) ??
+        resolved.nodes.find(n => isOutputKind(n.kind))
       const store = new UniformStore()
       const used = new Set<string>()
-      const { material, sphere } = makeSurfaceMaterial(index, out, store, used, { sphere: true })
+      const { material, sphere, pbrScene } = makeSurfaceMaterial(index, out, store, used, {
+        sphere: true,
+        assets: this.assets,
+        envSampler: this.ctx.samplePmrem,
+      })
       store.sync(resolved, index.nodes)
-      const animated = out ? usesTimeFromIndex(index, out.id) : false
-      built = { caseId, store, material, sphere, animated }
+      const vertOut = resolved.nodes.find(n => n.kind === 'vertexOutput')
+      const animated =
+        (out ? usesTimeFromIndex(index, out.id) : false) ||
+        (vertOut ? usesTimeFromIndex(index, vertOut.id) : false)
+      built = { caseId, store, material, sphere, pbrScene, animated }
 
-      await this.ctx.compileMaterial(material)
+      await this.ctx.compileMaterial(material, pbrScene)
 
       if (this.disposed || this.ctx.epoch !== startEpoch || this.programs.has(caseId)) {
         material.dispose()
@@ -117,6 +129,7 @@ export class ShowcaseProgramPool {
   reset(): void {
     this.compiling.clear()
     this.failed.clear()
+    this.assets.markAllNeedsUpdate()
     for (const program of this.programs.values()) {
       program.material.dispose()
       program.store.clear()
@@ -129,5 +142,6 @@ export class ShowcaseProgramPool {
   dispose(): void {
     this.disposed = true
     this.reset()
+    this.assets.dispose()
   }
 }

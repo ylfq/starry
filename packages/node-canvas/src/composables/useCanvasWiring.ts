@@ -39,7 +39,7 @@ function portTypeFromMeta(meta: NodeRenderMeta | undefined, port: PortRef): stri
   if (!meta) return undefined
   return port.input === undefined
     ? meta.outputs.find(o => o.key === port.output)?.typeId
-    : meta.inputs.find(i => i.key === port.input)?.typeId
+    : meta.inputs.find(i => !i.portless && i.key === port.input)?.typeId
 }
 
 /** 封装画布端口连线、断线与兼容提示的完整状态机。 */

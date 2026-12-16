@@ -9,10 +9,12 @@ import { wgslSolver } from '../adapters/wgslTypeDomain'
 import type { Edge, GNode, Graph, NodeSignature, Params, PortType } from './GraphTypes'
 import { definitionOf, inputsOf, isKind, nodeSignature, outputsOf, signatureOf } from './NodeCatalog'
 
-/** 按目标签名迁移本地参数：标量自动广播到各分量，向量缺失分量补齐新签名默认值。 */
+/** 按目标签名迁移本地参数：标量自动广播到各分量，向量缺失分量补齐新签名默认值，并保留非端口配置参数。 */
 export function adaptParamsForSignature(node: GNode, signature: NodeSignature): Params {
   const params: Params = {}
+  const inputKeys = new Set<string>()
   for (const { key, type } of signature.inputs) {
+    inputKeys.add(key)
     const fallback = signature.defaults[key]
     if (fallback === undefined) continue
     const original = node.params[key]
@@ -22,6 +24,24 @@ export function adaptParamsForSignature(node: GNode, signature: NodeSignature): 
       return normalizeLane(Number(value ?? initial), type)
     }
     params[key] = laneCount(type) === 1 ? lane(0) : Array.from({ length: laneCount(type) }, (_, i) => lane(i))
+  }
+  for (const field of signature.params) {
+    if (inputKeys.has(field.key)) continue
+    const fallback = signature.defaults[field.key]
+    if (fallback === undefined) continue
+    const existing = node.params[field.key]
+    if (field.type === 'tuple' && Array.isArray(fallback)) {
+      const count = laneCount(field.valueType)
+      params[field.key] = Array.from({ length: count }, (_, i) => {
+        const raw = Array.isArray(existing) ? existing[i] : typeof existing === 'number' ? existing : undefined
+        return normalizeLane(Number(raw ?? fallback[i] ?? 0), field.valueType)
+      })
+    } else if (field.type === 'range' && typeof fallback === 'number') {
+      const raw = Array.isArray(existing) ? existing[0] : typeof existing === 'number' ? existing : typeof existing === 'boolean' ? (existing ? 1 : 0) : undefined
+      params[field.key] = raw !== undefined ? normalizeLane(Number(raw), field.valueType ?? 'scalar') : fallback
+    } else {
+      params[field.key] = existing !== undefined && typeof existing === typeof fallback ? existing : fallback
+    }
   }
   return params
 }

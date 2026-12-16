@@ -18,8 +18,10 @@ import type {
   Params,
   PortType,
 } from './GraphTypes'
-import { allNodes } from './nodes'
+import { allNodes, visiblePhysicalInputKeys, visiblePhysicalSections } from './nodes'
 import { cloneParamValue } from './ParamSpecs'
+
+export { visiblePhysicalInputKeys, visiblePhysicalSections }
 
 /** 向量分量键只读列表（`x` / `y` / `z` / `w`）。 */
 export const componentKeys: readonly string[] = components
@@ -41,6 +43,56 @@ export const nodeKinds: Kind[] = nodeDefinitions.map(def => def.kind)
 /** 类型守卫：判断未知值是否为已注册的合法节点类型 `Kind`。 */
 export function isKind(value: unknown): value is Kind {
   return typeof value === 'string' && Object.hasOwn(catalog, value)
+}
+
+/** 六种独立材质着色节点标识集合。 */
+export type MaterialShaderKind =
+  | 'basicMaterial'
+  | 'lambertMaterial'
+  | 'phongMaterial'
+  | 'toonMaterial'
+  | 'standardMaterial'
+  | 'physicalMaterial'
+
+const MATERIAL_SHADER_KINDS: ReadonlySet<string> = new Set<MaterialShaderKind>([
+  'basicMaterial',
+  'lambertMaterial',
+  'phongMaterial',
+  'toonMaterial',
+  'standardMaterial',
+  'physicalMaterial',
+])
+
+/** 三种彼此独立的片元终点输出节点标识（2D 纹理输出、常规单目标材质输出、多渲染目标 MRT 材质输出）。 */
+export type OutputKind = 'output' | 'materialOutput' | 'mrtOutput'
+/** 两种三维材质渲染终点节点标识（常规单目标材质输出、MRT 多目标材质输出）。 */
+export type MaterialOutputKind = 'materialOutput' | 'mrtOutput'
+/** 独立顶点着色器输出节点标识（与片元终点并存并联合编译，单图至多 1 个）。 */
+export type VertexOutputKind = 'vertexOutput'
+
+/** 判断节点类型是否为六种独立材质着色节点之一（均计算光照并输出 `color`）。 */
+export function isMaterialShaderKind(kind: unknown): kind is MaterialShaderKind {
+  return typeof kind === 'string' && MATERIAL_SHADER_KINDS.has(kind)
+}
+
+/** 判断节点类型是否为三维材质渲染输出节点（`materialOutput` 常规单目标或 `mrtOutput` 多渲染目标）。 */
+export function isMaterialOutputKind(kind: unknown): kind is MaterialOutputKind {
+  return kind === 'materialOutput' || kind === 'mrtOutput'
+}
+
+/** 判断节点类型是否为独立的片元终点输出节点（`output`、`materialOutput` 或 `mrtOutput`）。 */
+export function isOutputKind(kind: unknown): kind is OutputKind {
+  return kind === 'output' || kind === 'materialOutput' || kind === 'mrtOutput'
+}
+
+/** 判断节点类型是否为独立的顶点着色器输出节点（`vertexOutput`）。 */
+export function isVertexOutputKind(kind: unknown): kind is VertexOutputKind {
+  return kind === 'vertexOutput'
+}
+
+/** 判断节点类型是否为单图唯一的阶段输出节点（片元终点 + 顶点输出终点）。 */
+export function isSingletonEndpointKind(kind: unknown): kind is OutputKind | VertexOutputKind {
+  return isOutputKind(kind) || isVertexOutputKind(kind)
 }
 
 /** 根据 `kind` 获取对应 `NodeDefinition`；未注册时抛出异常。 */
@@ -213,11 +265,108 @@ export function defaultGraph(): Graph {
       initial('output', 1240, 60),
     ],
     edges: [
-      { from: 'uv-1', to: 'transform-1', input: 'coord' },
+      { from: 'uv-1', output: 'uv0', to: 'transform-1', input: 'coord' },
       { from: 'transformMatrix-1', to: 'transform-1', input: 'matrix' },
       { from: 'transform-1', to: 'simplexNoise-1', input: 'coord' },
       { from: 'simplexNoise-1', to: 'ramp-1', input: 'factor' },
       { from: 'ramp-1', to: 'output-1', input: 'surface' },
+    ],
+  }
+}
+
+/** 构造常规单目标材质输出的基础起步节点图（`standardMaterial` 输出颜色连接至常规 `materialOutput`）。 */
+export function defaultMaterialGraph(): Graph {
+  const initial = (kind: Kind, x: number, y: number, overrides?: Params, signature?: string): GNode => {
+    const base = makeNode(kind, x, y, signature)
+    return {
+      ...base,
+      id: `${kind}-1`,
+      params: { ...base.params, ...overrides },
+    }
+  }
+  return {
+    nodes: [
+      initial('position', -260, 50),
+      initial('localToWorld', 0, 50),
+      initial('product', 250, 50, { b: 2.8 }),
+      initial('voronoiNoise', 510, 50, { jitter: 0.92, seed: 7 }, 'color'),
+      initial('ramp', 820, -90, {
+        shadow: '#1e2528',
+        mid: '#4d6c64',
+        highlight: '#b8e0ce',
+        contrast: 1.25,
+      }),
+      initial('heightToNormal', 820, 80, { strength: 1.35 }),
+      initial('mapRange', 820, 230, { fromMin: 0, fromMax: 1, toMin: 0.65, toMax: 0.14 }),
+      initial('standardMaterial', 1140, -10, {
+        metallic: 0.28,
+        normalScale: 1.15,
+      }),
+      initial('materialOutput', 1460, 40),
+    ],
+    edges: [
+      { from: 'position-1', to: 'localToWorld-1', input: 'coord' },
+      { from: 'localToWorld-1', to: 'product-1', input: 'a' },
+      { from: 'product-1', to: 'voronoiNoise-1', input: 'coord' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'ramp-1', input: 'factor' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'heightToNormal-1', input: 'height' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'mapRange-1', input: 'value' },
+      { from: 'ramp-1', to: 'standardMaterial-1', input: 'baseColor' },
+      { from: 'heightToNormal-1', to: 'standardMaterial-1', input: 'normal' },
+      { from: 'mapRange-1', to: 'standardMaterial-1', input: 'roughness' },
+      { from: 'standardMaterial-1', to: 'materialOutput-1', input: 'color' },
+    ],
+  }
+}
+
+/** 构造多渲染目标 MRT 材质输出的基础起步节点图（`standardMaterial` 输出颜色连接至 `mrtOutput` 并附带三路 G-Buffer）。 */
+export function defaultMrtMaterialGraph(): Graph {
+  const initial = (kind: Kind, x: number, y: number, overrides?: Params, signature?: string): GNode => {
+    const base = makeNode(kind, x, y, signature)
+    return {
+      ...base,
+      id: `${kind}-1`,
+      params: { ...base.params, ...overrides },
+    }
+  }
+  return {
+    nodes: [
+      initial('position', -260, 50),
+      initial('localToWorld', 0, 50),
+      initial('product', 250, 50, { b: 2.8 }),
+      initial('voronoiNoise', 510, 50, { jitter: 0.92, seed: 7 }, 'color'),
+      initial('ramp', 820, -90, {
+        shadow: '#1e2528',
+        mid: '#4d6c64',
+        highlight: '#b8e0ce',
+        contrast: 1.25,
+      }),
+      initial('heightToNormal', 820, 80, { strength: 1.35 }),
+      initial('mapRange', 820, 230, { fromMin: 0, fromMax: 1, toMin: 0.65, toMax: 0.14 }),
+      initial('standardMaterial', 1140, -10, {
+        metallic: 0.28,
+        normalScale: 1.15,
+      }),
+      initial('mrtOutput', 1460, 40, {
+        mrt1Space: 'linear',
+        mrt2Space: 'linear',
+        mrt3Space: 'linear',
+      }),
+    ],
+    edges: [
+      { from: 'position-1', to: 'localToWorld-1', input: 'coord' },
+      { from: 'localToWorld-1', to: 'product-1', input: 'a' },
+      { from: 'product-1', to: 'voronoiNoise-1', input: 'coord' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'ramp-1', input: 'factor' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'heightToNormal-1', input: 'height' },
+      { from: 'voronoiNoise-1', output: 'f1', to: 'mapRange-1', input: 'value' },
+      { from: 'ramp-1', to: 'standardMaterial-1', input: 'baseColor' },
+      { from: 'heightToNormal-1', to: 'standardMaterial-1', input: 'normal' },
+      { from: 'mapRange-1', to: 'standardMaterial-1', input: 'roughness' },
+      { from: 'standardMaterial-1', to: 'mrtOutput-1', input: 'color' },
+      { from: 'heightToNormal-1', to: 'mrtOutput-1', input: 'mrt1' },
+      { from: 'ramp-1', to: 'mrtOutput-1', input: 'mrt2' },
+      { from: 'mapRange-1', to: 'mrtOutput-1', input: 'mrt3' },
     ],
   }
 }

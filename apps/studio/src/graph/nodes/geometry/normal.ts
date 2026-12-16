@@ -1,0 +1,18 @@
+import { defineNode } from '../../NodeDefinitionFactory'
+import type { NodeDefinition } from '../../GraphTypes'
+
+export const normalNode: NodeDefinition = defineNode({
+  kind: 'normal',
+  label: '几何法线',
+  en: 'Local Normal',
+  group: '几何与视角',
+  color: '#6fa8d2',
+  description:
+    '读取网格表面的本地空间单位几何法线（不包含空间转换；如需转换至世界或观察空间，请连接「坐标变换」分组节点）。',
+  output: 'color',
+  spatial: true,
+  wrapOutput: true,
+  compile({ ops }) {
+    return ops.builtin('normalLocal')
+  },
+})

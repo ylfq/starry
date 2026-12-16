@@ -40,5 +40,4 @@ export const typedValueNode: NodeDefinition = defineTypedMathNode({
     '布尔值',
     '向量常量',
   ],
-  wgsl: 'a',
 })

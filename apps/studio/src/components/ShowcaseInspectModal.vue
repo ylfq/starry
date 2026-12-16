@@ -1,15 +1,16 @@
 <script setup lang="ts">
 /**
  * 案例库沉浸式大图预览弹窗。
- * 挂载高优先级 WebGPU 表面（60fps）并自动暂停底层网格重绘，支持平面/球体切换、
- * 球体拖拽与键盘旋转、播放控制、左右切换案例以及一键载入到节点设计台。
+ * 挂载高优先级 WebGPU 表面（60fps）并自动暂停底层网格重绘，支持平面与多种三维几何体切换、
+ * 三维双轴拖拽与滚轮缩放、播放控制、左右切换案例以及一键载入到节点设计台。
  */
 
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { PreviewMode, ShowcaseRenderer } from '../gpu'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { is3DPreviewMode, type PreviewMode, type ShowcaseRenderer } from '../gpu'
 import type { ShowcaseCase, ShowcaseId } from '../showcase'
 import { useSphereRotation } from '../editor/useSphereRotation'
 import Icon from './Icon.vue'
+import ScrubNumberField from './ScrubNumberField.vue'
 
 const props = defineProps<{
   item: ShowcaseCase
@@ -26,19 +27,23 @@ const emit = defineEmits<{
   open: [id: ShowcaseId]
 }>()
 
-const inspectMode = ref<PreviewMode>(props.initialMode)
+const isPbrCase = computed(() => props.item.category === 'pbr')
+const inspectMode = ref<PreviewMode>(props.item.category === 'pbr' ? 'sphere' : props.initialMode)
+const envIntensity = ref(1)
 const modalStage = ref<HTMLDivElement>()
 const modalCanvas = ref<HTMLCanvasElement>()
 let modalResizeObserver: ResizeObserver | undefined
 
-const sphere = useSphereRotation({
+const orbit = useSphereRotation({
   container: modalStage,
-  enabled: () => inspectMode.value === 'sphere',
+  enabled: () => is3DPreviewMode(inspectMode.value),
   keyStep: 0.2,
-  onChange: (yaw, reason) => {
+  onChange: (yaw, reason, pitch, zoom) => {
     props.renderer.update('modal', {
       yaw,
-      autoSpin: reason === 'drag-end' && inspectMode.value === 'sphere',
+      pitch,
+      zoom,
+      autoSpin: (reason === 'drag-end' || reason === 'reset') && is3DPreviewMode(inspectMode.value),
     })
   },
 })
@@ -59,8 +64,11 @@ function syncModalSurface(): void {
     width,
     height,
     mode: inspectMode.value,
-    yaw: sphere.yaw.value,
-    autoSpin: inspectMode.value === 'sphere' && !sphere.dragging.value,
+    yaw: orbit.yaw.value,
+    pitch: orbit.pitch.value,
+    zoom: orbit.zoom.value,
+    envIntensity: envIntensity.value,
+    autoSpin: is3DPreviewMode(inspectMode.value) && !orbit.dragging.value,
     visible: true,
     priority: 0,
   })
@@ -69,14 +77,21 @@ function syncModalSurface(): void {
 watch(
   () => props.item.id,
   () => {
-    sphere.reset()
+    if (props.item.category === 'pbr' && inspectMode.value === 'plane') {
+      inspectMode.value = 'sphere'
+    }
+    orbit.reset()
     syncModalSurface()
   },
 )
 
 watch(inspectMode, () => {
-  sphere.reset()
+  orbit.reset()
   syncModalSurface()
+})
+
+watch(envIntensity, next => {
+  props.renderer.update('modal', { envIntensity: next })
 })
 
 function onKeydown(event: KeyboardEvent): void {
@@ -85,11 +100,11 @@ function onKeydown(event: KeyboardEvent): void {
     emit('close')
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault()
-    if (inspectMode.value === 'sphere') sphere.nudge(-0.2)
+    if (is3DPreviewMode(inspectMode.value)) orbit.nudge(-0.2)
     else emit('step', -1)
   } else if (event.key === 'ArrowRight') {
     event.preventDefault()
-    if (inspectMode.value === 'sphere') sphere.nudge(0.2)
+    if (is3DPreviewMode(inspectMode.value)) orbit.nudge(0.2)
     else emit('step', 1)
   } else if (event.key === ' ') {
     event.preventDefault()
@@ -128,12 +143,14 @@ onBeforeUnmount(() => {
       <div
         ref="modalStage"
         class="inspect-stage"
-        :class="{ globe: inspectMode === 'sphere' }"
-        @pointerdown="sphere.startDrag"
-        @pointermove="sphere.moveDrag"
-        @pointerup="sphere.endDrag"
-        @pointercancel="sphere.endDrag"
-        @lostpointercapture="sphere.endDrag"
+        :class="{ globe: is3DPreviewMode(inspectMode) }"
+        @pointerdown="orbit.startDrag"
+        @pointermove="orbit.moveDrag"
+        @pointerup="orbit.endDrag"
+        @pointercancel="orbit.endDrag"
+        @lostpointercapture="orbit.endDrag"
+        @wheel="orbit.onWheel"
+        @dblclick="orbit.onDblClick"
       >
         <canvas
           ref="modalCanvas"
@@ -165,9 +182,39 @@ onBeforeUnmount(() => {
               <Icon name="sphere" :size="14" />
               球体
             </button>
+            <button
+              v-if="isPbrCase"
+              type="button"
+              :class="{ active: inspectMode === 'crystal' }"
+              :aria-pressed="inspectMode === 'crystal'"
+              @click="inspectMode = 'crystal'"
+            >
+              <Icon name="crystal" :size="13" />
+              水晶
+            </button>
+            <button
+              v-if="isPbrCase"
+              type="button"
+              :class="{ active: inspectMode === 'box' }"
+              :aria-pressed="inspectMode === 'box'"
+              @click="inspectMode = 'box'"
+            >
+              <Icon name="box" :size="13" />
+              方块
+            </button>
+            <button
+              v-if="isPbrCase"
+              type="button"
+              :class="{ active: inspectMode === 'torus' }"
+              :aria-pressed="inspectMode === 'torus'"
+              @click="inspectMode = 'torus'"
+            >
+              <Icon name="torus" :size="13" />
+              环结
+            </button>
           </div>
 
-          <div v-if="item.animated || inspectMode === 'sphere'" class="hud-transport">
+          <div v-if="item.animated || is3DPreviewMode(inspectMode)" class="hud-transport">
             <button
               type="button"
               class="hud-btn"
@@ -183,7 +230,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <span v-if="inspectMode === 'sphere'" class="sphere-hint">拖动旋转球体</span>
+          <span v-if="is3DPreviewMode(inspectMode)" class="sphere-hint">拖动旋转 · 滚轮缩放</span>
         </div>
       </div>
 
@@ -195,7 +242,7 @@ onBeforeUnmount(() => {
               <i class="live-pulse" :class="{ paused: !renderer.playing.value }" />
               REALTIME WEBGPU
             </span>
-            <span v-else class="static-badge">PROCEDURAL</span>
+            <span v-else class="static-badge">{{ isPbrCase ? '3D PBR MATERIAL' : 'PROCEDURAL' }}</span>
           </div>
           <button type="button" class="icon-button" aria-label="关闭预览" @click="emit('close')">
             <Icon name="close" :size="17" />
@@ -209,14 +256,43 @@ onBeforeUnmount(() => {
 
         <p class="inspect-desc">{{ item.description }}</p>
 
+        <div v-if="isPbrCase" class="inspect-env-bar">
+          <div class="inspect-env-scrub">
+            <Icon name="sun" :size="13" class="inspect-env-icon" />
+            <ScrubNumberField
+              :value="envIntensity"
+              label="环境贴图强度"
+              inline-label="环境贴图强度"
+              :min="0"
+              :max="5"
+              :step="0.05"
+              :soft-range="false"
+              show-fill
+              aria-label="环境贴图强度"
+              title="左右拖动或点击输入以调整 HDR 环境贴图强度（0 – 5，默认 1）"
+              @change="envIntensity = $event"
+            />
+          </div>
+          <button
+            v-if="Math.abs(envIntensity - 1) > 1e-3"
+            type="button"
+            class="inspect-env-reset"
+            title="恢复默认环境贴图强度 (1)"
+            aria-label="恢复默认环境贴图强度"
+            @click="envIntensity = 1"
+          >
+            <Icon name="reset" :size="12" />
+          </button>
+        </div>
+
         <dl class="inspect-specs">
           <div>
             <dt>节点规模</dt>
             <dd>{{ stats.nodes }} 节点 · {{ stats.edges }} 连线</dd>
           </div>
           <div>
-            <dt>驱动模式</dt>
-            <dd>{{ item.animated ? '时间轴实时演化' : '静态程序化材质' }}</dd>
+            <dt>输出模型</dt>
+            <dd>{{ isPbrCase ? '独立 PBR 材质输出' : '独立程序化纹理输出' }}</dd>
           </div>
           <div>
             <dt>渲染管线</dt>
@@ -441,6 +517,56 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   line-height: 1.72;
   color: #b1bbb5;
+}
+.inspect-env-bar {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.inspect-env-scrub {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-size: 11.5px;
+  --scrub-padding: 0 10px 0 27px;
+  --scrub-radius: 5px;
+  --scrub-bg: #222729;
+  --scrub-bg-hover: #2a3133;
+  --scrub-border: #343d3e;
+  --scrub-border-hover: #495658;
+  --scrub-fill: #315f4e;
+  --scrub-fill-hover: #3b715d;
+  --scrub-fill-active: #44816a;
+  --scrub-label-color: #cdd7d1;
+  --scrub-value-color: #eef8f2;
+  --scrub-mono: var(--mono);
+}
+.inspect-env-icon {
+  position: absolute;
+  left: 8.5px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: #96ceb4;
+  z-index: 1;
+}
+.inspect-env-reset {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  border: 1px solid #343d3e;
+  background: #222729;
+  color: #aeb8b2;
+}
+.inspect-env-reset:hover {
+  background: #2c3436;
+  border-color: #4d5c5e;
+  color: #e4f4ec;
 }
 .inspect-specs {
   margin: 18px 0 0;

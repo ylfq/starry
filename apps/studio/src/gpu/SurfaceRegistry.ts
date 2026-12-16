@@ -1,12 +1,12 @@
 /**
  * 编辑器画布表面注册表。
- * 统一维护主预览表面与各节点缩略图表面的挂载/卸载、尺寸与可见性更新、脏标记传播，
- * 以及尚未完成首帧编译的缩略图节点集合。
+ * 统一维护主预览表面（支持 2D 平面、四种 3D 几何体、双轴轨道旋转缩放、环境光与曝光）
+ * 与各节点缩略图表面的挂载/卸载、尺寸与可见性更新、脏标记传播，以及首次编译骨架状态。
  */
 
 import { shallowRef, type Ref } from 'vue'
 import type { CanvasTarget } from 'three/webgpu'
-import type { GPUContext, PreviewMode } from './GPUContext'
+import { is3DPreviewMode, type GPUContext, type PreviewMode } from './GPUContext'
 import type { ProgramCache } from './ProgramCache'
 
 /** 节点缩略图渲染表面状态。 */
@@ -22,6 +22,14 @@ export interface ThumbnailSurface {
   animated: boolean
 }
 
+/** 主预览相机与照明视图选项。 */
+export interface MainViewConfig {
+  pitch?: number
+  zoom?: number
+  exposure?: number
+  envIntensity?: number
+}
+
 /** 材质主预览渲染表面状态。 */
 export interface MainSurface {
   canvas: HTMLCanvasElement
@@ -32,6 +40,10 @@ export interface MainSurface {
   height: number
   mode: PreviewMode
   yaw: number
+  pitch: number
+  zoom: number
+  exposure: number
+  envIntensity: number
   dirty: boolean
   animated: boolean
 }
@@ -82,9 +94,10 @@ export class SurfaceRegistry {
     yaw: number,
     programKey: string,
     animated: boolean,
+    view?: MainViewConfig,
   ): boolean {
     if (this.mainSurface?.canvas === canvas) {
-      return this.configureMain(width, height, mode, yaw)
+      return this.configureMain(width, height, mode, yaw, view)
     }
     if (this.mainSurface) {
       this.ctx.detach(this.mainSurface.target)
@@ -98,27 +111,55 @@ export class SurfaceRegistry {
       height: Math.max(1, Math.round(height)),
       mode,
       yaw,
+      pitch: view?.pitch ?? 0.22,
+      zoom: view?.zoom ?? 1,
+      exposure: view?.exposure ?? 1,
+      envIntensity: view?.envIntensity ?? 1,
       dirty: true,
       animated,
     }
     return true
   }
 
-  /** 更新主预览表面尺寸、模式或球体偏航角；若需要重绘返回 `true`。 */
-  configureMain(width: number, height: number, mode: PreviewMode, yaw: number): boolean {
+  /** 更新主预览表面尺寸、模式、轨道姿态或照明环境；若需要重绘返回 `true`。 */
+  configureMain(
+    width: number,
+    height: number,
+    mode: PreviewMode,
+    yaw: number,
+    view?: MainViewConfig,
+  ): boolean {
     const main = this.mainSurface
     if (!main) return false
     const w = Math.max(1, Math.round(width))
     const h = Math.max(1, Math.round(height))
-    if (main.width !== w || main.height !== h || main.mode !== mode || (mode === 'sphere' && main.yaw !== yaw)) {
-      main.width = w
-      main.height = h
-      main.mode = mode
-      main.yaw = yaw
+    const pitch = view?.pitch ?? main.pitch
+    const zoom = view?.zoom ?? main.zoom
+    const exposure = view?.exposure ?? main.exposure
+    const envIntensity = view?.envIntensity ?? main.envIntensity
+    const is3D = is3DPreviewMode(mode)
+
+    const changed =
+      main.width !== w ||
+      main.height !== h ||
+      main.mode !== mode ||
+      main.exposure !== exposure ||
+      main.envIntensity !== envIntensity ||
+      (is3D && (main.yaw !== yaw || main.pitch !== pitch || main.zoom !== zoom))
+
+    main.width = w
+    main.height = h
+    main.mode = mode
+    main.yaw = yaw
+    main.pitch = pitch
+    main.zoom = zoom
+    main.exposure = exposure
+    main.envIntensity = envIntensity
+
+    if (changed) {
       main.dirty = true
       return true
     }
-    main.yaw = yaw
     return false
   }
 
@@ -193,16 +234,18 @@ export class SurfaceRegistry {
     this.syncCompilingSet(programs)
   }
 
-  /** 节点图结构变化后，批量刷新所有表面的程序键与动画标记。 */
+  /** 节点图结构或编译期参数变化后，批量刷新所有表面的程序键与动画标记；若有变化返回 `true`。 */
   updateProgramKeys(
     mainProgramKey: string,
     mainAnimated: boolean,
     thumbKeyFor: (nodeId: string) => string,
     thumbAnimatedFor: (nodeId: string) => boolean,
-  ): void {
+  ): boolean {
+    let anyChanged = false
     if (this.mainSurface) {
       if (mainProgramKey !== this.mainSurface.programKey) {
         this.mainSurface.dirty = true
+        anyChanged = true
       }
       this.mainSurface.programKey = mainProgramKey
       this.mainSurface.animated = mainAnimated
@@ -213,10 +256,26 @@ export class SurfaceRegistry {
       const nextAnimated = thumbAnimatedFor(surface.nodeId)
       if (nextKey !== surface.programKey) {
         surface.dirty = true
+        if (surface.visible) anyChanged = true
       }
       surface.programKey = nextKey
       surface.animated = nextAnimated
     }
+    return anyChanged
+  }
+
+  /** 将所有表面强制标脏（如异步贴图解码完成需要重新渲染时调用）。 */
+  markAllDirty(): boolean {
+    let shouldWake = false
+    if (this.mainSurface) {
+      this.mainSurface.dirty = true
+      shouldWake = true
+    }
+    for (const surface of this.thumbnailsMap.values()) {
+      surface.dirty = true
+      if (surface.visible) shouldWake = true
+    }
+    return shouldWake
   }
 
   /** 将受参数变更影响的主预览与缩略图表面标脏；若有可见表面变脏返回 `true`。 */

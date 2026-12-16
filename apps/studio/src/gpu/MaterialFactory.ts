@@ -1,14 +1,63 @@
 /**
- * 着色器预览材质与导出材质工厂。
- * 负责将任意原生类型（标量、向量、方阵、布尔）映射为统一 RGB 可视化颜色，
- * 并分别构造带 sRGB 校正与可选球体光照的画布显示材质，以及原始像素导出材质。
+ * 着色器预览材质、多渲染目标（MRT）视窗材质与硬件单遍多附件离屏烘焙材质工厂。
+ * 同时支持：
+ * 1. 任意程序化节点与六种独立材质着色节点的 2D 平面卡片缩略图材质；
+ * 2. 经典独立 `output` 纹理输出节点的无光照材质；
+ * 3. 专用 `mrtOutput` 多渲染目标材质输出节点（支持 Target 0..3 单目标检视、2×2 四宫格同屏检视及未连接主颜色时的静默门控）；
+ * 4. 硬件级 WebGPU `mrt({ ... })` 单遍多渲染目标离屏烘焙材质。
  */
 
-import { element, float, mix, normalView, select, split, sRGBTransferEOTF, uint, uniform, uv, vec2, vec3 } from 'three/tsl'
-import { MeshBasicNodeMaterial, VarNode, type Node, type UniformNode } from 'three/webgpu'
-import { definitionOf, nodeSignature, type GNode, type Graph, type GraphIndex } from '../graph'
+import {
+  abs,
+  element,
+  float,
+  mix,
+  mrt,
+  normalLocal,
+  normalView,
+  positionLocal,
+  screenUV,
+  select,
+  split,
+  sRGBTransferEOTF,
+  sRGBTransferOETF,
+  transformNormalToView,
+  uint,
+  uniform,
+  uv,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl'
+import {
+  BackSide,
+  DoubleSide,
+  FrontSide,
+  MeshBasicNodeMaterial,
+  VarNode,
+  type Node,
+  type NodeMaterial,
+  type Side,
+  type UniformNode,
+} from 'three/webgpu'
+import {
+  definitionOf,
+  isMaterialOutputKind,
+  nodeSignature,
+  type GNode,
+  type Graph,
+  type GraphIndex,
+  type MaterialDefinitions,
+  type NodeInputs,
+  type ThumbShape,
+} from '../graph'
 import { laneCount, laneType, matrixSize, type MathType } from '../math'
-import { buildExpression } from './ExpressionBuilder'
+import { buildAnalyticThumbSphere, compositeAnalyticSphereThumb } from './AnalyticThumbSphere'
+import { buildExpression, createTslSession, type EvalStage } from './ExpressionBuilder'
+import type { PreviewChannel } from './GPUContext'
+import type { EnvPmremSampler } from './MaterialLighting'
+import type { TextureAssetStore } from './TextureAssetStore'
 import type { UniformStore } from './UniformStore'
 
 const matColumn = element as unknown as (matrix: Node, index: Node) => Node
@@ -16,6 +65,17 @@ const selectNode = select as unknown as (cond: Node, ifTrue: Node, ifFalse: Node
 const floatOf = float as unknown as (value: Node) => Node<'float'>
 const vec2Of = vec2 as unknown as (...args: Node[]) => Node<'vec2'>
 const vec3Of = vec3 as unknown as (...args: Node[]) => Node<'vec3'>
+
+/** 支持单张 PNG 导出的纹理或 MRT 渲染目标通道标识。 */
+export type BakeChannel = 'surface' | 'target0' | 'mrt1' | 'mrt2' | 'mrt3'
+
+/** 硬件单遍 MRT 烘焙的单个渲染目标附件描述。 */
+export interface MrtBakeTargetSpec {
+  readonly portKey: 'color' | 'mrt1' | 'mrt2' | 'mrt3'
+  readonly mrtName: 'output' | 'mrt1' | 'mrt2' | 'mrt3'
+  readonly suffix: string
+  readonly space: 'linear' | 'srgb'
+}
 
 /** 按统一可视化规则将任意原生节点值转为 RGB：标量灰度显示，二维补零，四维取前三，方阵取前三元素。 */
 export function valueToRGB(
@@ -52,48 +112,482 @@ export function valueToRGB(
   return vec3Of(xyz)
 }
 
-/** 球体预览专用的柔和定向光因子（平面预览、缩略图与导出 PNG 保持原始无光照颜色）。 */
+/** 经典纹理输出节点在球体预览时的柔和假定向光因子。 */
 function dotLight(): Node<'float'> {
   return normalView.dot(vec3(-0.43, 0.56, 0.71)).max(0).mul(0.72).add(0.36)
 }
 
-/** 画布显示材质句柄（可选携带球体光照混合开关 uniform）。 */
-export interface SurfaceMaterialHandle {
-  material: MeshBasicNodeMaterial
-  sphere: UniformNode<'float', number> | null
+function resolveSide(raw: unknown): Side {
+  if (raw === 'double') return DoubleSide
+  if (raw === 'back') return BackSide
+  return FrontSide
 }
 
-/** 构造画布显示材质（输出经 `sRGBTransferEOTF` 抵消画布默认线性→sRGB 转换）。 */
+function applyAlphaSettings(mat: NodeMaterial, alphaMode: string, inputs: NodeInputs<Node>): void {
+  if (alphaMode === 'blend') {
+    mat.transparent = true
+    mat.depthWrite = false
+    mat.opacityNode = floatOf(inputs.scalar('opacity')).clamp()
+  } else if (alphaMode === 'mask') {
+    mat.transparent = false
+    mat.opacityNode = floatOf(inputs.scalar('opacity')).clamp()
+    mat.alphaTestNode = floatOf(inputs.scalar('alphaCutoff')).clamp()
+  } else {
+    mat.transparent = false
+  }
+}
+
+/**
+ * 将辅助 MRT 附件值转换为 `NoToneMapping` 画布显示所需的线性颜色节点：
+ * - `'linear'`（原始数据 `[0, 1]`，如法线/粗糙度/遮罩/渐变色）：经 `sRGBTransferEOTF` 抵消终端输出 OETF，保证屏幕像素 1:1 对应原始数值；
+ * - `'srgb'`（线性 HDR 光照 AOV）：经 Reinhard 色调压缩后保持线性空间，由终端输出 OETF 自动编码为 sRGB 显示。
+ */
+function encodeMrtForDisplay(raw: Node<'vec3'>, space: 'linear' | 'srgb'): Node<'vec3'> {
+  if (space === 'srgb') {
+    const pos = raw.max(0)
+    return pos.div(pos.add(vec3(1)))
+  }
+  return sRGBTransferEOTF(raw.clamp(0, 1)) as Node<'vec3'>
+}
+
+/**
+ * 将 MRT 附件值编码为写入 `RGBA8`（`NoColorSpace`）离屏 `RenderTarget` 的 `[0, 1]` 字节值：
+ * - `'linear'`：直接裁剪至 `[0, 1]` 写出原始线性数据；
+ * - `'srgb'`：对线性 HDR 颜色做 Reinhard 色调压缩并经 `sRGBTransferOETF` 编码为标准 sRGB PNG 字节。
+ */
+function encodeMrtForBake(raw: Node<'vec3'>, space: 'linear' | 'srgb'): Node<'vec3'> {
+  if (space === 'srgb') {
+    const pos = raw.max(0)
+    const compressed = pos.div(pos.add(vec3(1)))
+    return (sRGBTransferOETF(compressed) as Node<'vec3'>).clamp(0, 1)
+  }
+  return raw.clamp(0, 1)
+}
+
+function findVertexOutputNode(source: Graph | GraphIndex): GNode | undefined {
+  if ('incoming' in source) {
+    for (const node of source.nodes.values()) {
+      if (node.kind === 'vertexOutput') return node
+    }
+    return undefined
+  }
+  return source.nodes.find(n => n.kind === 'vertexOutput')
+}
+
+/**
+ * 将独立 `vertexOutput` 顶点输出节点（以及向后兼容的片元终点 `displacement` 端口）联合编译至材质的 Vertex 阶段：
+ * 严格在独立的 `'vertex'` 编译会话中求值，完全隔离片元空间偏导，并支持 `positionNode`、`normalNode` 与 `vertexNode`。
+ */
+function applyVertexStageOutputs(
+  source: Graph | GraphIndex,
+  fragTarget: GNode | undefined,
+  mat: NodeMaterial,
+  store: UniformStore,
+  usedUniforms: Set<string>,
+  assets?: TextureAssetStore,
+  envSampler?: EnvPmremSampler,
+  materialDefs?: MaterialDefinitions,
+): void {
+  const vertexTarget = findVertexOutputNode(source)
+  const hasFragDisp = Boolean(
+    fragTarget &&
+      isMaterialOutputKind(fragTarget.kind) &&
+      ('incoming' in source
+        ? source.incoming.get(fragTarget.id)?.has('displacement')
+        : source.edges.some(e => e.to === fragTarget.id && e.input === 'displacement')),
+  )
+  const hasVertexEdges = Boolean(
+    vertexTarget &&
+      ('incoming' in source
+        ? (source.incoming.get(vertexTarget.id)?.size ?? 0) > 0
+        : source.edges.some(e => e.to === vertexTarget.id)),
+  )
+  if (!hasVertexEdges && !hasFragDisp) return
+
+  const vertSession = createTslSession(
+    source,
+    store,
+    uv(),
+    store.seconds,
+    usedUniforms,
+    'vertex',
+    assets,
+    envSampler,
+    materialDefs,
+  )
+
+  let nextPosition: Node<'vec3'> | null = null
+  let customLocalNormal: Node<'vec3'> | null = null
+
+  if (vertexTarget && hasVertexEdges) {
+    const vInputs = vertSession.createNodeInputs(vertexTarget.id)
+    if (vInputs) {
+      if (vInputs.connected('normal')) {
+        customLocalNormal = (vInputs.color('normal', normalLocal) as Node<'vec3'>).normalize()
+      }
+      if (vInputs.connected('position')) {
+        const posExpr = vInputs.color('position', vec3(0)) as Node<'vec3'>
+        nextPosition = vertexTarget.params.positionMode === 'replace' ? posExpr : positionLocal.add(posExpr)
+      }
+      if (vInputs.connected('displacement')) {
+        const h = floatOf(vInputs.scalar('displacement'))
+        const mid = floatOf(vInputs.scalar('displacementMidlevel'))
+        const scale = floatOf(vInputs.scalar('displacementScale'))
+        const dispNormal = customLocalNormal ?? normalLocal.normalize()
+        nextPosition = (nextPosition ?? positionLocal).add(dispNormal.mul(h.sub(mid).mul(scale)))
+      }
+      if (vInputs.connected('clipPosition')) {
+        mat.vertexNode = vInputs.input('clipPosition', vec4(0, 0, 0, 1))
+      }
+    }
+  }
+
+  if (fragTarget && hasFragDisp) {
+    const fVertInputs = vertSession.createNodeInputs(fragTarget.id)
+    if (fVertInputs && fVertInputs.connected('displacement')) {
+      const h = floatOf(fVertInputs.scalar('displacement'))
+      const mid = floatOf(fVertInputs.scalar('displacementMidlevel'))
+      const scale = floatOf(fVertInputs.scalar('displacementScale'))
+      const dispNormal = customLocalNormal ?? normalLocal.normalize()
+      nextPosition = (nextPosition ?? positionLocal).add(dispNormal.mul(h.sub(mid).mul(scale)))
+    }
+  }
+
+  if (nextPosition) {
+    mat.positionNode = nextPosition
+  }
+  if (customLocalNormal) {
+    const viewNrm = transformNormalToView(customLocalNormal) as unknown as Node<'vec3'>
+    mat.normalNode = varying(viewNrm, 'v_starryVertexNormal').normalize()
+  }
+}
+/** 画布显示材质句柄。 */
+export interface SurfaceMaterialHandle {
+  material: NodeMaterial
+  sphere: UniformNode<'float', number> | null
+  /** 是否应放入带 IBL 的 3D 透视轨道场景中绘制。 */
+  pbrScene: boolean
+}
+
+/** 构造 `mrtOutput` 多渲染目标材质（支持主颜色连接门控、Target 0..3 单目标检视与 2×2 四宫格同屏对比）。 */
+function buildMrtSurfaceMaterial(
+  source: Graph | GraphIndex,
+  target: GNode,
+  store: UniformStore,
+  usedUniforms: Set<string>,
+  channel: PreviewChannel,
+  assets?: TextureAssetStore,
+  envSampler?: EnvPmremSampler,
+  materialDefs?: MaterialDefinitions,
+): SurfaceMaterialHandle {
+  const fragSession = createTslSession(
+    source,
+    store,
+    uv(),
+    store.seconds,
+    usedUniforms,
+    'fragment',
+    assets,
+    envSampler,
+    materialDefs,
+  )
+  const inputs = fragSession.createNodeInputs(target.id)
+  if (!inputs) {
+    const fallback = new MeshBasicNodeMaterial()
+    fallback.colorNode = vec3(0)
+    fallback.toneMapped = false
+    return { material: fallback, sphere: null, pbrScene: true }
+  }
+
+  const alphaMode = String(target.params.alphaMode ?? 'opaque')
+  const side = resolveSide(target.params.side)
+  const toneMapped = target.params.toneMapped !== false
+  const wireframe = Boolean(target.params.wireframe)
+
+  const mrt1Space: 'linear' | 'srgb' = target.params.mrt1Space === 'srgb' ? 'srgb' : 'linear'
+  const mrt2Space: 'linear' | 'srgb' = target.params.mrt2Space === 'srgb' ? 'srgb' : 'linear'
+  const mrt3Space: 'linear' | 'srgb' = target.params.mrt3Space === 'srgb' ? 'srgb' : 'linear'
+
+  const mat = new MeshBasicNodeMaterial()
+  mat.side = side
+  mat.wireframe = wireframe
+  applyVertexStageOutputs(source, target, mat, store, usedUniforms, assets, envSampler, materialDefs)
+
+  const hasColor = inputs.connected('color')
+
+  if (channel === 'target0') {
+    if (!hasColor) {
+      // 未将任何材质/颜色节点连入 `color` 端口时保持空黑，不输出默认占位材质
+      mat.colorNode = vec3(0, 0, 0)
+      mat.toneMapped = false
+    } else if (toneMapped) {
+      const raw0 = (inputs.color('color', vec3(0)) as Node<'vec3'>).max(0)
+      mat.colorNode = raw0
+      mat.toneMapped = true
+    } else {
+      const raw0 = (inputs.color('color', vec3(0)) as Node<'vec3'>).clamp(0, 1)
+      mat.colorNode = sRGBTransferEOTF(raw0) as Node<'vec3'>
+      mat.toneMapped = false
+    }
+    if (hasColor) {
+      applyAlphaSettings(mat, alphaMode, inputs)
+    }
+    return { material: mat, sphere: null, pbrScene: true }
+  }
+
+  if (channel === 'mrt1' || channel === 'mrt2' || channel === 'mrt3') {
+    mat.toneMapped = false
+    const space = channel === 'mrt1' ? mrt1Space : channel === 'mrt2' ? mrt2Space : mrt3Space
+    const raw = inputs.connected(channel) ? (inputs.color(channel, vec3(0)) as Node<'vec3'>) : vec3(0)
+    mat.colorNode = encodeMrtForDisplay(raw, space)
+    return { material: mat, sphere: null, pbrScene: true }
+  }
+
+  // `channel === 'quad'`：屏幕空间 2×2 四宫格实时同屏检视 Target 0 / MRT 1 / MRT 2 / MRT 3
+  mat.toneMapped = false
+  const raw0 = hasColor ? (inputs.color('color', vec3(0)) as Node<'vec3'>) : vec3(0)
+  const disp0 = !hasColor
+    ? vec3(0)
+    : toneMapped
+      ? encodeMrtForDisplay(raw0, 'srgb')
+      : encodeMrtForDisplay(raw0, 'linear')
+  const disp1 = inputs.connected('mrt1')
+    ? encodeMrtForDisplay(inputs.color('mrt1', vec3(0)) as Node<'vec3'>, mrt1Space)
+    : vec3(0.012, 0.015, 0.014)
+  const disp2 = inputs.connected('mrt2')
+    ? encodeMrtForDisplay(inputs.color('mrt2', vec3(0)) as Node<'vec3'>, mrt2Space)
+    : vec3(0.012, 0.015, 0.014)
+  const disp3 = inputs.connected('mrt3')
+    ? encodeMrtForDisplay(inputs.color('mrt3', vec3(0)) as Node<'vec3'>, mrt3Space)
+    : vec3(0.012, 0.015, 0.014)
+
+  const isRight = screenUV.x.greaterThanEqual(0.5)
+  const isBottom = screenUV.y.greaterThanEqual(0.5)
+  const topRow = selectNode(isRight, disp1, disp0) as Node<'vec3'>
+  const bottomRow = selectNode(isRight, disp3, disp2) as Node<'vec3'>
+  const quadColor = selectNode(isBottom, bottomRow, topRow) as Node<'vec3'>
+
+  const onCrosshair = abs(screenUV.x.sub(0.5))
+    .lessThan(0.0022)
+    .or(abs(screenUV.y.sub(0.5)).lessThan(0.0022))
+  mat.colorNode = selectNode(onCrosshair, vec3(0.08, 0.12, 0.1), quadColor) as Node<'vec3'>
+
+  return { material: mat, sphere: null, pbrScene: true }
+}
+
+/** 构造画布显示材质（自动分流平面/解析球面节点卡片缩略图、经典 `output` 纹理输出与材质输出）。 */
 export function makeSurfaceMaterial(
   source: Graph | GraphIndex,
   target: GNode | undefined,
   store: UniformStore,
   usedUniforms: Set<string>,
-  options?: { sphere?: boolean },
+  options?: {
+    sphere?: boolean | undefined
+    thumbnail?: boolean | undefined
+    thumbShape?: ThumbShape | undefined
+    shadedThumb?: boolean | undefined
+    channel?: PreviewChannel | undefined
+    assets?: TextureAssetStore | undefined
+    envSampler?: EnvPmremSampler | undefined
+    materialDefs?: MaterialDefinitions | undefined
+  },
 ): SurfaceMaterialHandle {
-  const value = target ? buildExpression(source, target.id, store, uv(), store.seconds, usedUniforms) : null
+  const isThumb = options?.thumbnail === true
+  if (target && isMaterialOutputKind(target.kind) && !isThumb) {
+    const effectiveChannel: PreviewChannel =
+      target.kind === 'mrtOutput' ? (options?.channel ?? 'target0') : 'target0'
+    return buildMrtSurfaceMaterial(
+      source,
+      target,
+      store,
+      usedUniforms,
+      effectiveChannel,
+      options?.assets,
+      options?.envSampler,
+      options?.materialDefs,
+    )
+  }
+
+  const useSphereThumb = isThumb && options?.thumbShape === 'sphere'
+  const stage: EvalStage = isThumb ? (useSphereThumb ? 'thumbnail-sphere' : 'thumbnail-plane') : 'fragment'
+  const sphereFrame = useSphereThumb ? buildAnalyticThumbSphere(uv()) : undefined
+  const value = target
+    ? buildExpression(
+        source,
+        target.id,
+        store,
+        uv(),
+        store.seconds,
+        usedUniforms,
+        undefined,
+        stage,
+        options?.assets,
+        options?.envSampler,
+        sphereFrame,
+        options?.materialDefs,
+      )
+    : null
   const rgb = value ? valueToRGB(value, target) : vec3(0)
   const sphere = options?.sphere ? uniform(0) : null
-  const shaded = sphere ? rgb.mul(mix(float(1), dotLight(), sphere)) : rgb
+  const shaded = sphereFrame
+    ? compositeAnalyticSphereThumb(rgb, sphereFrame, options?.shadedThumb !== true)
+    : sphere
+      ? rgb.mul(mix(float(1), dotLight(), sphere))
+      : rgb
   const material = new MeshBasicNodeMaterial()
   material.colorNode = sRGBTransferEOTF(shaded.clamp()) as Node<'vec3'>
   material.toneMapped = false
-  return { material, sphere }
+  if (!isThumb) {
+    applyVertexStageOutputs(
+      source,
+      target,
+      material,
+      store,
+      usedUniforms,
+      options?.assets,
+      options?.envSampler,
+      options?.materialDefs,
+    )
+  }
+  return { material, sphere, pbrScene: false }
 }
 
-/** 构造离屏导出材质（渲染到 `RenderTarget` 时不做色彩空间变换，直接输出 `[0, 1]` 钳制 RGB）。 */
+/** 构造单张 PNG 离屏导出材质（兼容经典 `output` 与 `mrtOutput` 的任意指定 Target 通道）。 */
 export function makeExportMaterial(
   source: Graph | GraphIndex,
   target: GNode | undefined,
   store: UniformStore,
   usedUniforms: Set<string>,
   coordOverride?: { x: Node<'float'>; y: Node<'float'> },
+  options?: {
+    channel?: BakeChannel | undefined
+    resolution?: number | undefined
+    assets?: TextureAssetStore | undefined
+    envSampler?: EnvPmremSampler | undefined
+    materialDefs?: MaterialDefinitions | undefined
+  },
 ): MeshBasicNodeMaterial {
   const coord = coordOverride ? vec2(coordOverride.x, coordOverride.y) : uv()
-  const value = target ? buildExpression(source, target.id, store, coord, store.seconds, usedUniforms) : null
-  const rgb = value ? valueToRGB(value, target) : vec3(0)
   const material = new MeshBasicNodeMaterial()
-  material.colorNode = rgb.clamp() as Node<'vec3'>
   material.toneMapped = false
+
+  if (!target) {
+    material.colorNode = vec3(0)
+    return material
+  }
+
+  const channel = options?.channel ?? (isMaterialOutputKind(target.kind) ? 'target0' : 'surface')
+  if (!isMaterialOutputKind(target.kind) || channel === 'surface') {
+    const value = buildExpression(
+      source,
+      target.id,
+      store,
+      coord,
+      store.seconds,
+      usedUniforms,
+      undefined,
+      'fragment',
+      options?.assets,
+      options?.envSampler,
+      undefined,
+      options?.materialDefs,
+    )
+    const rgb = valueToRGB(value, target)
+    material.colorNode = rgb.clamp() as Node<'vec3'>
+    return material
+  }
+
+  const session = createTslSession(
+    source,
+    store,
+    coord,
+    store.seconds,
+    usedUniforms,
+    'fragment',
+    options?.assets,
+    options?.envSampler,
+    options?.materialDefs,
+  )
+  const inputs = session.createNodeInputs(target.id)
+  if (!inputs) {
+    material.colorNode = vec3(0)
+    return material
+  }
+
+  if (channel === 'target0') {
+    if (!inputs.connected('color')) {
+      material.colorNode = vec3(0)
+    } else {
+      const toneMapped = target.params.toneMapped !== false
+      const raw0 = inputs.color('color', vec3(0)) as Node<'vec3'>
+      material.colorNode = encodeMrtForBake(raw0, toneMapped ? 'srgb' : 'linear')
+    }
+    const alphaMode = String(target.params.alphaMode ?? 'opaque')
+    if (alphaMode !== 'opaque' || inputs.connected('opacity')) {
+      material.transparent = true
+      material.opacityNode = floatOf(inputs.scalar('opacity')).clamp()
+    }
+    return material
+  }
+
+  const spaceKey = `${channel}Space` as const
+  const space: 'linear' | 'srgb' = target.params[spaceKey] === 'srgb' ? 'srgb' : 'linear'
+  const raw = inputs.connected(channel) ? (inputs.color(channel, vec3(0)) as Node<'vec3'>) : vec3(0)
+  material.colorNode = encodeMrtForBake(raw, space)
+  return material
+}
+
+/**
+ * 构造原生 WebGPU 多渲染目标（`MRTNode`）硬件单遍烘焙材质：
+ * 共享同一 `CompileSession` 记忆化表，在单次 Fragment Pass 内同时向多附件 `RenderTarget` 写出所有活跃 MRT 目标。
+ */
+export function makeHardwareMrtBakeMaterial(
+  source: Graph | GraphIndex,
+  target: GNode,
+  targets: readonly MrtBakeTargetSpec[],
+  store: UniformStore,
+  usedUniforms: Set<string>,
+  options?: {
+    assets?: TextureAssetStore | undefined
+    envSampler?: EnvPmremSampler | undefined
+    materialDefs?: MaterialDefinitions | undefined
+  },
+): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial()
+  material.toneMapped = false
+
+  const session = createTslSession(
+    source,
+    store,
+    uv(),
+    store.seconds,
+    usedUniforms,
+    'fragment',
+    options?.assets,
+    options?.envSampler,
+    options?.materialDefs,
+  )
+  const inputs = session.createNodeInputs(target.id)
+  if (!inputs) {
+    material.colorNode = vec3(0)
+    return material
+  }
+
+  const alphaMode = String(target.params.alphaMode ?? 'opaque')
+  const alphaNode =
+    alphaMode !== 'opaque' || inputs.connected('opacity')
+      ? floatOf(inputs.scalar('opacity')).clamp(0, 1)
+      : float(1)
+
+  const mrtOutputs: Record<string, Node> = {}
+  for (const spec of targets) {
+    const connected = inputs.connected(spec.portKey)
+    const raw = connected ? (inputs.color(spec.portKey, vec3(0)) as Node<'vec3'>) : vec3(0)
+    const encoded = connected ? encodeMrtForBake(raw, spec.space) : vec3(0)
+    const alpha = spec.portKey === 'color' ? alphaNode : float(1)
+    mrtOutputs[spec.mrtName] = vec4(encoded, alpha)
+  }
+
+  material.mrtNode = mrt(mrtOutputs)
   return material
 }

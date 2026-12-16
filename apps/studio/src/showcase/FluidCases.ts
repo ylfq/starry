@@ -49,7 +49,7 @@ export function auroraWarpGraph(): Graph {
   const finalMix = g.node('mix', 17, 0.5)
   const output = g.node('output', 18, 0.5)
 
-  g.link(uv, scale, 'a')
+  g.link(uv, scale, 'a', 'uv0')
   g.link(scale, uvSplit, 'a')
   g.link(uvSplit, coord1, 'a', 'x')
   g.link(uvSplit, coord1, 'b', 'y')
@@ -134,10 +134,10 @@ export function moltenCausticsGraph(): Graph {
   })
   const output = g.node('output', 17, -0.2)
 
-  g.link(uv, scale, 'a')
+  g.link(uv, scale, 'a', 'uv0')
   g.link(scale, uvSplit, 'a')
 
-  g.link(uv, lowScale, 'a')
+  g.link(uv, lowScale, 'a', 'uv0')
   g.link(lowScale, lowSplit, 'a')
   g.link(clock, tWarp, 'a')
   g.link(lowSplit, warpCoord, 'a', 'x')
@@ -231,7 +231,7 @@ export function iridescentSilkGraph(): Graph {
   const lit = g.node('product', 18, 0.4, { signature: 'color' })
   const output = g.node('output', 19, 0.4)
 
-  g.link(uv, scale, 'a')
+  g.link(uv, scale, 'a', 'uv0')
   g.link(scale, uvSplit, 'a')
   g.link(uvSplit, c1, 'a', 'x')
   g.link(uvSplit, c1, 'b', 'y')
@@ -325,7 +325,7 @@ export function oceanCausticsGraph(): Graph {
   const finalMix = g.node('mix', 12, 0.1)
   const output = g.node('output', 13, 0.1)
 
-  g.link(uv, uvSplit, 'a')
+  g.link(uv, uvSplit, 'a', 'uv0')
 
   g.link(clock, driftA1, 'a')
   g.link(clock, driftA2, 'a')

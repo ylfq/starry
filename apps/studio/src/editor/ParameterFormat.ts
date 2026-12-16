@@ -37,5 +37,13 @@ export function isValidParamValue(param: Param, value: unknown): value is ParamV
         validLane(value, param.valueType ?? 'scalar') &&
         (param.softRange === true || (value >= param.min && value <= param.max))
       )
+    case 'enum':
+      return typeof value === 'string' && param.options.some(opt => opt.value === value)
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'asset':
+      return typeof value === 'string' && value.length > 0 && value.length <= 128
+    case 'string':
+      return typeof value === 'string' && value.length <= (param.maxLength ?? 64)
   }
 }

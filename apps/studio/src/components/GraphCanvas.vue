@@ -14,7 +14,7 @@ import {
   type PortRef,
 } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
-import { findNodeParam, wgslCanvasAdapter, wgslNodeWidth } from '../adapters/wgslCanvasAdapter'
+import { createWgslCanvasAdapter, findNodeParam, wgslNodeWidth } from '../adapters/wgslCanvasAdapter'
 import { resolveDrivenParam, type DrivenParamState } from '../editor/DrivenValues'
 import {
   GALAXY_MIN_ZOOM,
@@ -25,12 +25,19 @@ import { useGPUThumbnails } from '../editor/canvas/useGPUThumbnails'
 import type { ConnectOutcome } from '../editor/useGraphEditor'
 import {
   definitionOf,
+  findBuiltinAttributeDef,
+  findBuiltinUniformDef,
+  indexResolvedGraph,
   nodeLabel,
+  resolveThumbShapeFromIndex,
   type Edge,
   type GNode,
   type Graph,
   type Kind,
+  type MaterialAttributeDef,
+  type MaterialUniformDef,
   type ParamValue,
+  type ThumbShape,
 } from '../graph'
 import Icon from './Icon.vue'
 import NodeParamField from './NodeParamField.vue'
@@ -42,6 +49,8 @@ const props = defineProps<{
   selectedIds: ReadonlySet<string>
   connect: (from: string, to: string, input: string, output?: string) => ConnectOutcome
   compatiblePorts: (pending: PortRef) => Set<string>
+  materialUniforms?: readonly MaterialUniformDef[] | undefined
+  materialAttributes?: readonly MaterialAttributeDef[] | undefined
 }>()
 
 const emit = defineEmits<{
@@ -51,8 +60,10 @@ const emit = defineEmits<{
   'move-many': [updates: readonly { id: string; x: number; y: number }[]]
   disconnect: [to: string, input: string]
   'toggle-preview': [id: string]
+  'toggle-preview-shape': [id: string]
   'edit-param': [id: string, key: string, value: ParamValue]
   'finish-edit': []
+  'open-material-defs': []
   add: []
   'drop-node': [kind: Kind, x: number, y: number, signature?: string]
 }>()
@@ -77,6 +88,35 @@ const isGalaxyInteractive = computed(() => galaxyProgress.value > 0.6)
 const thumbnailsSuspended = computed(() => worldOpacity.value <= 0.02)
 
 const nodesById = computed(() => new Map(props.graph.nodes.map(node => [node.id, node])))
+const graphIndex = computed(() => indexResolvedGraph(props.graph))
+function thumbShapeOf(nodeId: string): ThumbShape {
+  return resolveThumbShapeFromIndex(graphIndex.value, nodeId)
+}
+const connectedInputsByNode = computed(() => {
+  const map = new Map<string, Set<string>>()
+  for (const edge of props.graph.edges) {
+    let set = map.get(edge.to)
+    if (!set) {
+      set = new Set<string>()
+      map.set(edge.to, set)
+    }
+    set.add(edge.input)
+  }
+  return map
+})
+const uniformNamesById = computed(
+  () => new Map((props.materialUniforms ?? []).map(u => [u.id, u.name])),
+)
+const attributeNamesById = computed(
+  () => new Map((props.materialAttributes ?? []).map(a => [a.id, a.name])),
+)
+const canvasAdapter = createWgslCanvasAdapter(
+  nodeId => connectedInputsByNode.value.get(nodeId),
+  (kind, refId) =>
+    kind === 'uniform'
+      ? (findBuiltinUniformDef(refId)?.name ?? uniformNamesById.value.get(refId))
+      : (findBuiltinAttributeDef(refId)?.name ?? attributeNamesById.value.get(refId)),
+)
 
 function previewPosition(node: GNode): Point {
   return (
@@ -192,7 +232,7 @@ defineExpose({
     <CoreGraphCanvas
       ref="coreCanvas"
       :graph="graph as { nodes: readonly GNode[]; edges: readonly Edge[] }"
-      :adapter="wgslCanvasAdapter"
+      :adapter="canvasAdapter"
       :selected="selected"
       :selected-ids="selectedIds"
       :connect="connect"
@@ -212,13 +252,9 @@ defineExpose({
       @viewport-change="onViewportChange"
     >
       <template #node-preview="{ node, position, size, moving, beginDrag }">
-        <canvas
-          :ref="el => bindCanvas(node.id, el)"
-          class="node-preview"
-          role="img"
-          :aria-label="nodeLabel(node) + '预览'"
-          :data-preview-node="node.id"
-          :class="{ 'moving-preview': moving, 'compiling-preview': compilingNodes.has(node.id) }"
+        <div
+          class="node-preview-box"
+          :class="{ 'moving-preview': moving }"
           :style="{
             left: position.x + 'px',
             top: position.y + 'px',
@@ -226,7 +262,33 @@ defineExpose({
             height: size + 'px',
           }"
           @pointerdown.stop="beginDrag($event)"
-        />
+        >
+          <canvas
+            :ref="el => bindCanvas(node.id, el)"
+            class="node-preview"
+            role="img"
+            :aria-label="nodeLabel(node) + '预览'"
+            :data-preview-node="node.id"
+            :class="{ 'compiling-preview': compilingNodes.has(node.id) }"
+          />
+          <button
+            type="button"
+            class="thumb-shape-toggle"
+            :class="{ 'is-sphere': thumbShapeOf(node.id) === 'sphere' }"
+            :title="
+              thumbShapeOf(node.id) === 'sphere'
+                ? '球面缩略图 · 点击切换为平面'
+                : '平面缩略图 · 点击切换为球面'
+            "
+            :aria-label="
+              nodeLabel(node) + (thumbShapeOf(node.id) === 'sphere' ? '切换为平面缩略图' : '切换为球面缩略图')
+            "
+            @pointerdown.stop
+            @click.stop="emit('toggle-preview-shape', node.id)"
+          >
+            <Icon :name="thumbShapeOf(node.id) === 'sphere' ? 'sphere' : 'plane'" :size="12" />
+          </button>
+        </div>
       </template>
 
       <template #node-icon="{ icon, size }">
@@ -254,8 +316,11 @@ defineExpose({
           :param="findNodeParam(node, port.key)!"
           :label="port.label"
           :driven-state="drivenStateOf(node, port.key, source)"
+          :material-uniforms="materialUniforms"
+          :material-attributes="materialAttributes"
           @change="emit('edit-param', node.id, port.key, $event)"
           @finish="emit('finish-edit')"
+          @open-material-defs="emit('open-material-defs')"
         />
       </template>
 
@@ -302,19 +367,65 @@ defineExpose({
   font-weight: 600;
   flex-shrink: 0;
 }
-.node-preview {
-  display: block;
+.node-preview-box {
   position: absolute;
   z-index: 1;
   box-sizing: border-box;
   border: 1px solid #5b6462;
   border-radius: 6px;
+  overflow: hidden;
   background: #192020;
   box-shadow: 0 3px 10px #0005;
   cursor: grab;
 }
-.node-preview.moving-preview {
+.node-preview-box.moving-preview {
   cursor: grabbing;
+}
+.node-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.thumb-shape-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid #485652cc;
+  border-radius: 4px;
+  background: #141a1ad6;
+  color: #b7c6c0;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.14s ease,
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease;
+}
+.node-preview-box:hover .thumb-shape-toggle,
+.node-preview-box:focus-within .thumb-shape-toggle {
+  opacity: 1;
+}
+.thumb-shape-toggle.is-sphere {
+  color: #9be8c7;
+  border-color: #4f7e69cc;
+}
+.thumb-shape-toggle:hover,
+.thumb-shape-toggle:focus-visible {
+  background: #24382fe8;
+  color: #e4fff2;
+  border-color: #6fb596;
+  outline: none;
+}
+@media (pointer: coarse) {
+  .thumb-shape-toggle {
+    opacity: 0.9;
+  }
 }
 .node-preview.compiling-preview {
   background: linear-gradient(110deg, #192020 25%, #24302d 45%, #192020 65%);
