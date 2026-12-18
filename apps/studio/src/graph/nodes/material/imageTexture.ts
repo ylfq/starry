@@ -6,7 +6,7 @@ import type { NodeDefinition } from '../../GraphTypes'
 export const imageTextureNode: NodeDefinition = defineNode({
   kind: 'imageTexture',
   label: '图像贴图',
-  en: 'Image Texture',
+  en: 'Texture 2D',
   group: '材质与纹理',
   color: '#d4956a',
   description: '采样内置测试纹理或本地上传的位图资产，可与任意程序化噪声和数学节点自由混编。',

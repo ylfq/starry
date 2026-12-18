@@ -1,89 +1,133 @@
 /* ============================================================================
- * 节点库双列运算快捷区、WGSL 运算库入口与搜索结果样式
+ * 左侧节点库五域速筛轨、最近使用快捷区、双列算子网格与空状态样式
  * ============================================================================ */
 
-/* 基础运算与组合拆分双列紧凑网格 */
-.math-group .group-items {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px 4px;
-  margin: 2px 4px;
-}
-.math-group .library-item {
-  height: 29px;
-  gap: 5px;
-  padding: 0 4px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-.math-group .kind-icon {
-  width: 21px;
-  height: 21px;
-  border-radius: 4px;
-}
-.math-group .kind-icon svg {
-  width: 13px;
-  height: 13px;
-}
-.math-group .item-add {
-  display: none;
+/* 五大领域 + 全部 6 格等宽导航轨 */
+.domain-rail {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  background: #060910;
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 
-/* WGSL 运算库入口按钮与快捷检索项 */
-.browse-math,
-.math-result {
+.domain-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 23px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-3);
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.domain-tab:hover {
+  color: var(--text-1);
+  background: rgba(148, 174, 214, 0.07);
+}
+
+.domain-tab.active {
+  color: #f4fbff;
+  font-weight: 640;
+  background: color-mix(in srgb, var(--dom-accent, var(--accent)) 18%, #0e1624);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dom-accent, var(--accent)) 45%, transparent);
+}
+
+/* 最近使用节点快捷条（仅在添加节点后按需浮现） */
+.recent-section {
+  margin-bottom: 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed rgba(148, 174, 214, 0.14);
+}
+
+.recent-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  grid-column: 1 / -1;
-  border-radius: 5px;
-  color: #d8cfea;
-  text-align: left;
-  min-width: 0;
-}
-.browse-math {
-  padding: 7px 9px;
-  border: 1px solid #474352;
-  background: #302e37;
-  font-size: 12px;
-}
-.browse-math span:last-child {
-  margin-left: auto;
-}
-.browse-math:hover,
-.math-result:hover {
-  background: #3a3544;
-}
-.math-result {
-  padding: 5px 10px;
-  font: 11px var(--mono);
-  overflow-wrap: anywhere;
-}
-.node-description {
-  overflow-wrap: anywhere;
-}
-.tuple-dialog,
-.math-dialog {
-  margin: auto;
+  justify-content: space-between;
+  padding: 0 4px 4px;
+  font-size: 10.5px;
+  font-weight: 620;
+  color: var(--text-3);
 }
 
-/* 运算快捷区响应式适配 */
-@media (min-width: 731px) and (max-width: 990px) {
-  .math-group .group-items {
-    margin: 2px 0;
-    gap: 2px;
-  }
-  .math-group .library-item {
-    gap: 3px;
-    padding: 0 2px;
-  }
-  .math-group .kind-icon {
-    width: 18px;
-    height: 20px;
-  }
+.recent-head button {
+  font-size: 10px;
+  color: var(--text-3);
+  padding: 1px 5px;
+  border-radius: 4px;
 }
-@media (max-width: 730px) {
-  .math-group .library-item {
-    min-height: 38px;
-    padding-left: 10px;
-  }
+
+.recent-head button:hover {
+  color: var(--text-1);
+  background: rgba(148, 174, 214, 0.08);
+}
+
+/* 双列紧凑算子网格（短名称数学/向量/逻辑/构造算子） */
+.group-items.is-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 3.5px;
+}
+
+.library-item.is-compact {
+  height: 27px;
+  gap: 5px;
+  padding: 0 5px;
+  font-size: 11px;
+  background: rgba(14, 20, 32, 0.45);
+  border-color: rgba(148, 174, 214, 0.06);
+}
+
+.library-item.is-compact:hover,
+.library-item.is-compact:focus-visible {
+  background: rgba(21, 31, 49, 0.92);
+  border-color: rgba(148, 174, 214, 0.24);
+}
+
+.library-item.is-compact .kind-icon {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+}
+
+/* 检索无结果与跨领域一键跳转提示 */
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px 10px;
+  text-align: center;
+}
+
+.empty-state p {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.empty-switch-btn {
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.3);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 560;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.empty-switch-btn:hover {
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ebfcff;
 }

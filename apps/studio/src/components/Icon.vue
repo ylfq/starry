@@ -146,6 +146,11 @@ const paths: Record<string, string> = {
   trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 3v8m4-8v8"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 3 3 4-6 5 8"/>',
   json: '<path d="M9 3H7c-2 0-2 2-2 3v3c0 2-1 3-3 3 2 0 3 1 3 3v3c0 2 0 3 2 3h2m6-18h2c2 0 2 2 2 3v3c0 2 1 3 3 3-2 0-3 1-3 3v3c0 2 0 3-2 3h-2"/>',
+  'panel-left': '<rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M9 4v16"/>',
+  'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M15 4v16"/>',
+  galaxy:
+    '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(-28 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(32 12 12)" stroke-dasharray="2.5 2.5"/>',
+  fold: '<path d="m7 15 5-5 5 5M7 9l5 5 5-5"/>',
 }
 
 function iconPath(name: string): string {

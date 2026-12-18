@@ -4,7 +4,14 @@
  * 对其余可切换签名节点（如二维/三维变换、噪声或方阵组合），构造下拉列表选项。
  */
 
-import { definitionOf, signaturePivot, type GNode, type NodeSignature } from '../graph'
+import {
+  definitionOf,
+  isMatrixTransformKind,
+  isNoiseKind,
+  signaturePivot,
+  type GNode,
+  type NodeSignature,
+} from '../graph'
 import { scalarLabel, scalarTypes, typeName, typeTraits, type ScalarType, type Width } from '../math'
 
 /** 「维度 N × 标量类型 T」独立药丸切换控件模型。 */
@@ -33,7 +40,7 @@ export function buildVectorControls(
   if (!node || !activeSig) return null
   const def = definitionOf(node.kind)
   if ((!def.library?.component && !def.signatureSelectable) || !def.isPolymorphic) return null
-  if (def.group === '变换' || def.group === '噪声') return null
+  if (isMatrixTransformKind(node.kind) || isNoiseKind(node.kind)) return null
 
   const sigs = def.selectableSignatures()
   if (sigs.length <= 1) return null
@@ -104,16 +111,15 @@ export function buildSelectableSignatures(
   const sigs = def.selectableSignatures()
   if (sigs.length <= 1) return []
   return sigs.map(sig => {
-    const label =
-      def.group === '变换'
-        ? sig.id === 'mat3' || sig.id === 'uv'
-          ? `二维空间 · ${typeName(sig.output ?? 'uv')}`
-          : `三维空间 · ${typeName(sig.output ?? 'color')}`
-        : def.group === '噪声'
-          ? sig.id === 'uv'
-            ? '二维 · vec2<f32>'
-            : '三维 · vec3<f32>'
-          : typeName(sig.output ?? sig.previewType ?? 'scalar')
+    const label = isMatrixTransformKind(node.kind)
+      ? sig.id === 'mat3' || sig.id === 'uv'
+        ? `二维空间 · ${typeName(sig.output ?? 'uv')}`
+        : `三维空间 · ${typeName(sig.output ?? 'color')}`
+      : isNoiseKind(node.kind)
+        ? sig.id === 'uv'
+          ? '二维 · vec2<f32>'
+          : '三维 · vec3<f32>'
+        : typeName(sig.output ?? sig.previewType ?? 'scalar')
     return {
       id: sig.id,
       label,

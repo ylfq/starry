@@ -20,6 +20,8 @@ export interface RenderInputPort {
   readonly key: string
   readonly label: string
   readonly typeId: string
+  /** 关于该输入端口或行内参数的功能提示说明。 */
+  readonly description?: string | undefined
   /** 为真时该输入行通过 `#param-field` 插槽渲染内联参数控件。 */
   readonly hasParam?: boolean
   /** 为真时该行仅渲染行内参数控件，不生成左侧可连线输入圆点与端口命中目标。 */
@@ -31,6 +33,8 @@ export interface RenderOutputPort {
   readonly key?: string
   readonly label: string
   readonly typeId: string
+  /** 关于该输出端口的功能提示说明。 */
+  readonly description?: string | undefined
 }
 
 /** 单个节点在当前帧的渲染元数据。 */
@@ -49,7 +53,7 @@ export interface NodeRenderMeta {
   readonly showPreviewToggle?: boolean
 }
 
-/** 端口悬停/聚焦浮层渲染数据（完全领域无关）。 */
+/** 端口与属性悬停/聚焦浮层渲染数据（完全领域无关）。 */
 export interface PortTipContent {
   readonly direction: string
   readonly label: string
@@ -57,6 +61,8 @@ export interface PortTipContent {
   readonly typeName: string
   readonly codeLabel: string
   readonly color: string
+  /** 关于该端口或属性的功能与用法提示说明。 */
+  readonly description?: string | undefined
   /** 可选附加约束说明（例如泛型签名类型及变量域范围）。 */
   readonly hint?: string | undefined
 }

@@ -117,51 +117,89 @@ export function moltenObsidianGraph(): Graph {
 }
 
 /**
- * PBR-002 锻造大马士革钢（Physical 各向异性亮钢 + Standard 酸洗暗铁双材质混编 → 常规单目标 `materialOutput`）：
- * 将各向异性抛光高碳钢层与酸洗哑光暗铁层拆分为两个独立材质节点，按折叠锻纹遮罩混合后送入常规 `materialOutput`（无 MRT 附件约束）。
+ * PBR-002 锻造大马士革钢（三维折叠锻纹 + Physical 各向异性亮钢与 Standard 酸洗暗铁双材质混编 → 常规单目标 `materialOutput`）：
+ * 三维局部坐标驱动单纯形与柏林噪声叠频生成高对比度折叠锻纹，将各向异性抛光高碳钢层与酸洗哑光暗铁层按蚀刻遮罩混编后送入常规 `materialOutput`。
  */
 export function damascusSteelGraph(): Graph {
   const g = new GraphBuilder()
 
-  const uv = g.node('uv', 0, 0)
-  const mtx = g.node('transformMatrix', 0, 1.1, { params: { scale: [3.6, 8.5], angle: 18 } })
-  const tr = g.node('transform', 1, 0.3)
+  const baseFlow = g.node('simplexNoise', 2, 0.3, {
+    x: 620,
+    y: 66,
+    signature: 'color',
+    preview: false,
+    params: { seed: 14 },
+  })
+  const fineGrain = g.node('perlinNoise', 2, 1.5, {
+    x: 620,
+    y: 330,
+    signature: 'color',
+    preview: false,
+    params: { seed: 42 },
+  })
+  const waveInput = g.node('wgsl.fma', 3, 0.3, {
+    x: 930,
+    y: 66,
+    params: { a: 0.5, b: 94.26, c: 0.25 },
+  })
+  const bands = g.node('sin', 4, 0.3, { x: 1240, y: 66 })
+  const etched = g.node('wgsl.smoothstep', 5, 1.9, {
+    x: 1525,
+    y: 426,
+    params: { a: -0.25, b: 0.35, c: 0.5 },
+  })
 
-  const baseFlow = g.node('simplexNoise', 2, 0.3, { params: { seed: 14 } })
-  const fineGrain = g.node('perlinNoise', 2, 1.5, { params: { seed: 42 } })
-  const waveInput = g.node('wgsl.fma', 3, 0.3, { params: { b: 18.0 } })
-  const bands = g.node('sin', 4, 0.3)
-  const etched = g.node('wgsl.smoothstep', 5, 0.3, { params: { a: -0.25, b: 0.35 } })
-
-  const etchNormal = g.node('heightToNormal', 6, 0.3, { params: { strength: 1.3 } })
+  const etchNormal = g.node('heightToNormal', 6, -0.2, {
+    x: 1859,
+    y: -45,
+    params: { strength: 1.3 },
+  })
 
   // 材质 A：酸洗蚀刻暗铁层（Standard PBR 材质）
-  const etchedIronMat = g.node('standardMaterial', 7, -0.6, {
+  const etchedIronMat = g.node('standardMaterial', 7, -1.0, {
+    x: 2175,
+    y: -213,
+    preview: false,
     params: {
       baseColor: '#3a414a',
       metallic: 0.72,
       roughness: 0.48,
+      bumpScale: 0.28,
     },
   })
 
   // 材质 B：抛光各向异性亮钢层（Physical 材质）
-  const polishedSteelMat = g.node('physicalMaterial', 7, 0.9, {
+  const polishedSteelMat = g.node('physicalMaterial', 7, 0.35, {
+    x: 2173,
+    y: 79,
+    preview: false,
     params: {
       baseColor: '#dfe7ee',
       metallic: 0.98,
       roughness: 0.13,
+      bumpScale: 0.28,
       enableAnisotropy: true,
       anisotropy: 0.72,
     },
   })
 
-  const mixedBlade = g.node('mix', 8, 0.15)
-  const matOut = g.node('materialOutput', 9, 0.15)
+  const mixedBlade = g.node('mix', 8.5, 1.85, {
+    x: 2656,
+    y: 407,
+    params: { factor: 0.5 },
+  })
+  const matOut = g.node('materialOutput', 9.3, 0.3, {
+    x: 2898,
+    y: 63,
+    params: {
+      alphaMode: 'opaque',
+      side: 'front',
+      toneMapped: true,
+    },
+  })
 
-  g.link(uv, tr, 'coord', 'uv0')
-  g.link(mtx, tr, 'matrix')
-  g.link(tr, baseFlow, 'coord')
-  g.link(tr, fineGrain, 'coord')
+  const patternPos = g.node('position', -0.15, 0.66, { x: -49, y: 145 })
+
   g.link(baseFlow, waveInput, 'a')
   g.link(fineGrain, waveInput, 'c')
   g.link(waveInput, bands, 'a')
@@ -177,6 +215,9 @@ export function damascusSteelGraph(): Graph {
   g.link(etched, mixedBlade, 'factor')
 
   g.link(mixedBlade, matOut, 'color')
+
+  g.link(patternPos, baseFlow, 'coord')
+  g.link(patternPos, fineGrain, 'coord')
 
   return g.build()
 }
@@ -336,170 +377,6 @@ export function iridescentCarbonGraph(): Graph {
   g.link(carbonToon, mrtOut, 'mrt1')
   g.link(weaveNormal, mrtOut, 'mrt2')
   g.link(weaveRough, mrtOut, 'mrt3')
-
-  return g.build()
-}
-
-/**
- * PBR-005 蓝宝冰翠晶化消融（皇家刚玉蓝宝石 Physical + 冰翠羊脂清漆玉 Physical + 三维噪声时间消融相变）：
- * - 上泳道：冰翠羊脂清漆玉（温润半透射 `IOR=1.58` + 翠色体积吸收 + 清漆釉面）；
- * - 下泳道：晶莹剔透皇家蓝宝石（刚玉折射率 `IOR=1.77`、`transmission=0.96`、三波长色散火彩 `dispersion=2.2`、深海皇家蓝 Beer-Lambert 吸收与微切面闪耀）；
- * - 中泳道：三维域扭曲单纯形噪声与正弦时间阈值驱动平滑消融遮罩，并在两相交界前沿激发出电光冰晶消融辉光带。
- */
-export function sapphireJadeDissolveGraph(): Graph {
-  const g = new GraphBuilder()
-
-  const pos = g.node('position', 0, 0.6)
-
-  // ── 上泳道：冰翠羊脂清漆玉材质分支 ──────────────────────────────────────────
-  const jadeClouds = g.node('simplexNoise', 2, -2.1, {
-    signature: 'color',
-    params: { seed: 33 },
-  })
-  const jadeFresnel = g.node('fresnel', 2, -0.5, {
-    previewShape: 'sphere',
-    params: { power: 5.36, bias: 0.13 },
-  })
-  const jadeTint = g.node('ramp', 4, -3.2, {
-    params: { shadow: '#2d7a64', mid: '#70c4a8', highlight: '#dcfaee', contrast: 1.15 },
-  })
-  const jadeTrans = g.node('mapRange', 4, -1.9, {
-    params: { clamp: true, fromMin: 0, fromMax: 1, toMin: 0.88, toMax: 0.52 },
-  })
-  const jadeRim = g.node('ramp', 4, -0.5, {
-    params: { shadow: '#000000', mid: '#0d362a', highlight: '#4ca68a', contrast: 1.1 },
-  })
-  const jadeMat = g.node('physicalMaterial', 6, -2.3, {
-    params: {
-      enableClearcoat: true,
-      enableTransmission: true,
-      metallic: 0.08,
-      roughness: 0.06,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      ior: 1.58,
-      thickness: 1.35,
-      attenuationColor: '#3eb890',
-      attenuationDistance: 1.1,
-      bumpScale: 0.06,
-      emissiveIntensity: 0.45,
-    },
-  })
-
-  // ── 中泳道：三维域扭曲噪声 + 时间消融遮罩与晶化前沿辉光 ─────────────────────
-  const dissolveScale = g.node('product', 1, 0.8, { params: { b: 1.42 } })
-  const warpedCoord = g.node('add', 2, 0.8)
-  const dissolveField = g.node('simplexNoise', 3, 0.8, {
-    signature: 'color',
-    params: { seed: 58 },
-  })
-
-  const clock = g.node('time', 1, 1.9, { params: { speed: 0.72 } })
-  const wave = g.node('sin', 2, 1.9)
-  const threshold = g.node('mapRange', 3, 1.9, {
-    params: { clamp: false, fromMin: -1, fromMax: 1, toMin: -0.06, toMax: 1.06 },
-  })
-
-  const diff = g.node('subtract', 4, 1.2)
-  const dissolveMask = g.node('wgsl.smoothstep', 5, 0.8, {
-    params: { a: -0.038, b: 0.038 },
-  })
-  const distToEdge = g.node('abs', 5, 1.8)
-  const edgeBand = g.node('wgsl.smoothstep', 6, 1.35, {
-    params: { a: 0.056, b: 0.003 },
-  })
-  const edgeRamp = g.node('ramp', 7, 1.8, {
-    params: { shadow: '#000000', mid: '#1888ff', highlight: '#c6ffff', contrast: 1.35 },
-  })
-  const edgeGlow = g.node('product', 8, 1.5, { params: { b: 2.4 } })
-
-  // ── 下泳道：清透淡冰蓝刚玉宝石材质分支 ──────────────────────────────────────
-  const crystalScale = g.node('product', 1, 3.8, { params: { b: 2.4 } })
-  const crystalCells = g.node('voronoiNoise', 2, 3.8, {
-    signature: 'color',
-    params: { jitter: 0.85, seed: 21 },
-  })
-  const facetEdge = g.node('subtract', 3, 3.8)
-  const sapphireFresnel = g.node('fresnel', 2, 5.4, {
-    previewShape: 'sphere',
-    params: { power: 4.8, bias: 0.04 },
-  })
-  const sapphireTint = g.node('ramp', 4, 3.5, {
-    params: { shadow: '#dceeff', mid: '#f0f8ff', highlight: '#ffffff', contrast: 1.08 },
-  })
-  const sapphireRim = g.node('ramp', 4, 5.2, {
-    params: { shadow: '#000000', mid: '#3a7bd5', highlight: '#d8f3ff', contrast: 1.15 },
-  })
-  const sapphireMat = g.node('physicalMaterial', 6, 3.2, {
-    params: {
-      enableClearcoat: true,
-      enableTransmission: true,
-      metallic: 0,
-      roughness: 0.008,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.005,
-      transmission: 1.0,
-      ior: 1.76,
-      thickness: 0.85,
-      attenuationColor: '#8cc4ff',
-      attenuationDistance: 1.85,
-      dispersion: 2.4,
-      bumpScale: 0.008,
-      envMapIntensity: 1.28,
-      emissiveIntensity: 0.14,
-    },
-  })
-
-  // ── 终点汇流：玉石与蓝宝石相变混合 + 消融晶化前沿发光 ──────────────────────
-  const blendedGem = g.node('mix', 7, 0.2)
-  const finalLit = g.node('add', 9, 0.5)
-  const matOut = g.node('materialOutput', 10, 0.5)
-
-  // 连线：冰翠羊脂清漆玉
-  g.link(pos, jadeClouds, 'coord')
-  g.link(jadeClouds, jadeTint, 'factor')
-  g.link(jadeClouds, jadeTrans, 'value')
-  g.link(jadeFresnel, jadeRim, 'factor')
-  g.link(jadeTint, jadeMat, 'baseColor')
-  g.link(jadeTrans, jadeMat, 'transmission')
-  g.link(jadeClouds, jadeMat, 'height')
-  g.link(jadeRim, jadeMat, 'emissive')
-
-  // 连线：晶莹皇家蓝宝石
-  g.link(pos, crystalScale, 'a')
-  g.link(crystalScale, crystalCells, 'coord')
-  g.link(crystalCells, facetEdge, 'a', 'f2')
-  g.link(crystalCells, facetEdge, 'b', 'f1')
-  g.link(facetEdge, sapphireTint, 'factor')
-  g.link(sapphireFresnel, sapphireRim, 'factor')
-  g.link(sapphireTint, sapphireMat, 'baseColor')
-  g.link(facetEdge, sapphireMat, 'height')
-  g.link(sapphireRim, sapphireMat, 'emissive')
-
-  // 连线：三维噪声 + 时间消融动画与前沿辉光
-  g.link(pos, dissolveScale, 'a')
-  g.link(dissolveScale, warpedCoord, 'a')
-  g.link(jadeClouds, warpedCoord, 'b')
-  g.link(warpedCoord, dissolveField, 'coord')
-
-  g.link(clock, wave, 'a')
-  g.link(wave, threshold, 'value')
-  g.link(dissolveField, diff, 'a')
-  g.link(threshold, diff, 'b')
-
-  g.link(diff, dissolveMask, 'c')
-  g.link(diff, distToEdge, 'a')
-  g.link(distToEdge, edgeBand, 'c')
-  g.link(edgeBand, edgeRamp, 'factor')
-  g.link(edgeRamp, edgeGlow, 'a')
-
-  // 连线：双材质相变混合并叠加消融晶化光边
-  g.link(jadeMat, blendedGem, 'a')
-  g.link(sapphireMat, blendedGem, 'b')
-  g.link(dissolveMask, blendedGem, 'factor')
-  g.link(blendedGem, finalLit, 'a')
-  g.link(edgeGlow, finalLit, 'b')
-  g.link(finalLit, matOut, 'color')
 
   return g.build()
 }

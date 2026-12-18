@@ -5,6 +5,7 @@
  * 同时支持新增材质专属的自定义 Uniform（含实时零重编译默认值调节）与自定义 Attribute。
  */
 
+import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import {
   BUILTIN_MATERIAL_ATTRIBUTES,
@@ -17,6 +18,7 @@ import {
   type MaterialUniformDef,
   type MaterialUniformValue,
 } from '../graph'
+import { buildCustomPropertyTip } from '../editor/PortDescriptions'
 import { portTypes } from '../editor/PortTypes'
 import { isScalarType, laneType, matrixSize, type MathType, type MatrixType, type VectorType } from '../math'
 import Icon from './Icon.vue'
@@ -84,6 +86,19 @@ const attributeRefCounts = computed(() => {
 
 function axisLabel(index: number): string {
   return 'XYZW'[index] ?? String(index + 1)
+}
+
+function uniformDefaultTip(u: MaterialUniformDef, laneIndex?: number) {
+  const axis = laneIndex !== undefined ? axisLabel(laneIndex) : undefined
+  const typeId = axis ? laneType(u.type) : u.type
+  return buildCustomPropertyTip({
+    direction: 'Uniform',
+    label: axis ? `${u.name} · ${axis}` : `${u.name} 默认值`,
+    typeId,
+    description: axis
+      ? `设置自定义 Uniform「${u.name}」的 ${axis} 分量初始默认值（所有绑定该 Uniform 的画布节点实时同步更新）`
+      : `设置自定义 Uniform「${u.name}」的初始默认值（所有绑定该 Uniform 的画布节点共享同一 GPU Uniform 数据源并实时同步）`,
+  })
 }
 
 function typeOptionLabel(type: MathType): string {
@@ -185,14 +200,6 @@ function blurOnEnter(event: KeyboardEvent): void {
 
 <template>
   <section class="properties material-defs-panel">
-    <header class="sub-head">
-      <div class="title-pair">
-        <div class="eyebrow">MATERIAL SCHEMA</div>
-        <h2>材质配置</h2>
-      </div>
-      <Icon name="layers" :size="17" class="muted" />
-    </header>
-
     <p class="schema-intro">
       已默认包含 Three.js 内置 <code>Uniform</code> 与网格 <code>Attribute</code>，也可新增自定义项。画布节点上直接下拉选择并自动推断输出类型。
     </p>
@@ -203,11 +210,16 @@ function blurOnEnter(event: KeyboardEvent): void {
         <div class="def-block-title">
           <Icon name="uniform" :size="14" />
           <strong>Uniform 参数</strong>
-          <span class="def-count">自定义 {{ uniforms.length }} · 内置 {{ BUILTIN_MATERIAL_UNIFORMS.length }}</span>
+          <span
+            v-tip="`自定义 ${uniforms.length} 项 · 内置 ${BUILTIN_MATERIAL_UNIFORMS.length} 项`"
+            class="def-count"
+          >
+            {{ uniforms.length }} 自定义
+          </span>
         </div>
         <button type="button" class="def-add-btn" @click="emit('add-uniform')">
           <Icon name="plus" :size="12" />
-          新建 Uniform
+          新建
         </button>
       </div>
 
@@ -215,11 +227,12 @@ function blurOnEnter(event: KeyboardEvent): void {
         <div v-for="u in uniforms" :key="u.id" class="def-card">
           <div class="def-card-top">
             <span
+              v-tip="{ text: portTypes[u.type].name, badge: portTypes[u.type].shader, accent: portTypes[u.type].color }"
               class="type-dot"
               :style="{ background: portTypes[u.type].color }"
-              :title="typeOptionLabel(u.type)"
             />
             <input
+              v-tip="{ text: 'Uniform 标识符名称', code: 'uniforms.<name>', description: '用于 WGSL / TSL 导出的全局统一参数名', placement: 'left' }"
               type="text"
               class="def-name-input"
               :value="u.name"
@@ -227,7 +240,6 @@ function blurOnEnter(event: KeyboardEvent): void {
               spellcheck="false"
               autocomplete="off"
               aria-label="Uniform 名称"
-              title="WGSL / TSL Uniform 标识符名称（导出为 uniforms.<name>）"
               @change="commitUniformName(u, $event)"
               @keydown="blurOnEnter"
             />
@@ -235,18 +247,18 @@ function blurOnEnter(event: KeyboardEvent): void {
               {{ uniformRefCounts.get(u.id) ?? 0 }} 引用
             </span>
             <button
+              v-tip="'在画布中添加引用此 Uniform 的节点'"
               type="button"
               class="def-icon-btn"
-              title="在画布中添加引用此 Uniform 的节点"
               aria-label="添加此 Uniform 节点"
               @click="emit('spawn-node', 'uniform', u.id)"
             >
               <Icon name="plus" :size="12" />
             </button>
             <button
+              v-tip="'删除此自定义 Uniform'"
               type="button"
               class="def-icon-btn danger"
-              title="删除此自定义 Uniform"
               aria-label="删除 Uniform"
               @click="emit('remove-uniform', u.id)"
             >
@@ -266,6 +278,7 @@ function blurOnEnter(event: KeyboardEvent): void {
           <div class="def-value-area">
             <template v-if="u.type === 'bool'">
               <button
+                v-port-tip="uniformDefaultTip(u)"
                 type="button"
                 class="blender-prop-bar bool-bar def-bool-btn"
                 :class="{ active: Boolean(u.value) }"
@@ -278,7 +291,7 @@ function blurOnEnter(event: KeyboardEvent): void {
             </template>
 
             <template v-else-if="isScalarType(u.type)">
-              <div class="blender-prop-bar">
+              <div v-port-tip="uniformDefaultTip(u)" class="blender-prop-bar">
                 <ScrubNumberField
                   :value="typeof u.value === 'number' ? u.value : 0"
                   :label="u.name + ' 默认值'"
@@ -293,25 +306,25 @@ function blurOnEnter(event: KeyboardEvent): void {
             </template>
 
             <template v-else-if="matrixSize(u.type)">
-              <div class="blender-prop-bar">
+              <div v-port-tip="uniformDefaultTip(u)" class="blender-prop-bar">
                 <TupleField
                   :type="u.type as MatrixType"
                   :value="uniformValueToLanes(u.value, u.type)"
                   :label="u.name + ' 默认矩阵'"
                   inline-label="默认矩阵"
+                  :description="`设置自定义 Uniform「${u.name}」的默认方阵元素`"
                   @change="commitUniformMatrix(u, $event)"
                 />
               </div>
             </template>
 
             <template v-else>
-              <div class="def-vec-head">
+              <div v-port-tip="uniformDefaultTip(u)" class="def-vec-head">
                 <span>默认值</span>
                 <input
                   v-if="u.type === 'color'"
                   type="color"
                   class="def-color-swatch"
-                  title="拾取 RGB 颜色"
                   aria-label="拾取 RGB 颜色"
                   :value="rgbLanesToHex(uniformValueToLanes(u.value, u.type))"
                   @input="editUniformColorSwatch(u, $event)"
@@ -322,6 +335,7 @@ function blurOnEnter(event: KeyboardEvent): void {
                 <template v-for="(laneVal, idx) in uniformValueToLanes(u.value, u.type)" :key="idx">
                   <button
                     v-if="laneType(u.type as VectorType) === 'bool'"
+                    v-port-tip="uniformDefaultTip(u, idx)"
                     type="button"
                     class="blender-prop-bar bool-bar def-bool-lane"
                     :class="{ active: Boolean(laneVal) }"
@@ -331,7 +345,7 @@ function blurOnEnter(event: KeyboardEvent): void {
                     <span>{{ axisLabel(idx) }}</span>
                     <strong>{{ laneVal ? 'T' : 'F' }}</strong>
                   </button>
-                  <div v-else class="blender-prop-bar">
+                  <div v-else v-port-tip="uniformDefaultTip(u, idx)" class="blender-prop-bar">
                     <ScrubNumberField
                       :value="laneVal"
                       :label="u.name + ' ' + axisLabel(idx)"
@@ -369,8 +383,14 @@ function blurOnEnter(event: KeyboardEvent): void {
             <div
               v-for="item in grp.items"
               :key="item.id"
+              v-tip="{
+                text: item.name,
+                badge: portTypes[item.type].shader,
+                description: item.description,
+                accent: portTypes[item.type].color,
+                placement: 'left',
+              }"
               class="builtin-row"
-              :title="`${item.name} (${portTypes[item.type].shader}) — ${item.description}`"
             >
               <span class="type-dot" :style="{ background: portTypes[item.type].color }" />
               <code class="builtin-name">{{ item.name }}</code>
@@ -380,9 +400,9 @@ function blurOnEnter(event: KeyboardEvent): void {
                 {{ uniformRefCounts.get(item.id) }}
               </span>
               <button
+                v-tip="`在画布中添加 ${item.name} 节点`"
                 type="button"
                 class="builtin-spawn-btn"
-                :title="`在画布中添加 ${item.name} 节点`"
                 :aria-label="`添加 ${item.name} 节点`"
                 @click="emit('spawn-node', 'uniform', item.id)"
               >
@@ -399,12 +419,17 @@ function blurOnEnter(event: KeyboardEvent): void {
       <div class="def-block-head">
         <div class="def-block-title">
           <Icon name="attribute" :size="14" />
-          <strong>Attribute 顶点属性</strong>
-          <span class="def-count">自定义 {{ attributes.length }} · 内置 {{ BUILTIN_MATERIAL_ATTRIBUTES.length }}</span>
+          <strong>顶点 Attribute</strong>
+          <span
+            v-tip="`自定义 ${attributes.length} 项 · 内置 ${BUILTIN_MATERIAL_ATTRIBUTES.length} 项`"
+            class="def-count"
+          >
+            {{ attributes.length }} 自定义
+          </span>
         </div>
         <button type="button" class="def-add-btn" @click="emit('add-attribute')">
           <Icon name="plus" :size="12" />
-          新建 Attribute
+          新建
         </button>
       </div>
 
@@ -412,11 +437,12 @@ function blurOnEnter(event: KeyboardEvent): void {
         <div v-for="a in attributes" :key="a.id" class="def-card">
           <div class="def-card-top">
             <span
+              v-tip="{ text: portTypes[a.type].name, badge: portTypes[a.type].shader, accent: portTypes[a.type].color }"
               class="type-dot"
               :style="{ background: portTypes[a.type].color }"
-              :title="typeOptionLabel(a.type)"
             />
             <input
+              v-tip="{ text: '自定义顶点属性名称', code: 'BufferGeometry.setAttribute(name, ...)', placement: 'left' }"
               type="text"
               class="def-name-input"
               :value="a.name"
@@ -424,7 +450,6 @@ function blurOnEnter(event: KeyboardEvent): void {
               spellcheck="false"
               autocomplete="off"
               aria-label="Attribute 名称"
-              title="BufferGeometry.setAttribute(name, ...) 对应的自定义顶点属性名称"
               @change="commitAttributeName(a, $event)"
               @keydown="blurOnEnter"
             />
@@ -432,18 +457,18 @@ function blurOnEnter(event: KeyboardEvent): void {
               {{ attributeRefCounts.get(a.id) ?? 0 }} 引用
             </span>
             <button
+              v-tip="'在画布中添加引用此 Attribute 的节点'"
               type="button"
               class="def-icon-btn"
-              title="在画布中添加引用此 Attribute 的节点"
               aria-label="添加此 Attribute 节点"
               @click="emit('spawn-node', 'attribute', a.id)"
             >
               <Icon name="plus" :size="12" />
             </button>
             <button
+              v-tip="'删除此自定义 Attribute'"
               type="button"
               class="def-icon-btn danger"
-              title="删除此自定义 Attribute"
               aria-label="删除 Attribute"
               @click="emit('remove-attribute', a.id)"
             >
@@ -480,8 +505,14 @@ function blurOnEnter(event: KeyboardEvent): void {
             <div
               v-for="item in BUILTIN_MATERIAL_ATTRIBUTES"
               :key="item.id"
+              v-tip="{
+                text: item.name,
+                badge: portTypes[item.type].shader,
+                description: item.description,
+                accent: portTypes[item.type].color,
+                placement: 'left',
+              }"
               class="builtin-row"
-              :title="`${item.name} (${portTypes[item.type].shader}) — ${item.description}`"
             >
               <span class="type-dot" :style="{ background: portTypes[item.type].color }" />
               <code class="builtin-name">{{ item.name }}</code>
@@ -491,9 +522,9 @@ function blurOnEnter(event: KeyboardEvent): void {
                 {{ attributeRefCounts.get(item.id) }}
               </span>
               <button
+                v-tip="`在画布中添加 ${item.name} 节点`"
                 type="button"
                 class="builtin-spawn-btn"
-                :title="`在画布中添加 ${item.name} 节点`"
                 :aria-label="`添加 ${item.name} 节点`"
                 @click="emit('spawn-node', 'attribute', item.id)"
               >
@@ -509,23 +540,23 @@ function blurOnEnter(event: KeyboardEvent): void {
 
 <style scoped>
 .schema-intro {
-  margin-top: 10px;
+  margin-top: 0;
   font-size: 11.5px;
-  line-height: 1.5;
-  color: #9ba7a1;
+  line-height: 1.55;
+  color: var(--text-2);
 }
 .schema-intro code {
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 3px;
-  background: #1b2221;
-  border: 1px solid #2e3836;
-  color: #cbead9;
+  background: #080c14;
+  border: 1px solid var(--border);
+  color: var(--accent-strong);
   font: 10.5px var(--mono);
 }
 .def-block {
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid #272d2c;
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .def-block-head {
   display: flex;
@@ -537,16 +568,17 @@ function blurOnEnter(event: KeyboardEvent): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #e3ece7;
-  font-size: 12.5px;
+  color: var(--text-1);
+  font-size: 12px;
   min-width: 0;
+  white-space: nowrap;
 }
 .def-count {
   padding: 1px 6px;
   border-radius: 999px;
-  background: #202727;
-  border: 1px solid #333d3c;
-  color: #9eb0a7;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
   font: 10px var(--mono);
   white-space: nowrap;
 }
@@ -557,31 +589,32 @@ function blurOnEnter(event: KeyboardEvent): void {
   height: 24px;
   padding: 0 9px;
   border-radius: 4px;
-  background: #21362c;
-  border: 1px solid #3f6b56;
-  color: #ccf2de;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.32);
+  color: #d8f9ff;
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 560;
   flex-shrink: 0;
 }
 .def-add-btn:hover {
-  background: #2a4639;
-  color: #ecfff5;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
 }
 .def-card-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 9px;
 }
 .def-card {
   display: flex;
   flex-direction: column;
   gap: 7px;
   padding: 9px 10px;
-  border-radius: 6px;
-  background: #171c1d;
-  border: 1px solid #2b3334;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 .def-card-top {
   display: flex;
@@ -589,8 +622,8 @@ function blurOnEnter(event: KeyboardEvent): void {
   gap: 6px;
 }
 .type-dot {
-  width: 7.5px;
-  height: 7.5px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -600,26 +633,26 @@ function blurOnEnter(event: KeyboardEvent): void {
   height: 24px;
   padding: 0 7px;
   border-radius: 4px;
-  border: 1px solid #313a3b;
-  background: #111516;
-  color: #e7f1ec;
+  border: 1px solid var(--border);
+  background: #070a10;
+  color: var(--text-1);
   font: 11.5px var(--mono);
 }
 .def-name-input:focus {
   outline: none;
-  border-color: #6bb596;
+  border-color: var(--accent);
 }
 .ref-pill {
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 4px;
-  background: #1f2526;
-  color: #7f8b86;
+  background: rgba(148, 174, 214, 0.07);
+  color: var(--text-3);
   font: 10px var(--mono);
 }
 .ref-pill.active {
-  background: #1e332a;
-  color: #a9e6c7;
+  background: var(--accent-bg);
+  color: var(--accent);
 }
 .def-icon-btn {
   width: 22px;
@@ -628,20 +661,20 @@ function blurOnEnter(event: KeyboardEvent): void {
   display: grid;
   place-items: center;
   border-radius: 4px;
-  background: #202728;
-  border: 1px solid #323c3d;
-  color: #b7c4be;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--text-2);
   flex-shrink: 0;
 }
 .def-icon-btn:hover {
-  background: #2a3934;
-  border-color: #4b7360;
-  color: #e6fff2;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
 }
 .def-icon-btn.danger:hover {
-  background: #3a2222;
-  border-color: #7c4242;
-  color: #ffd8d8;
+  background: rgba(255, 107, 125, 0.18);
+  border-color: rgba(255, 107, 125, 0.44);
+  color: #ffd8df;
 }
 .def-field-row {
   display: flex;
@@ -651,7 +684,7 @@ function blurOnEnter(event: KeyboardEvent): void {
 }
 .def-field-row span {
   font-size: 11px;
-  color: #9aa6a0;
+  color: var(--text-2);
   flex-shrink: 0;
 }
 .def-field-row select {
@@ -660,10 +693,14 @@ function blurOnEnter(event: KeyboardEvent): void {
   height: 25px;
   padding: 0 7px;
   border-radius: 4px;
-  border: 1px solid #343d3e;
-  background: #202627;
-  color: #dce6e1;
+  border: 1px solid var(--border);
+  background: #080c14;
+  color: var(--text-1);
   font-size: 11px;
+}
+.def-field-row select option {
+  background: #0e1420;
+  color: var(--text-1);
 }
 .def-value-area {
   display: flex;
@@ -678,27 +715,27 @@ function blurOnEnter(event: KeyboardEvent): void {
   height: 25px;
   padding: 0 9px;
   border-radius: 4px;
-  border: 1px solid #2f3738;
-  background: #212728;
-  color: #c2ccc7;
+  border: 1px solid var(--border);
+  background: #141c2c;
+  color: var(--text-2);
 }
 .def-bool-btn.active {
-  background: #20352c;
-  border-color: #46735d;
-  color: #dff7ea;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ebfcff;
 }
 .def-vec-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 10.5px;
-  color: #93a09a;
+  color: var(--text-2);
 }
 .def-color-swatch {
   width: 24px;
   height: 18px;
   padding: 0;
-  border: 1px solid #3a4445;
+  border: 1px solid var(--border-strong);
   border-radius: 3px;
   background: transparent;
   cursor: pointer;
@@ -715,39 +752,39 @@ function blurOnEnter(event: KeyboardEvent): void {
   height: 24px;
   padding: 0 8px;
   border-radius: 4px;
-  border: 1px solid #2f3738;
-  background: #202627;
-  color: #9aa6a0;
+  border: 1px solid var(--border);
+  background: #141c2c;
+  color: var(--text-2);
   font: 11px var(--mono);
 }
 .def-bool-lane.active {
-  background: #20352c;
-  border-color: #46735d;
-  color: #d6fae6;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ebfcff;
 }
 .builtin-section {
-  margin-top: 10px;
+  margin-top: 9px;
 }
 .builtin-toggle {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 7px;
+  padding: 5px 8px;
   border-radius: 4px;
-  background: #15191a;
-  border: 1px solid #262e2f;
-  color: #aebcb5;
+  background: #080c14;
+  border: 1px solid var(--border);
+  color: var(--text-2);
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 560;
 }
 .builtin-toggle:hover {
-  background: #1b2122;
-  color: #dfeae4;
+  background: var(--surface);
+  color: var(--text-1);
 }
 .builtin-toggle small {
   margin-left: auto;
-  color: #7e8b85;
+  color: var(--text-3);
   font: 10px var(--mono);
 }
 .builtin-caret {
@@ -770,7 +807,7 @@ function blurOnEnter(event: KeyboardEvent): void {
 .builtin-group-label {
   padding: 2px 4px 1px;
   font-size: 10px;
-  color: #7c8a84;
+  color: var(--text-3);
   letter-spacing: 0.03em;
 }
 .builtin-row {
@@ -780,22 +817,22 @@ function blurOnEnter(event: KeyboardEvent): void {
   min-height: 25px;
   padding: 2px 6px 2px 8px;
   border-radius: 4px;
-  background: #151a1b;
-  border: 1px solid #232b2c;
+  background: #080c14;
+  border: 1px solid var(--border-subtle);
 }
 .builtin-row:hover {
-  background: #1a2122;
-  border-color: #303b3c;
+  background: var(--surface);
+  border-color: var(--border);
 }
 .builtin-name {
-  color: #dce8e2;
+  color: var(--text-1);
   font: 11px var(--mono);
   white-space: nowrap;
 }
 .builtin-desc {
   flex: 1;
   min-width: 0;
-  color: #7e8c86;
+  color: var(--text-3);
   font-size: 10.5px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -803,7 +840,7 @@ function blurOnEnter(event: KeyboardEvent): void {
 }
 .builtin-type {
   flex-shrink: 0;
-  color: #9cb0a6;
+  color: var(--text-2);
   font: 10px var(--mono);
 }
 .builtin-spawn-btn {
@@ -813,14 +850,14 @@ function blurOnEnter(event: KeyboardEvent): void {
   display: grid;
   place-items: center;
   border-radius: 3.5px;
-  background: #1e2a25;
-  border: 1px solid #324c40;
-  color: #adddc4;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  color: var(--accent);
   flex-shrink: 0;
 }
 .builtin-spawn-btn:hover {
-  background: #273e34;
-  border-color: #4b7a63;
-  color: #e8fff3;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
 }
 </style>

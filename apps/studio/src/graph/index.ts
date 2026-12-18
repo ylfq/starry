@@ -44,6 +44,23 @@ export {
 } from './ParamSpecs'
 export { buildNodeSignature, type MonomorphSpec } from './SignatureBuilder'
 export { defineNode, type NodeSpec } from './NodeDefinitionFactory'
+export { formatNodeSubtitle, MATH_NODE_FORMULAS } from './NodeSubtitles'
+export {
+  canonicalNodeGroup,
+  isInputAnchorKind,
+  isMatrixTransformKind,
+  isNoiseKind,
+  isOutputAnchorKind,
+  isWideCardKind,
+  NODE_CATEGORIES,
+  NODE_DOMAIN_BY_ID,
+  NODE_DOMAINS,
+  nodeCategoryOf,
+  nodeDomainOf,
+  type NodeCategorySpec,
+  type NodeDomainId,
+  type NodeDomainSpec,
+} from './NodeTaxonomy'
 export {
   catalog,
   defaultGraph,
@@ -70,6 +87,7 @@ export {
   nodeKinds,
   nodeLabel,
   nodeSignature,
+  nodeSubtitle,
   outputPorts,
   outputsOf,
   outputTypeOf,

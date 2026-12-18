@@ -11,7 +11,7 @@ export const smoothstepNode: NodeDefinition = defineTypedMathNode({
   params: {
     a: { label: '下边界', default: 0 },
     b: { label: '上边界', default: 1 },
-    c: { label: '输入', default: 0.5 },
+    c: { label: '采样值', default: 0.5 },
   },
   wgsl: 'smoothstep(a, b, c)',
 })

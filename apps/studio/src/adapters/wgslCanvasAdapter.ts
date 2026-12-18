@@ -21,10 +21,11 @@ import {
   isMaterialShaderKind,
   isPreviewEnabled,
   isVertexOutputKind,
-  nodeEn,
+  isWideCardKind,
   nodeLabel,
   nodeSignature,
   nodeStructuralStamp,
+  nodeSubtitle,
   outputsOf,
   paramsOf,
   portTypeExprOf,
@@ -34,6 +35,7 @@ import {
   type PortType,
 } from '../graph'
 import { draggedNode, endNodeDrag, hasDraggedNode, readDraggedNode } from '../editor/NodeDragTransfer'
+import { resolveInputPortDescription, resolveOutputPortDescription } from '../editor/PortDescriptions'
 import { portTypes } from '../editor/PortTypes'
 import { wgslSolver } from './wgslTypeDomain'
 
@@ -66,10 +68,7 @@ const FALLBACK_PORT_STYLE: PortVisualStyle = Object.freeze({
 export function wgslNodeWidth(kind: Kind): number {
   if (kind === 'output') return 166
   if (isMaterialOutputKind(kind) || isVertexOutputKind(kind) || isMaterialShaderKind(kind)) return 224
-  const group = definitionOf(kind).group
-  return group === '噪声' || group === '变换' || group === '坐标变换' || group === '材质与纹理' || kind === 'ramp'
-    ? 212
-    : 200
+  return isWideCardKind(kind) ? 212 : 200
 }
 
 /** 判断泛型类型表达式是否包含变量、联合或可变元组（需要展示额外约束说明）。 */
@@ -109,28 +108,29 @@ function resolveWgslNodeMetaWithEdges(
   if (cached) return cached
 
   const def = definitionOf(node.kind)
+  const paramByKey = new Map(sig.params.map(p => [p.key, p]))
   const paramKeys = new Set(sig.params.filter(p => p.port !== false).map(p => p.key))
   const filteredInputs = visibleKeys ? sig.inputs.filter(p => visibleKeys.has(p.key)) : sig.inputs
-  let subtitle: string
-  if (node.kind === 'uniform' || node.kind === 'attribute') {
-    subtitle = boundName ? `${nodeEn(node)} · ${boundName}` : `${nodeEn(node)} · 未选择`
-  } else {
-    const rawIdent =
-      node.kind === 'varying' && typeof node.params.name === 'string' ? node.params.name.trim() : ''
-    subtitle = rawIdent ? `${nodeEn(node)} · ${rawIdent}` : nodeEn(node)
-  }
+  const subtitle = nodeSubtitle(node, boundName)
 
   const mappedInputs: RenderInputPort[] = filteredInputs.map(p => ({
     key: p.key,
     label: p.label,
     typeId: p.type,
+    description: resolveInputPortDescription(node, p, paramByKey.get(p.key), boundName),
     hasParam: paramKeys.has(p.key),
   }))
   if (node.kind === 'uniform' || node.kind === 'attribute') {
-    mappedInputs.push({
+    const refPort = {
       key: 'refId',
       label: node.kind === 'uniform' ? 'Uniform' : 'Attribute',
-      typeId: sig.output ?? 'scalar',
+      type: sig.output ?? ('scalar' as const),
+    }
+    mappedInputs.push({
+      key: 'refId',
+      label: refPort.label,
+      typeId: refPort.type,
+      description: resolveInputPortDescription(node, refPort, paramByKey.get('refId'), boundName),
       hasParam: true,
       portless: true,
     })
@@ -147,6 +147,7 @@ function resolveWgslNodeMetaWithEdges(
       ...(p.key !== undefined ? { key: p.key } : {}),
       label: p.label,
       typeId: p.type,
+      description: resolveOutputPortDescription(node, p, boundName),
     })),
     previewEnabled: isMatOut ? false : previewEnabled,
     showPreviewToggle: !isMatOut,

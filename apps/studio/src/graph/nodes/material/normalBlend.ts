@@ -16,6 +16,7 @@ export const normalBlendNode: NodeDefinition = defineNode({
     { key: 'detail', label: '细节法线', type: 'color' },
   ],
   output: 'color',
+  outputLabel: '混合法线',
   params: [
     rangeParam('weight', '细节强度', 1, 0, 2, 0.01, {
       description: '细节法线叠加到基础法线上的强度权重',

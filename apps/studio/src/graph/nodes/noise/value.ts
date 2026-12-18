@@ -6,7 +6,7 @@ import { value3Helper } from './NoiseWgsl3D'
 export const valueNoiseNode: NodeDefinition = defineNoiseNode({
   kind: 'valueNoise',
   label: '值噪声',
-  en: 'Value Noise',
+  en: 'Value',
   color: '#a098cd',
   description: '在整数晶格顶点生成随机值并做五次多项式平滑插值，输出 [0, 1]。',
   params: [seedParam()],

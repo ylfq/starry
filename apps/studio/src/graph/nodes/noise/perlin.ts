@@ -6,7 +6,7 @@ import { perlin3Helper } from './NoiseWgsl3D'
 export const perlinNoiseNode: NodeDefinition = defineNoiseNode({
   kind: 'perlinNoise',
   label: '柏林噪声',
-  en: 'Perlin Noise',
+  en: 'Perlin',
   color: '#95a3d6',
   description: '经典晶格梯度噪声，平滑自然，支持二维与三维坐标，输出映射到 [0, 1]。',
   params: [seedParam()],

@@ -13,7 +13,7 @@ import { stringParam } from '../../ParamSpecs'
 export const attributeNode: NodeDefinition = defineNode({
   kind: 'attribute',
   label: 'Attribute',
-  en: 'Vertex Attribute',
+  en: 'Attribute',
   group: '几何与视角',
   color: '#6fa8d2',
   description:
@@ -25,6 +25,7 @@ export const attributeNode: NodeDefinition = defineNode({
   signatureSelectable: false,
   spatial: true,
   wrapOutput: true,
+  outputLabel: '属性值',
   monomorph({ outputs }) {
     const outType = outputs[0]?.type ?? 'color'
     return {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 繁星（Starry）应用根外壳组件。
- * 负责协调节点图编辑器、共享 WebGPU 服务、全局时钟、3D 预览环境/单通道检视、快捷键以及各子面板通信。
+ * 负责编排节点图编辑器状态、共享 WebGPU 渲染服务、全局动画时钟、可折叠三栏工作台、
+ * 快捷键绑定及文档/导出弹窗，具体画布工具条与各面板渲染由独立子组件承载。
  */
 
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
@@ -10,16 +11,13 @@ import {
   defaultMaterialGraph,
   defaultMrtMaterialGraph,
   definitionOf,
-  inputsOf,
   isAnimatedBuiltinUniformId,
   isMaterialOutputKind,
   nodeLabel,
-  outputsOf,
   resolveAttributeDef,
   resolveUniformDef,
   type Kind,
   type OutputKind,
-  type PortType,
 } from './graph'
 import {
   downloadTslModuleFile,
@@ -32,7 +30,6 @@ import {
 import { showcaseCases, showcaseGraph, showcaseInfo, type ShowcaseId } from './showcase'
 import type { DocumentState } from './editor/DocumentCodec'
 import { resolveNodeDrivenStates } from './editor/DrivenValues'
-import { portTypes } from './editor/PortTypes'
 import { useGraphEditor } from './editor/useGraphEditor'
 import { usePlayback } from './editor/usePlayback'
 import { useStudioShortcuts } from './editor/useStudioShortcuts'
@@ -47,6 +44,7 @@ import NodeLibrary from './components/NodeLibrary.vue'
 import ShowcaseGallery from './components/ShowcaseGallery.vue'
 import StudioDialogs from './components/StudioDialogs.vue'
 import StudioTopbar, { type MobileTab } from './components/StudioTopbar.vue'
+import WorkspaceHeader from './components/WorkspaceHeader.vue'
 
 const injectedGpu = inject(gpuServiceKey)
 if (!injectedGpu) throw new Error('缺少 GPUService 上下文')
@@ -101,6 +99,7 @@ const {
 } = useGraphEditor()
 
 const hasMrtOutput = computed(() => graph.value.nodes.some(n => n.kind === 'mrtOutput'))
+const hasVertexOutput = computed(() => graph.value.nodes.some(n => n.kind === 'vertexOutput'))
 const hasAnyMaterialOutput = computed(() => graph.value.nodes.some(n => isMaterialOutputKind(n.kind)))
 const presentOutputs = computed<readonly OutputKind[]>(() => {
   const order: OutputKind[] = ['output', 'materialOutput', 'mrtOutput']
@@ -112,6 +111,13 @@ const materialColorConnected = computed(() => {
   const outNode = resolved.value.nodes.find(n => n.kind === activeKind)
   if (!outNode) return false
   return resolved.value.edges.some(e => e.to === outNode.id && e.input === 'color')
+})
+
+const pipelineShortBadge = computed(() => {
+  const kind = gpu.activeOutputKind.value
+  if (kind === 'mrtOutput') return '3D MRT'
+  if (kind === 'materialOutput') return '3D PBR'
+  return '2D 纹理'
 })
 
 const ENV_INTENSITY_STORAGE_KEY = 'starry.preview.envIntensity.v1'
@@ -134,6 +140,9 @@ const previewChannel = ref<PreviewChannel>('target0')
 const envIntensity = ref<number>(loadInitialEnvIntensity())
 const resolution = ref(1024)
 const expanded = ref(false)
+const leftCollapsed = ref(false)
+const rightCollapsed = ref(false)
+const galaxyActive = ref(false)
 const inspectorTab = ref<'node' | 'material'>('node')
 const mobile = ref<MobileTab>('graph')
 const toast = ref('')
@@ -148,7 +157,6 @@ const { view, switchView } = useStudioView({
   },
 })
 
-const mat = computed(() => showcaseInfo(doc.value.preset))
 const hasTimeNode = computed(() =>
   graph.value.nodes.some(
     n =>
@@ -171,9 +179,17 @@ watch(
   { immediate: true, deep: true },
 )
 watch(resolved, next => gpu.setGraph(next), { immediate: true })
+// 仅在原地编辑参数（未触发整图对象重建）时执行增量参数同步，避免新增/删除节点同帧重复调用 setGraph + syncParams
+let lastParamsGraph = resolved.value
 watch(
   () => resolved.value.nodes.map(node => [node.params, node.previewShape]),
-  () => gpu.syncParams(resolved.value),
+  () => {
+    if (resolved.value !== lastParamsGraph) {
+      lastParamsGraph = resolved.value
+      return
+    }
+    gpu.syncParams(resolved.value)
+  },
   { deep: true },
 )
 watch(selected, id => gpu.setSelected(id), { immediate: true })
@@ -205,6 +221,7 @@ watch(
 )
 
 const gpuStatus = computed(() => gpu.ctx.status.value)
+const compilingCount = computed(() => gpu.compilingNodes.value.size)
 const statusLabel = computed(() => {
   switch (gpuStatus.value) {
     case 'initializing':
@@ -222,16 +239,6 @@ const showRecoveryOverlay = computed(
   () => gpuStatus.value === 'lost' || gpuStatus.value === 'recovering' || gpuStatus.value === 'failed',
 )
 
-/** 汇总当前画布中出现过的所有端口类型图例。 */
-const legend = computed(() => {
-  const used = new Set<PortType>()
-  for (const node of resolved.value.nodes) {
-    for (const output of outputsOf(node)) used.add(output.type)
-    for (const input of inputsOf(node)) used.add(input.type)
-  }
-  return (Object.keys(portTypes) as PortType[]).filter(type => used.has(type)).map(type => portTypes[type])
-})
-
 /** 计算右侧属性栏中当前选中节点的所有连线驱动参数实时状态。 */
 const drivenStates = computed(() =>
   resolveNodeDrivenStates(
@@ -240,6 +247,10 @@ const drivenStates = computed(() =>
     gpu.readoutKernel.portValues.value,
     gpu.spatialNodes.value,
   ),
+)
+
+const currentIsSpatial = computed(() =>
+  current.value ? gpu.spatialNodes.value.has(current.value.id) : false,
 )
 
 function notify(message: string): void {
@@ -267,7 +278,10 @@ function add(kind: Kind, signature?: string): void {
 function addAt(kind: Kind, x: number, y: number, signature?: string): void {
   const added = addNode(kind, { x, y }, true, signature)
   mobile.value = 'graph'
-  if (added) inspectorTab.value = 'node'
+  if (added) {
+    inspectorTab.value = 'node'
+    library.value?.recordRecent(kind)
+  }
   notify(added ? '已添加' + nodeLabel({ kind, signature }) : duplicateOutputToast(kind))
 }
 
@@ -283,11 +297,6 @@ function spawnMaterialDefNode(kind: 'uniform' | 'attribute', refId: string): voi
 function handleCanvasSelect(id: string): void {
   select(id)
   if (id) inspectorTab.value = 'node'
-}
-
-function openMaterialDefsFromCanvas(): void {
-  inspectorTab.value = 'material'
-  mobile.value = 'inspector'
 }
 
 function remove(): void {
@@ -369,6 +378,7 @@ function createNewMrtMaterialDoc(): void {
 }
 
 function focusLibrary(): void {
+  leftCollapsed.value = false
   mobile.value = 'library'
   library.value?.focusSearch()
 }
@@ -412,8 +422,15 @@ useStudioShortcuts({
   onSelectAll: () => selectMany(graph.value.nodes.map(n => n.id)),
   onFocusLibrary: focusLibrary,
   onRemove: remove,
-  onFit: () => viewport.value?.fit(),
+  onFit: () => viewport.value?.fit(true),
   onOpenHelp: () => dialogs.value?.open('help'),
+  onToggleLibrary: () => {
+    leftCollapsed.value = !leftCollapsed.value
+  },
+  onToggleInspector: () => {
+    rightCollapsed.value = !rightCollapsed.value
+  },
+  onToggleGalaxy: () => viewport.value?.toggleGalaxy(),
 })
 
 onBeforeUnmount(() => clearTimeout(toastTimer))
@@ -425,6 +442,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       :view="view"
       :mobile="mobile"
       :doc-name="doc.name"
+      :pipeline-badge="pipelineShortBadge"
       :save-status="saveStatus"
       :showcase-count="showcaseCases.length"
       @switch-view="switchView"
@@ -434,63 +452,35 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
 
     <ShowcaseGallery v-if="view === 'showcase'" :active-preset="doc.preset" @open="openShowcaseCase" />
 
-    <main v-else class="workbench" :data-mobile="mobile">
-      <NodeLibrary ref="library" @add="add" @help="dialogs?.open('help')" />
+    <main
+      v-else
+      class="workbench"
+      :class="{ 'left-collapsed': leftCollapsed, 'right-collapsed': rightCollapsed }"
+      :data-mobile="mobile"
+    >
+      <NodeLibrary ref="library" @add="add" />
+
       <section class="workspace">
-        <header class="workspace-head">
-          <div class="canvas-heading">
-            <div class="eyebrow mint">
-              <span class="eyebrow-line" />
-              GRAPH EDITOR
-            </div>
-            <div class="canvas-heading-line">
-              <h1>节点画布</h1>
-              <ul class="port-legend" aria-label="端口与连线类型图例">
-                <li
-                  v-for="type in legend.slice(0, 3)"
-                  :key="type.shader"
-                  :style="{ '--type-color': type.color }"
-                  :title="type.name + ' · ' + type.shader"
-                >
-                  <i aria-hidden="true" />
-                  <span>{{ type.shader }}</span>
-                </li>
-                <li
-                  v-if="legend.length > 3"
-                  :title="legend.slice(3).map(t => t.shader).join(', ')"
-                >
-                  +{{ legend.length - 3 }}
-                </li>
-              </ul>
-            </div>
-          </div>
-          <div class="workspace-tools">
-            <span class="graph-count">
-              {{ graph.nodes.length }} 节点
-              <i>·</i>
-              {{ graph.edges.length }} 连接
-            </span>
-            <span class="separator" />
-            <button
-              class="icon-button"
-              title="撤销 (Ctrl+Z)"
-              aria-label="撤销"
-              :disabled="!canUndo"
-              @click="undo"
-            >
-              <Icon name="undo" :size="16" />
-            </button>
-            <button
-              class="icon-button"
-              title="重做 (Ctrl+Shift+Z)"
-              aria-label="重做"
-              :disabled="!canRedo"
-              @click="redo"
-            >
-              <Icon name="redo" :size="16" />
-            </button>
-          </div>
-        </header>
+        <WorkspaceHeader
+          :left-collapsed="leftCollapsed"
+          :right-collapsed="rightCollapsed"
+          :has-vertex-output="hasVertexOutput"
+          :compiling-count="compilingCount"
+          :gpu-initializing="gpuStatus === 'initializing'"
+          :node-count="graph.nodes.length"
+          :edge-count="graph.edges.length"
+          :selected-count="selectedIds.size"
+          :galaxy-active="galaxyActive"
+          :can-undo="canUndo"
+          :can-redo="canRedo"
+          @toggle-left="leftCollapsed = !leftCollapsed"
+          @toggle-right="rightCollapsed = !rightCollapsed"
+          @focus-library="focusLibrary"
+          @toggle-galaxy="viewport?.toggleGalaxy()"
+          @undo="undo"
+          @redo="redo"
+        />
+
         <div class="canvas-wrap">
           <GraphCanvas
             ref="viewport"
@@ -512,7 +502,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @toggle-preview-shape="togglePreviewShape"
             @edit-param="editNodeParam"
             @finish-edit="endTransaction"
-            @open-material-defs="openMaterialDefsFromCanvas"
+            @galaxy-change="galaxyActive = $event"
           />
         </div>
       </section>
@@ -522,8 +512,6 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :mode="mode"
           :resolution="resolution"
           :expanded="expanded"
-          :code="mat.code"
-          :en-title="mat.en"
           :has-time-node="hasTimeNode"
           :playing="playing"
           :seconds="seconds"
@@ -551,7 +539,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @click="inspectorTab = 'node'"
           >
             <Icon name="sliders" :size="13" />
-            <span>节点属性</span>
+            <span>节点检查器</span>
           </button>
           <button
             type="button"
@@ -561,7 +549,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @click="inspectorTab = 'material'"
           >
             <Icon name="layers" :size="13" />
-            <span>材质配置</span>
+            <span>材质定义</span>
             <small v-if="materialUniforms.length + materialAttributes.length > 0" class="tab-badge">
               {{ materialUniforms.length + materialAttributes.length }}
             </small>
@@ -576,6 +564,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :driven-inputs="drivenInputs"
           :driven-states="drivenStates"
           :compatible-signatures="compatibleNodeSignatures"
+          :is-spatial="currentIsSpatial"
           :assets="doc.assets"
           :material-uniforms="materialUniforms"
           :material-attributes="materialAttributes"
@@ -605,31 +594,6 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       </aside>
     </main>
 
-    <footer class="statusbar">
-      <span class="status-caption">
-        <span class="status-dot" :class="{ warning: gpuStatus !== 'ready' }" />
-        {{ statusLabel }}
-      </span>
-      <i />
-      <span>
-        <Icon name="cpu" :size="12" />
-        WebGPU
-      </span>
-      <span class="right-status">
-        <span class="status-foot-code">THREE.JS / TSL / WGSL</span>
-        <i />
-        <span>
-          {{
-            gpu.activeOutputKind.value === 'mrtOutput'
-              ? '3D MRT 材质模式'
-              : gpu.activeOutputKind.value === 'materialOutput'
-                ? '3D 常规材质模式'
-                : '程序化纹理模式'
-          }}
-        </span>
-      </span>
-    </footer>
-
     <GpuRecoveryOverlay
       v-if="showRecoveryOverlay"
       :status="gpuStatus"
@@ -638,7 +602,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
     />
 
     <div v-if="toast" class="toast" role="status">
-      <Icon name="activity" :size="16" />
+      <Icon name="activity" :size="15" />
       {{ toast }}
     </div>
 
@@ -664,44 +628,51 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
 </template>
 
 <style scoped>
-.status-dot.warning {
-  background: #e7c28e;
-}
 .inspector-tabs {
+  flex: none;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  padding: 8px 18px 0;
+  padding: 7px 14px;
+  background: #0a0f18;
   border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 .inspector-tabs button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 29px;
-  border-radius: 5px;
-  background: #171b1c;
-  border: 1px solid #2b3132;
-  color: #96a19b;
-  font-size: 12px;
-  font-weight: 550;
+  height: 27px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 560;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
 .inspector-tabs button:hover {
-  color: #dce6e0;
-  background: #1d2324;
+  color: var(--text-1);
+  background: var(--raised);
 }
 .inspector-tabs button.active {
-  background: #22352c;
-  border-color: #46725d;
-  color: #dff8ea;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ebfcff;
+}
+.inspector-tabs button.active svg {
+  color: var(--accent);
 }
 .tab-badge {
   padding: 0 5px;
   border-radius: 999px;
-  background: #15241d;
-  border: 1px solid #3c6753;
-  color: #9fe8c5;
-  font: 10px/16px var(--mono);
+  background: rgba(8, 22, 32, 0.72);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font: 10px/15px var(--mono);
 }
 </style>

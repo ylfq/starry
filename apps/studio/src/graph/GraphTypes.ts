@@ -132,6 +132,7 @@ export interface OutputPort {
   key?: string
   label: string
   type: PortType
+  description?: string | undefined
 }
 
 /** 运算库弹窗与左侧快捷搜索的节点索引元数据。 */

@@ -4,6 +4,7 @@
  */
 
 import type { BaseGraphEdge, PortRef } from '../core/GraphModel'
+import { vTip } from '../directives/vTip'
 import CanvasIcon from './CanvasIcon.vue'
 
 defineProps<{
@@ -40,8 +41,8 @@ const emit = defineEmits<{
   </div>
   <div class="canvas-tools" role="toolbar" aria-label="画布工具" @pointerdown.stop>
     <button
+      v-tip="{ text: '选择与框选工具', hint: '左键框选 · 中键平移', placement: 'top' }"
       type="button"
-      title="选择与框选工具（左键框选，中键平移）"
       aria-label="选择工具"
       :aria-pressed="tool === 'pointer'"
       @click="emit('update:tool', 'pointer')"
@@ -49,8 +50,8 @@ const emit = defineEmits<{
       <CanvasIcon name="pointer" :size="16" />
     </button>
     <button
+      v-tip="{ text: '平移画布', hint: '也可中键或按住空格拖动', placement: 'top' }"
       type="button"
-      title="平移画布（也可中键或空格拖动）"
       aria-label="平移画布"
       :aria-pressed="tool === 'hand'"
       @click="emit('update:tool', 'hand')"
@@ -58,17 +59,27 @@ const emit = defineEmits<{
       <CanvasIcon name="hand" :size="16" />
     </button>
     <i />
-    <button type="button" title="缩小" aria-label="缩小" @click="emit('zoom-out')">
+    <button v-tip="{ text: '缩小', placement: 'top' }" type="button" aria-label="缩小" @click="emit('zoom-out')">
       <CanvasIcon name="minus" :size="14" />
     </button>
-    <button type="button" class="zoom-value" title="还原至 100%" @click="emit('zoom-reset')">
+    <button
+      v-tip="{ text: '还原至 100%', placement: 'top' }"
+      type="button"
+      class="zoom-value"
+      @click="emit('zoom-reset')"
+    >
       {{ Math.round(zoom * 100) }}%
     </button>
-    <button type="button" title="放大" aria-label="放大" @click="emit('zoom-in')">
+    <button v-tip="{ text: '放大', placement: 'top' }" type="button" aria-label="放大" @click="emit('zoom-in')">
       <CanvasIcon name="plus" :size="14" />
     </button>
     <i />
-    <button type="button" title="适应画布" aria-label="适应画布" @click="emit('fit')">
+    <button
+      v-tip="{ text: '适应画布', shortcut: 'F', placement: 'top' }"
+      type="button"
+      aria-label="适应画布"
+      @click="emit('fit')"
+    >
       <CanvasIcon name="fit" :size="16" />
     </button>
   </div>
@@ -79,15 +90,16 @@ const emit = defineEmits<{
 .cable-help {
   position: absolute;
   z-index: 6;
-  background: #212425;
-  border: 1px solid #393d3e;
-  box-shadow: 0 4px 14px #0003;
+  /* 采用高不透明度深色实底替代 backdrop-filter，避免平移缩放时合成器每帧回读画布执行高斯模糊 */
+  background: rgba(11, 17, 28, 0.95);
+  border: 1px solid rgba(148, 174, 214, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
   border-radius: 8px;
 }
 .canvas-tools {
-  bottom: 18px;
-  left: 18px;
-  padding: 5px;
+  bottom: 14px;
+  left: 14px;
+  padding: 4px;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -98,57 +110,58 @@ const emit = defineEmits<{
   font: inherit;
   border: 0;
   cursor: pointer;
-  border-radius: 4px;
-  color: #b6bdbb;
+  border-radius: 5px;
+  color: #9bb0ca;
   background: transparent;
   line-height: 1;
 }
 .canvas-tools button {
   display: grid;
   place-items: center;
-  min-width: 27px;
-  height: 27px;
+  min-width: 26px;
+  height: 26px;
   padding: 0 5px;
 }
 .canvas-tools button:hover,
 .cable-help button:hover {
-  background: #383e3e;
-  color: #fff;
+  background: rgba(148, 174, 214, 0.12);
+  color: #f4f9ff;
 }
 .canvas-tools button[aria-pressed='true'] {
-  color: #9be5cb;
-  background: #34423e;
+  color: #38e8ff;
+  background: rgba(56, 232, 255, 0.14);
 }
 .canvas-tools i {
-  height: 15px;
+  height: 14px;
   width: 1px;
-  background: #414645;
+  background: rgba(148, 174, 214, 0.18);
   margin: 0 3px;
 }
 .canvas-tools .zoom-value {
-  min-width: 36px;
+  min-width: 38px;
   font: 10px var(--canvas-mono);
   padding: 0;
-  color: #d2d7d5;
+  color: #d6e3f5;
 }
 .canvas-tools button:focus-visible,
 .cable-help button:focus-visible {
-  outline: 1px solid #9be5cb;
+  outline: 1px solid #38e8ff;
 }
 .cable-help {
   left: 50%;
-  bottom: 70px;
+  bottom: 62px;
   transform: translateX(-50%);
-  padding: 7px 10px;
+  padding: 7px 11px;
   white-space: nowrap;
   font-size: 11px;
   line-height: 1.3;
-  color: #d9e4de;
+  color: #e4f2ff;
+  border-color: rgba(56, 232, 255, 0.3);
 }
 .cable-help.notice-error {
-  border-color: #7c4242;
-  background: #2b1a1b;
-  color: #f6c2be;
+  border-color: rgba(255, 107, 125, 0.45);
+  background: rgba(36, 15, 22, 0.9);
+  color: #ffc8d0;
 }
 .cable-help button {
   padding: 3px 7px;
@@ -157,7 +170,7 @@ const emit = defineEmits<{
 .cable-help kbd {
   padding: 1px 4px;
   margin-left: 4px;
-  border: 1px solid #54605a;
+  border: 1px solid rgba(148, 174, 214, 0.28);
   border-radius: 3px;
   font-size: 10px;
 }

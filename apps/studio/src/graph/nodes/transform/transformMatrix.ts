@@ -5,7 +5,7 @@ import type { NodeDefinition } from '../../GraphTypes'
 export const transformMatrixNode: NodeDefinition = defineNode({
   kind: 'transformMatrix',
   label: '变换矩阵',
-  en: 'Transform Matrix',
+  en: 'TRS Matrix',
   group: '变换',
   color: '#7ec4a8',
   icon: 'transformMatrix',
@@ -18,6 +18,7 @@ export const transformMatrixNode: NodeDefinition = defineNode({
   overloadable: true,
   signatureSelectable: true,
   wrapOutput: true,
+  outputLabel: '变换矩阵',
   library: {
     name: 'TRS',
     group: '矩阵运算',
@@ -26,7 +27,7 @@ export const transformMatrixNode: NodeDefinition = defineNode({
   monomorph({ bindings }) {
     if (bindings.clauseIndex === 0) {
       return {
-        en: '2D TRS · mat3',
+        en: '2D TRS',
         output: 'mat3',
         params: [
           tupleParam('translate', '位移', 'uv', [0, 0], '沿 X / Y 坐标轴施加的平移偏移量'),
@@ -54,7 +55,7 @@ export const transformMatrixNode: NodeDefinition = defineNode({
       }
     }
     return {
-      en: '3D TRS · mat4',
+      en: '3D TRS',
       output: 'mat4',
       params: [
         tupleParam('translate', '位移', 'color', [0, 0, 0], '沿 X / Y / Z 坐标轴施加的平移偏移量'),

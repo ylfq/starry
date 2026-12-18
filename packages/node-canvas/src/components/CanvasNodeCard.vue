@@ -23,6 +23,7 @@ import {
 } from '../core/LayoutEngine'
 import type { Point } from '../core/WirePath'
 import { vPortTip } from '../directives/vPortTip'
+import { vTip } from '../directives/vTip'
 import CanvasIcon from './CanvasIcon.vue'
 
 const props = defineProps<{
@@ -60,7 +61,7 @@ function portStyle(typeId: string) {
 }
 
 function outputPortLabel(port: RenderOutputPort): string {
-  return port.key ? port.label : portStyle(port.typeId).badge
+  return port.label || portStyle(port.typeId).badge
 }
 
 function outputPortTip(port: RenderOutputPort): PortTipContent {
@@ -73,6 +74,7 @@ function outputPortTip(port: RenderOutputPort): PortTipContent {
     typeName: style.name,
     codeLabel: style.codeLabel ?? style.badge,
     color: style.color,
+    description: port.description,
     hint,
   }
 }
@@ -81,12 +83,13 @@ function inputPortTip(port: RenderInputPort): PortTipContent {
   const style = portStyle(port.typeId)
   const hint = props.adapter.resolvePortHint?.(props.node, 'in', port.key) ?? undefined
   return {
-    direction: '输入',
+    direction: port.portless ? '属性' : '输入',
     label: port.label,
     typeId: port.typeId,
     typeName: style.name,
     codeLabel: style.codeLabel ?? style.badge,
     color: style.color,
+    description: port.description,
     hint,
   }
 }
@@ -120,8 +123,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
     :class="{ selected, moving }"
     :aria-label="meta.title"
     :style="{
-      left: position.x + 'px',
-      top: position.y + 'px',
+      transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
       width: meta.width + 'px',
       height: cardHeight + 'px',
       '--node-accent': meta.accentColor,
@@ -136,17 +138,20 @@ function onNodeKeydown(event: KeyboardEvent): void {
           <CanvasIcon name="node" :size="16" />
         </slot>
       </span>
-      <div class="node-name" :title="meta.subtitle ? meta.title + ' · ' + meta.subtitle : meta.title">
+      <div
+        v-tip="{ text: meta.title, badge: meta.subtitle, accent: meta.accentColor }"
+        class="node-name"
+      >
         <strong>{{ meta.title }}</strong>
         <span v-if="meta.subtitle">{{ meta.subtitle }}</span>
       </div>
       <button
         v-if="meta.showPreviewToggle !== false"
+        v-tip="meta.previewEnabled ? '隐藏节点预览' : '显示节点预览'"
         class="preview-toggle"
         type="button"
         :aria-pressed="Boolean(meta.previewEnabled)"
         :aria-label="(meta.previewEnabled ? '隐藏' : '显示') + meta.title + '预览'"
-        :title="meta.previewEnabled ? '隐藏节点预览' : '显示节点预览'"
         @pointerdown="$event.button === 0 && $event.stopPropagation()"
         @click.stop="emit('toggle-preview')"
       >
@@ -176,8 +181,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
         @keydown.enter.prevent="emit('activate-port', { id: node.id, output: port.key })"
         @keydown.space.prevent="emit('activate-port', { id: node.id, output: port.key })"
       >
-        <span v-if="port.key" class="component-key">{{ port.label }}</span>
-        <template v-else>{{ outputPortLabel(port) }}</template>
+        <span class="component-key">{{ outputPortLabel(port) }}</span>
         <i :class="{ connected: connectedOutputs?.has(port.key) }" />
       </button>
     </div>
@@ -218,6 +222,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
         </button>
         <span
           v-if="port.hasParam"
+          v-port-tip="inputPortTip(port)"
           class="param-slot"
           @pointerdown.capture="$event.button === 0 && emit('select-for-edit')"
           @focusin="emit('select-for-edit')"
@@ -238,14 +243,17 @@ function onNodeKeydown(event: KeyboardEvent): void {
 <style scoped>
 .graph-node {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 1;
   box-sizing: border-box;
-  border-radius: 9px;
-  background: #232627;
-  color: #eaeded;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #131b2b 0%, #0e1421 100%);
+  color: #ecf3fc;
   box-shadow:
-    inset 0 0 0 1px #43494a,
-    0 5px 12px #0003;
+    inset 0 1px 0 color-mix(in srgb, var(--node-accent) 44%, rgba(148, 174, 214, 0.22)),
+    inset 0 0 0 1px rgba(148, 174, 214, 0.18),
+    0 8px 20px rgba(0, 0, 0, 0.42);
   cursor: grab;
   outline: none;
 }
@@ -253,9 +261,9 @@ function onNodeKeydown(event: KeyboardEvent): void {
 .graph-node:focus-visible {
   z-index: 2;
   box-shadow:
-    inset 0 0 0 1.5px #8ed9bf,
-    0 0 0 3px #80dbac0d,
-    0 5px 14px #0003;
+    inset 0 0 0 1.5px #38e8ff,
+    0 0 0 3px rgba(56, 232, 255, 0.14),
+    0 12px 28px rgba(0, 0, 0, 0.55);
 }
 .graph-node.moving {
   cursor: grabbing !important;
@@ -270,19 +278,19 @@ function onNodeKeydown(event: KeyboardEvent): void {
 }
 .node-icon {
   color: var(--node-accent);
-  background: color-mix(in srgb, var(--node-accent) 12%, #242729);
-  border: 1px solid color-mix(in srgb, var(--node-accent) 24%, #293032);
+  background: color-mix(in srgb, var(--node-accent) 13%, #0b101b);
+  border: 1px solid color-mix(in srgb, var(--node-accent) 30%, rgba(148, 174, 214, 0.14));
   display: grid;
   place-items: center;
   border-radius: 6px;
-  width: 29px;
-  height: 29px;
+  width: 28px;
+  height: 28px;
   box-sizing: border-box;
   flex: none;
 }
 .node-name {
   display: grid;
-  gap: 3px;
+  gap: 2.5px;
   min-width: 0;
 }
 .node-name strong,
@@ -291,17 +299,17 @@ function onNodeKeydown(event: KeyboardEvent): void {
   text-overflow: ellipsis;
 }
 .node-name strong {
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 15px;
-  font-weight: 600;
-  letter-spacing: 0.025em;
+  font-weight: 620;
+  letter-spacing: 0.02em;
   white-space: nowrap;
-  color: #f0f2ef;
+  color: #f1f6fd;
 }
 .node-name span {
-  font: 9px/1.1 var(--canvas-mono);
-  letter-spacing: 0.035em;
-  color: #a4acac;
+  font: 9.5px/1.2 var(--canvas-mono);
+  letter-spacing: 0.02em;
+  color: #7b8fa9;
   white-space: nowrap;
 }
 .preview-toggle {
@@ -309,26 +317,26 @@ function onNodeKeydown(event: KeyboardEvent): void {
   flex: none;
   display: grid;
   place-items: center;
-  width: 25px;
-  height: 25px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #86918d;
+  color: #6f829c;
   cursor: pointer;
 }
 .preview-toggle[aria-pressed='true'] {
-  color: #abd9c4;
-  background: #344139;
+  color: #38e8ff;
+  background: rgba(56, 232, 255, 0.12);
 }
 .preview-toggle:hover,
 .preview-toggle:focus-visible {
-  color: #d8f4e4;
-  background: #3c4942;
+  color: #e6fbff;
+  background: rgba(56, 232, 255, 0.2);
 }
 .preview-toggle:focus-visible {
-  outline: 1px solid #9be5cb;
+  outline: 1px solid #38e8ff;
 }
 .output-row {
   height: var(--output-height);
@@ -336,8 +344,8 @@ function onNodeKeydown(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   gap: 7px;
-  background: #ffffff03;
-  border-block: 1px solid #ffffff09;
+  background: rgba(6, 9, 16, 0.48);
+  border-block: 1px solid rgba(148, 174, 214, 0.11);
   padding-left: 11px;
 }
 .ports {
@@ -377,7 +385,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: color-mix(in srgb, var(--port-color) 55%, #d0d5d2);
+  color: color-mix(in srgb, var(--port-color) 55%, #dce6f5);
   font-family: inherit;
   font-size: 11px;
   white-space: nowrap;
@@ -423,11 +431,13 @@ function onNodeKeydown(event: KeyboardEvent): void {
   box-sizing: border-box;
   border: 2px solid var(--port-color);
   border-radius: 50%;
-  background: #232627;
+  background: #0e1421;
 }
 .port i.connected {
   background: var(--port-color);
-  box-shadow: 0 0 0 2px #232627;
+  box-shadow:
+    0 0 0 2px #0e1421,
+    0 0 6px color-mix(in srgb, var(--port-color) 65%, transparent);
 }
 .input-port i {
   left: -4.5px;
@@ -436,7 +446,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
   right: -4.5px;
 }
 .component-key {
-  font: 600 11px/1 var(--canvas-mono);
+  font: inherit;
 }
 .port:hover,
 .port:focus-visible,

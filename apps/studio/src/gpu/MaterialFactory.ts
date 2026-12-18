@@ -9,13 +9,18 @@
 
 import {
   abs,
+  cameraProjectionMatrixInverse,
   element,
+  faceDirection,
   float,
+  length,
+  max,
   mix,
   mrt,
+  normalFlat,
   normalLocal,
   normalView,
-  positionLocal,
+  positionGeometry,
   screenUV,
   select,
   split,
@@ -174,9 +179,23 @@ function findVertexOutputNode(source: Graph | GraphIndex): GNode | undefined {
   return source.nodes.find(n => n.kind === 'vertexOutput')
 }
 
+function hasIncomingPort(source: Graph | GraphIndex, nodeId: string, portKey: string): boolean {
+  return 'incoming' in source
+    ? Boolean(source.incoming.get(nodeId)?.has(portKey))
+    : source.edges.some(e => e.to === nodeId && e.input === portKey)
+}
+
+function unprojectClipToView(clip4: Node<'vec4'>): Node<'vec3'> {
+  const v4 = new VarNode(cameraProjectionMatrixInverse.mul(clip4), null, true)
+  const w = split(v4, 'w') as Node<'float'>
+  const fallbackW = selectNode(w.lessThan(0), float(-1e-6), float(1e-6))
+  const safeW = selectNode(abs(w).lessThan(1e-6), fallbackW, w) as Node<'float'>
+  return (split(v4, 'xyz') as Node<'vec3'>).div(safeW)
+}
+
 /**
- * 将独立 `vertexOutput` 顶点输出节点（以及向后兼容的片元终点 `displacement` 端口）联合编译至材质的 Vertex 阶段：
- * 严格在独立的 `'vertex'` 编译会话中求值，完全隔离片元空间偏导，并支持 `positionNode`、`normalNode` 与 `vertexNode`。
+ * 将独立 `vertexOutput` 顶点输出节点（仅裁剪空间 `clipPosition`）以及向后兼容的片元终点 `displacement` 端口联合编译至材质的 Vertex 阶段：
+ * 严格在独立的 `'vertex'` 编译会话中求值，并在裁剪空间变形或法线置换后自动通过切平面雅可比微差分同步重算变形法线。
  */
 function applyVertexStageOutputs(
   source: Graph | GraphIndex,
@@ -189,77 +208,120 @@ function applyVertexStageOutputs(
   materialDefs?: MaterialDefinitions,
 ): void {
   const vertexTarget = findVertexOutputNode(source)
+  const hasClipPort = Boolean(vertexTarget && hasIncomingPort(source, vertexTarget.id, 'clipPosition'))
   const hasFragDisp = Boolean(
-    fragTarget &&
+    !hasClipPort &&
+      fragTarget &&
       isMaterialOutputKind(fragTarget.kind) &&
-      ('incoming' in source
-        ? source.incoming.get(fragTarget.id)?.has('displacement')
-        : source.edges.some(e => e.to === fragTarget.id && e.input === 'displacement')),
+      hasIncomingPort(source, fragTarget.id, 'displacement'),
   )
-  const hasVertexEdges = Boolean(
-    vertexTarget &&
-      ('incoming' in source
-        ? (source.incoming.get(vertexTarget.id)?.size ?? 0) > 0
-        : source.edges.some(e => e.to === vertexTarget.id)),
-  )
-  if (!hasVertexEdges && !hasFragDisp) return
+  if (!hasClipPort && !hasFragDisp) return
 
-  const vertSession = createTslSession(
-    source,
-    store,
-    uv(),
-    store.seconds,
-    usedUniforms,
-    'vertex',
-    assets,
-    envSampler,
-    materialDefs,
-  )
+  const normalMode = String(vertexTarget?.params.normalMode ?? 'smooth')
+  const p0 = new VarNode(positionGeometry, null, true) as unknown as Node<'vec3'>
 
-  let nextPosition: Node<'vec3'> | null = null
-  let customLocalNormal: Node<'vec3'> | null = null
-
-  if (vertexTarget && hasVertexEdges) {
-    const vInputs = vertSession.createNodeInputs(vertexTarget.id)
-    if (vInputs) {
-      if (vInputs.connected('normal')) {
-        customLocalNormal = (vInputs.color('normal', normalLocal) as Node<'vec3'>).normalize()
-      }
-      if (vInputs.connected('position')) {
-        const posExpr = vInputs.color('position', vec3(0)) as Node<'vec3'>
-        nextPosition = vertexTarget.params.positionMode === 'replace' ? posExpr : positionLocal.add(posExpr)
-      }
-      if (vInputs.connected('displacement')) {
-        const h = floatOf(vInputs.scalar('displacement'))
-        const mid = floatOf(vInputs.scalar('displacementMidlevel'))
-        const scale = floatOf(vInputs.scalar('displacementScale'))
-        const dispNormal = customLocalNormal ?? normalLocal.normalize()
-        nextPosition = (nextPosition ?? positionLocal).add(dispNormal.mul(h.sub(mid).mul(scale)))
-      }
-      if (vInputs.connected('clipPosition')) {
-        mat.vertexNode = vInputs.input('clipPosition', vec4(0, 0, 0, 1))
-      }
+  if (hasClipPort && vertexTarget) {
+    const evalClipSample = (posSample: Node<'vec3'>, isProbe: boolean): Node<'vec4'> | null => {
+      const session = createTslSession(
+        source,
+        store,
+        uv(),
+        store.seconds,
+        usedUniforms,
+        'vertex',
+        assets,
+        envSampler,
+        materialDefs,
+        { positionLocal: posSample, isDerivativeProbe: isProbe },
+      )
+      const vInputs = session.createNodeInputs(vertexTarget.id)
+      if (!vInputs) return null
+      return new VarNode(vInputs.input('clipPosition', vec4(0, 0, 0, 1)), null, true) as unknown as Node<'vec4'>
     }
-  }
 
-  if (fragTarget && hasFragDisp) {
-    const fVertInputs = vertSession.createNodeInputs(fragTarget.id)
-    if (fVertInputs && fVertInputs.connected('displacement')) {
-      const h = floatOf(fVertInputs.scalar('displacement'))
-      const mid = floatOf(fVertInputs.scalar('displacementMidlevel'))
-      const scale = floatOf(fVertInputs.scalar('displacementScale'))
-      const dispNormal = customLocalNormal ?? normalLocal.normalize()
-      nextPosition = (nextPosition ?? positionLocal).add(dispNormal.mul(h.sub(mid).mul(scale)))
+    const baseClip = evalClipSample(p0, false)
+    if (!baseClip) return
+    mat.vertexNode = baseClip
+
+    if (normalMode === 'keep') return
+    if (normalMode === 'flat') {
+      mat.normalNode = normalFlat.normalize()
+      return
     }
+
+    const n0 = new VarNode(normalLocal.normalize(), null, true) as unknown as Node<'vec3'>
+    const refUp = selectNode(abs(n0.y).lessThan(0.92), vec3(0, 1, 0), vec3(1, 0, 0)) as Node<'vec3'>
+    const t0 = new VarNode(refUp.cross(n0).normalize(), null, true) as unknown as Node<'vec3'>
+    const b0 = new VarNode(n0.cross(t0).normalize(), null, true) as unknown as Node<'vec3'>
+    const eps = float(0.0015)
+
+    const clipT = evalClipSample(p0.add(t0.mul(eps)), true)
+    const clipB = evalClipSample(p0.add(b0.mul(eps)), true)
+    if (!clipT || !clipB) return
+
+    const v0 = new VarNode(unprojectClipToView(baseClip), null, true) as unknown as Node<'vec3'>
+    const vT = unprojectClipToView(clipT)
+    const vB = unprojectClipToView(clipB)
+    const nCrossView = vT.sub(v0).cross(vB.sub(v0))
+    const crossLen = length(nCrossView)
+    const fallbackViewN = transformNormalToView(n0) as unknown as Node<'vec3'>
+    const viewNrm = selectNode(
+      crossLen.greaterThan(1e-7),
+      nCrossView.div(max(crossLen, 1e-7)),
+      fallbackViewN,
+    ) as Node<'vec3'>
+    mat.normalNode = varying(viewNrm, 'v_starryVertexNormal').normalize().mul(faceDirection)
+    return
   }
 
-  if (nextPosition) {
-    mat.positionNode = nextPosition
+  if (!fragTarget) return
+  const n0 = new VarNode(normalLocal.normalize(), null, true) as unknown as Node<'vec3'>
+  const evalDispSample = (posSample: Node<'vec3'>, isProbe: boolean): Node<'vec3'> => {
+    const session = createTslSession(
+      source,
+      store,
+      uv(),
+      store.seconds,
+      usedUniforms,
+      'vertex',
+      assets,
+      envSampler,
+      materialDefs,
+      { positionLocal: posSample, isDerivativeProbe: isProbe },
+    )
+    const fVertInputs = session.createNodeInputs(fragTarget.id)
+    if (!fVertInputs || !fVertInputs.connected('displacement')) return posSample
+    const h = floatOf(fVertInputs.scalar('displacement'))
+    const mid = floatOf(fVertInputs.scalar('displacementMidlevel'))
+    const scale = floatOf(fVertInputs.scalar('displacementScale'))
+    return new VarNode(posSample.add(n0.mul(h.sub(mid).mul(scale))), null, true) as unknown as Node<'vec3'>
   }
-  if (customLocalNormal) {
-    const viewNrm = transformNormalToView(customLocalNormal) as unknown as Node<'vec3'>
-    mat.normalNode = varying(viewNrm, 'v_starryVertexNormal').normalize()
+
+  const basePos = evalDispSample(p0, false)
+  mat.positionNode = basePos
+
+  if (normalMode === 'keep') return
+  if (normalMode === 'flat') {
+    mat.normalNode = normalFlat.normalize()
+    return
   }
+
+  const refUp = selectNode(abs(n0.y).lessThan(0.92), vec3(0, 1, 0), vec3(1, 0, 0)) as Node<'vec3'>
+  const t0 = new VarNode(refUp.cross(n0).normalize(), null, true) as unknown as Node<'vec3'>
+  const b0 = new VarNode(n0.cross(t0).normalize(), null, true) as unknown as Node<'vec3'>
+  const eps = float(0.0015)
+
+  const posT = evalDispSample(p0.add(t0.mul(eps)), true)
+  const posB = evalDispSample(p0.add(b0.mul(eps)), true)
+  const nCrossLocal = posT.sub(basePos).cross(posB.sub(basePos))
+  const crossLen = length(nCrossLocal)
+  const deformedLocalN = selectNode(
+    crossLen.greaterThan(1e-7),
+    nCrossLocal.div(max(crossLen, 1e-7)),
+    n0,
+  ) as Node<'vec3'>
+  const viewNrm = transformNormalToView(deformedLocalN) as unknown as Node<'vec3'>
+  mat.normalNode = varying(viewNrm, 'v_starryVertexNormal').normalize().mul(faceDirection)
 }
 /** 画布显示材质句柄。 */
 export interface SurfaceMaterialHandle {

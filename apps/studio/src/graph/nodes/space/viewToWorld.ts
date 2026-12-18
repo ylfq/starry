@@ -5,7 +5,7 @@ import { readSpaceMode, SPACE_MODE_OPTIONS, transformDirection4, transformPoint4
 
 export const viewToWorldNode: NodeDefinition = defineNode({
   kind: 'viewToWorld',
-  label: '坐标-观察转世界',
+  label: '坐标观察转世界',
   en: 'View → World',
   group: '坐标变换',
   color: '#68b89f',
@@ -21,6 +21,7 @@ export const viewToWorldNode: NodeDefinition = defineNode({
     },
   ],
   output: 'color',
+  outputLabel: '世界向量',
   params: [
     enumParam('mode', '向量语义', 'point', SPACE_MODE_OPTIONS, {
       segmented: true,

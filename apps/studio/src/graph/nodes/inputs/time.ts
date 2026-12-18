@@ -11,6 +11,7 @@ export const timeNode: NodeDefinition = defineNode({
   description: '输出播放时间（秒）× 速度 + 偏移（底层直接复用内置 Uniform time 数据源）。',
   formula: 't × speed + offset',
   output: 'scalar',
+  outputLabel: '时间',
   animated: true,
   readout: true,
   wrapOutput: true,

@@ -11,7 +11,6 @@ import {
   damascusSteelGraph,
   iridescentCarbonGraph,
   moltenObsidianGraph,
-  sapphireJadeDissolveGraph,
 } from './MaterialCases'
 import {
   chromaticVortexGraph,
@@ -54,7 +53,7 @@ export interface ShowcaseCase {
   readonly build: () => Graph
 }
 
-/** 全部 17 个内置着色器与三维物理材质案例元数据注册表。 */
+/** 全部 16 个内置着色器与三维物理材质案例元数据注册表。 */
 const showcaseDefinitions = [
   {
     id: 'molten-obsidian',
@@ -76,8 +75,9 @@ const showcaseDefinitions = [
     category: 'pbr',
     animated: false,
     tint: '#94b8d7',
-    description: '各向异性抛光亮钢（Physical）与酸洗哑光暗铁（Standard）两个独立材质节点按折叠锻纹遮罩混编，连入常规单目标「材质输出」。',
-    tags: ['Physical+Standard', '各向异性', '常规材质输出'],
+    description:
+      '三维局部坐标驱动单纯形与柏林叠频折叠锻纹，各向异性亮钢（Physical）与酸洗暗铁（Standard）双材质节点按蚀刻遮罩混编，连入常规单目标「材质输出」。',
+    tags: ['Physical+Standard', '三维折叠锻纹', '各向异性'],
     build: damascusSteelGraph,
   },
   {
@@ -91,18 +91,6 @@ const showcaseDefinitions = [
     description: '局部三维单纯形云絮调制玉色与透射深度，配合极低粗糙清漆釉面与球面菲涅尔温润边缘光，直出常规单目标「材质输出」。',
     tags: ['Physical 透射', '清漆釉面', '常规材质输出'],
     build: celadonJadeGraph,
-  },
-  {
-    id: 'sapphire-jade-dissolve',
-    code: 'PBR—005',
-    title: '蓝宝冰翠晶化消融',
-    en: 'Sapphire & Jade Dissolve',
-    category: 'pbr',
-    animated: true,
-    tint: '#4fa8ff',
-    description: '高折射色散的晶莹皇家刚玉蓝宝石（IOR 1.77 + 三波长火彩）与温润冰翠羊脂清漆玉，经三维域扭曲噪声与时间相变动画实时消融交替，并在交界前沿激发出冰晶辉光边。',
-    tags: ['蓝宝石色散', '时间噪声消融', '双宝石相变'],
-    build: sapphireJadeDissolveGraph,
   },
   {
     id: 'iridescent-carbon',

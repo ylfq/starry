@@ -8,6 +8,7 @@
  */
 
 import {
+  abs,
   bitangentView,
   cameraViewMatrix,
   cameraWorldMatrix,
@@ -23,7 +24,6 @@ import {
   mix,
   modelWorldMatrix,
   normalFlat,
-  normalMap,
   normalView,
   positionView,
   positionViewDirection,
@@ -31,12 +31,12 @@ import {
   pow2,
   pow4,
   reflect,
+  select,
   smoothstep,
   sRGBTransferEOTF,
   sRGBTransferOETF,
   tangentView,
   unpackRGBToNormal,
-  vec2,
   vec3,
 } from 'three/tsl'
 import { Color, VarNode, Vector3, type Node } from 'three/webgpu'
@@ -71,6 +71,8 @@ import {
 export type EnvPmremSampler = (worldDir: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>
 
 const floatOf = float as unknown as (v: Node | number) => Node<'float'>
+const selectFloat = select as unknown as (c: Node, t: Node, f: Node) => Node<'float'>
+const selectVec3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>
 const PI = Math.PI
 const RECIPROCAL_PI = 1 / PI
 
@@ -110,37 +112,53 @@ function perturbBumpView(
   return det.abs().max(1e-4).mul(vN).sub(vGrad).normalize()
 }
 
+/**
+ * 针对当前观察空间法线 `baseN` 对网格切线基底执行 Gram-Schmidt 标准正交化：
+ * 未发生顶点变形时退化为精确的原始 `(tangentView, bitangentView)`；
+ * 当顶点偏移/置换同步更新了 `normalView`（或切线法线贴图扰动了 `nView`）时，保证切线帧与新法线严格正交不剪切。
+ */
+function buildOrthoTangentFrameView(
+  baseN: Node<'vec3'>,
+  sphereFrame?: AnalyticThumbSphere,
+): { readonly t: Node<'vec3'>; readonly b: Node<'vec3'> } {
+  if (sphereFrame) {
+    return { t: sphereFrame.tangent, b: sphereFrame.bitangent }
+  }
+  const rawT = tangentView as unknown as Node<'vec3'>
+  const rawB = bitangentView as unknown as Node<'vec3'>
+  const projT = rawT.sub(baseN.mul(baseN.dot(rawT)))
+  const projLen = length(projT)
+  const refUp = selectVec3(abs(baseN.y).lessThan(0.92), vec3(0, 1, 0), vec3(1, 0, 0))
+  const fallbackT = refUp.cross(baseN).normalize()
+  const t = selectVec3(projLen.greaterThan(1e-4), projT.div(max(projLen, 1e-4)), fallbackT)
+  const handedness = selectFloat(baseN.cross(rawT).dot(rawB).lessThan(0.0), float(-1.0), float(1.0))
+  const b = baseN.cross(t).mul(handedness).normalize()
+  return { t, b }
+}
+
 function applyTangentNormal(
   rawNormal: Node,
   scale: Node<'float'>,
+  baseNormalView: Node<'vec3'>,
   sphereFrame?: AnalyticThumbSphere,
 ): Node<'vec3'> {
-  if (sphereFrame) {
-    const mapN = unpackRGBToNormal(rawNormal as Node<'vec3'>)
-    const nx = mapN.x.mul(scale)
-    const ny = mapN.y.mul(scale)
-    return sphereFrame.tangent
-      .mul(nx)
-      .add(sphereFrame.bitangent.mul(ny))
-      .add(sphereFrame.normal.mul(mapN.z))
-      .normalize()
-  }
-  return (normalMap(rawNormal, vec2(scale, scale)) as unknown as Node<'vec3'>).normalize()
+  const mapN = unpackRGBToNormal(rawNormal as Node<'vec3'>)
+  const nx = mapN.x.mul(scale)
+  const ny = mapN.y.mul(scale)
+  const { t, b } = buildOrthoTangentFrameView(baseNormalView, sphereFrame)
+  return t.mul(nx).add(b.mul(ny)).add(baseNormalView.mul(mapN.z)).normalize()
 }
 
 function resolveShadingNormalView(
   spec: LitSurfaceCommon<Node>,
+  baseGeomNormalView: Node<'vec3'>,
   sphereFrame?: AnalyticThumbSphere,
 ): Node<'vec3'> {
-  let n: Node<'vec3'> = sphereFrame
-    ? sphereFrame.normal
-    : spec.flatShading
-      ? normalFlat.normalize()
-      : normalView.normalize()
+  let n: Node<'vec3'> = baseGeomNormalView
   const scale = spec.normalScale ? floatOf(spec.normalScale) : float(1)
 
   if (spec.normal) {
-    n = applyTangentNormal(spec.normal, scale, sphereFrame)
+    n = applyTangentNormal(spec.normal, scale, baseGeomNormalView, sphereFrame)
   }
   if (spec.height) {
     const bScale = spec.bumpScale ? floatOf(spec.bumpScale) : float(0.25)
@@ -218,7 +236,11 @@ export function evaluateMaterialShade(
 
     if (spec.reflectivity) {
       const nV = sphereFrame ? sphereFrame.normal : normalView.normalize()
-      const vV = sphereFrame ? sphereFrame.viewDir : positionViewDirection.normalize()
+      const vV = sphereFrame
+        ? sphereFrame.viewDir
+        : isThumb
+          ? positionViewDirection.normalize()
+          : positionView.negate().normalize()
       const rWorld = toWorldDir(reflect(vV.negate(), nV))
       const basicEnvScale = spec.envMapIntensity ? max(floatOf(spec.envMapIntensity), 0.0) : float(1.0)
       const envColor = sampleEnv(rWorld, float(0.045)).mul(basicEnvScale)
@@ -235,8 +257,21 @@ export function evaluateMaterialShade(
   }
 
   // ── 受光材质公共上下文（对齐 NodeMaterial.setupDiffuseColor / setupLighting） ──
-  const nView = resolveShadingNormalView(spec, sphereFrame)
-  const vView = sphereFrame ? sphereFrame.viewDir : positionViewDirection.normalize()
+  const geomNormalView: Node<'vec3'> = new VarNode(
+    sphereFrame
+      ? sphereFrame.normal
+      : spec.flatShading
+        ? normalFlat.normalize()
+        : normalView.normalize(),
+    null,
+    true,
+  ) as unknown as Node<'vec3'>
+  const nView = resolveShadingNormalView(spec, geomNormalView, sphereFrame)
+  const vView = sphereFrame
+    ? sphereFrame.viewDir
+    : isThumb
+      ? positionViewDirection.normalize()
+      : positionView.negate().normalize()
   const dotNV = clamp(nView.dot(vView), 0.0, 1.0)
   const nWorld = toWorldDir(nView)
 
@@ -333,7 +368,7 @@ export function evaluateMaterialShade(
   // ── 5 & 6. MeshStandardMaterial & MeshPhysicalMaterial (`PhysicalLightingModel.js`) ──
   else {
     const metalness = clamp(floatOf(spec.metallic), 0.0, 1.0)
-    const roughness = getThreeRoughness(clamp(floatOf(spec.roughness), 0.0, 1.0), !isThumb)
+    const roughness = getThreeRoughness(clamp(floatOf(spec.roughness), 0.0, 1.0), !isThumb, geomNormalView)
     const diffuseContribution = diffuseColor.mul(metalness.oneMinus())
 
     // MeshStandardNodeMaterial.setupSpecular vs MeshPhysicalNodeMaterial.setupSpecular
@@ -375,19 +410,16 @@ export function evaluateMaterialShade(
     }
 
     // Anisotropy (MeshPhysicalNodeMaterial.setupVariants lines 491-514 + AccessorsUtils.bentNormalView)
-    const baseTangentView = sphereFrame ? sphereFrame.tangent : (tangentView.normalize() as Node<'vec3'>)
-    const baseBitangentView = sphereFrame
-      ? sphereFrame.bitangent
-      : (bitangentView as unknown as Node<'vec3'>).normalize()
+    const anisoOrtho = isPhys && spec.anisotropy ? buildOrthoTangentFrameView(nView, sphereFrame) : null
     const anisotropyFrame =
-      isPhys && spec.anisotropy
+      isPhys && spec.anisotropy && anisoOrtho
         ? buildAnisotropyFrame(
             clamp(floatOf(spec.anisotropy), 0.0, 1.0),
             spec.anisotropyRotation ? floatOf(spec.anisotropyRotation) : float(0.0),
             roughness,
             nView,
-            baseTangentView,
-            baseBitangentView,
+            anisoOrtho.t,
+            anisoOrtho.b,
             vView,
           )
         : undefined
@@ -399,10 +431,10 @@ export function evaluateMaterialShade(
     if (isPhys && spec.clearcoat) {
       clearcoatWeight = clamp(floatOf(spec.clearcoat), 0.0, 1.0)
       const ccRoughRaw = spec.clearcoatRoughness ? clamp(floatOf(spec.clearcoatRoughness), 0.0, 1.0) : float(0.0)
-      clearcoatRoughness = getThreeRoughness(ccRoughRaw, !isThumb)
+      clearcoatRoughness = getThreeRoughness(ccRoughRaw, !isThumb, geomNormalView)
       if (spec.clearcoatNormal) {
         const ccScale = spec.clearcoatNormalScale ? floatOf(spec.clearcoatNormalScale) : float(1.0)
-        ccNormalView = applyTangentNormal(spec.clearcoatNormal, ccScale, sphereFrame)
+        ccNormalView = applyTangentNormal(spec.clearcoatNormal, ccScale, geomNormalView, sphereFrame)
       }
     }
 

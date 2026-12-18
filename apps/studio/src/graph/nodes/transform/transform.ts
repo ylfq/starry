@@ -9,7 +9,7 @@ const id4 = matrixIdentity(4)
 export const transformNode: NodeDefinition = defineNode({
   kind: 'transform',
   label: '矩阵变换',
-  en: 'Matrix Transform',
+  en: 'Transform',
   group: '变换',
   color: '#7ec4a8',
   icon: 'transform',
@@ -23,6 +23,7 @@ export const transformNode: NodeDefinition = defineNode({
   overloadable: true,
   signatureSelectable: true,
   wrapOutput: true,
+  outputLabel: '变换坐标',
   library: {
     name: 'Transform',
     group: '矩阵运算',

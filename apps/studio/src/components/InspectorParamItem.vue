@@ -4,16 +4,20 @@
  * 支持标量范围、方阵、向量、颜色、离散枚举（分段胶囊或下拉框）、布尔开关与位图贴图资产（内置选择 + 本地上传）。
  */
 
+import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
-import type { Param, ParamValue } from '../graph'
+import type { Kind, Param, ParamValue } from '../graph'
 import { BUILTIN_TEXTURE_ASSETS, type TextureAssetRecord } from '../gpu'
 import { laneType, matrixSize } from '../math'
 import { drivenRangeFill, drivenRangeText, formatTupleLane, type DrivenParamState } from '../editor/DrivenValues'
+import { buildParamPortTip } from '../editor/PortDescriptions'
 import Icon from './Icon.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
 import TupleField from './TupleField.vue'
 
 const props = defineProps<{
+  nodeKind: Kind
+  nodeTitle: string
   param: Param
   value: ParamValue | undefined
   driven: boolean
@@ -53,6 +57,13 @@ const customAssetOptions = computed(() =>
 function tupleValue(): number[] {
   if (!Array.isArray(props.value)) throw new Error('向量或矩阵缺少分量')
   return props.value
+}
+
+const isVectorTuple = computed(() => props.param.type === 'tuple' && !matrixSize(props.param.valueType))
+const paramTip = computed(() => buildParamPortTip(props.nodeKind, props.nodeTitle, props.param))
+
+function laneTip(index: number) {
+  return buildParamPortTip(props.nodeKind, props.nodeTitle, props.param, axisLabel(index))
 }
 
 function axisLabel(index: number): string {
@@ -189,7 +200,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
 </script>
 
 <template>
-  <div class="parameter" :class="{ driven }" :title="param.description || undefined">
+  <div v-port-tip="isVectorTuple ? undefined : paramTip" class="parameter" :class="{ driven }">
     <template v-if="param.type === 'range'">
       <div
         v-if="drivenState"
@@ -215,7 +226,6 @@ async function onAssetFileChosen(event: Event): Promise<void> {
           :soft-range="Boolean(param.softRange)"
           :show-fill="!param.softRange"
           :aria-label="param.label + '数值'"
-          :title="param.description"
           @change="emit('edit', $event)"
           @finish="emit('finish')"
         />
@@ -324,7 +334,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
               :value="drivenTuple"
               :label="param.label"
               :inline-label="param.label"
-              :title="param.description"
+              :description="paramTip.description"
               readonly
             />
           </div>
@@ -341,19 +351,20 @@ async function onAssetFileChosen(event: Event): Promise<void> {
             :value="tupleValue()"
             :label="param.label"
             :inline-label="param.label"
-            :title="param.description"
+            :description="paramTip.description"
             @change="commitTuple"
           />
         </div>
       </template>
 
       <template v-else>
-        <div class="vector-group-head">
+        <div v-port-tip="paramTip" class="vector-group-head">
           <span>{{ param.label }}</span>
           <span v-if="driven" class="driven-badge">连线驱动</span>
         </div>
         <div
           v-if="drivenState && !drivenTuple"
+          v-port-tip="paramTip"
           class="blender-prop-bar driven-bar"
           :class="{ spatial: drivenState.kind === 'spatial' }"
         >
@@ -364,7 +375,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
         </div>
         <div v-else class="blender-vector-stack">
           <template v-if="drivenTuple">
-            <div v-for="(val, i) in drivenTuple" :key="i" class="blender-prop-bar driven-bar">
+            <div v-for="(val, i) in drivenTuple" :key="i" v-port-tip="laneTip(i)" class="blender-prop-bar driven-bar">
               <span class="bar-left">
                 <span>{{ axisLabel(i) }}</span>
               </span>
@@ -375,6 +386,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
             <template v-for="(val, i) in tupleValue()" :key="i">
               <button
                 v-if="laneType(param.valueType) === 'bool'"
+                v-port-tip="laneTip(i)"
                 type="button"
                 class="blender-prop-bar bool-bar"
                 :class="{ active: !!val }"
@@ -386,14 +398,13 @@ async function onAssetFileChosen(event: Event): Promise<void> {
                 </span>
                 <span class="bar-value">{{ val ? 'true' : 'false' }}</span>
               </button>
-              <div v-else class="blender-prop-bar">
+              <div v-else v-port-tip="laneTip(i)" class="blender-prop-bar">
                 <ScrubNumberField
                   :value="val"
                   :label="param.label + ' ' + axisLabel(i)"
                   :inline-label="axisLabel(i)"
                   :value-type="laneType(param.valueType)"
                   :step="laneType(param.valueType) === 'scalar' ? 0.01 : 1"
-                  :title="param.description"
                   soft-range
                   @change="editTupleLane(i, $event)"
                   @finish="emit('finish')"
@@ -456,7 +467,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
 }
 .enum-label {
   font-size: 11px;
-  color: #aeb8b3;
+  color: var(--text-2);
 }
 .enum-pills {
   display: grid;
@@ -464,37 +475,42 @@ async function onAssetFileChosen(event: Event): Promise<void> {
   gap: 3px;
   padding: 2px;
   border-radius: 5px;
-  background: #171b1c;
-  border: 1px solid #2d3434;
+  background: #070a10;
+  border: 1px solid var(--border);
 }
 .enum-pills button {
   height: 22px;
   padding: 0 6px;
   border-radius: 3.5px;
   font-size: 11px;
-  color: #9ba5a0;
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .enum-pills button:hover {
-  color: #dde6e1;
+  color: var(--text-1);
 }
 .enum-pills button.active {
-  background: #2e463b;
-  color: #d6fae6;
+  background: var(--accent-bg-strong);
+  color: #ebfcff;
   font-weight: 560;
-  box-shadow: inset 0 0 0 1px #52846c;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 .enum-select-row select,
 .asset-select {
-  background: #232829;
-  border: 1px solid #384041;
-  color: #dce5e0;
+  background: #141c2c;
+  border: 1px solid var(--border);
+  color: var(--text-1);
   border-radius: 4px;
   height: 26px;
   padding: 0 8px;
   font-size: 11.5px;
+}
+.enum-select-row select option,
+.asset-select option {
+  background: #0e1420;
+  color: var(--text-1);
 }
 .config-bool {
   display: flex;
@@ -503,35 +519,35 @@ async function onAssetFileChosen(event: Event): Promise<void> {
   width: 100%;
   padding: 0 9px;
   height: 26px;
-  border-radius: 4px;
-  border: 1px solid #2e3536;
-  background: #222728;
-  color: #c2ccc7;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: #141c2c;
+  color: var(--text-2);
 }
 .config-bool.active {
-  background: #21352c;
-  border-color: #46735d;
-  color: #dff7ea;
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: #ebfcff;
 }
 .bool-indicator {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font: 10.5px var(--mono);
-  color: #8f9b95;
+  color: var(--text-3);
 }
 .bool-indicator i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #5c6662;
+  background: #4e5f78;
 }
 .config-bool.active .bool-indicator {
-  color: #a6ecc7;
+  color: var(--accent);
 }
 .config-bool.active .bool-indicator i {
-  background: #7ef2b6;
-  box-shadow: 0 0 6px #7ef2b688;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
 }
 .asset-param-box {
   display: flex;
@@ -553,13 +569,14 @@ async function onAssetFileChosen(event: Event): Promise<void> {
   padding: 0 8px;
   border-radius: 4px;
   font-size: 11px;
-  background: #22352c;
-  border: 1px solid #3f6954;
-  color: #c7f0da;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.3);
+  color: #d6f9ff;
 }
 .asset-upload-btn:hover {
-  background: #2c473a;
-  color: #ebfff4;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
 }
 .asset-select {
   width: 100%;
@@ -578,9 +595,9 @@ async function onAssetFileChosen(event: Event): Promise<void> {
   height: 26px;
   padding: 0 8px;
   border-radius: 4px;
-  border: 1px solid #384041;
-  background: #181c1d;
-  color: #e4eee8;
+  border: 1px solid var(--border);
+  background: #080c14;
+  color: var(--text-1);
   font-size: 11.5px;
 }
 .string-param-input.mono {
@@ -588,7 +605,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
 }
 .string-param-input:focus {
   outline: none;
-  border-color: #6bb596;
-  background: #141819;
+  border-color: var(--accent);
+  background: #060910;
 }
 </style>

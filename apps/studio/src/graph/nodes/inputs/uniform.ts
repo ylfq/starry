@@ -25,6 +25,7 @@ export const uniformInputNode: NodeDefinition = defineNode({
   signatureSelectable: false,
   readout: true,
   wrapOutput: true,
+  outputLabel: '参数值',
   monomorph({ outputs }) {
     const outType = outputs[0]?.type ?? 'scalar'
     return {

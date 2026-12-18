@@ -25,7 +25,7 @@ interface PendingJob {
 }
 
 const MAX_PROGRAMS = 64
-const MAX_CONCURRENT = 3
+const MAX_CONCURRENT = 2
 
 /** 按优先级调度并发预编译与 LRU 淘汰的着色器程序缓存。 */
 export class ProgramCache {
@@ -37,6 +37,7 @@ export class ProgramCache {
   private readonly onReady: (fullKey: string) => void
   /** 清空代次；防止清空前启动的编译任务在完成后污染新缓存。 */
   private generation = 0
+  private pumpTimer = 0
 
   constructor(ctx: GPUContext, store: UniformStore, onReady: (fullKey: string) => void) {
     this.ctx = ctx
@@ -67,21 +68,38 @@ export class ProgramCache {
     } else {
       this.queued.set(fullKey, { fullKey, priority, epoch: this.ctx.epoch, build })
     }
-    this.pump()
+    this.schedulePump()
     return undefined
   }
 
-  private pump(): void {
+  /** 将编译启动让渡到下一宏任务，确保新拖入的节点卡片与骨架占位先完成首帧绘制而不被 TSL 构建阻塞。 */
+  private schedulePump(): void {
+    if (this.pumpTimer || this.ctx.status.value !== 'ready') return
+    if (this.inFlight.size >= MAX_CONCURRENT || this.queued.size === 0) return
+    this.pumpTimer = window.setTimeout(() => {
+      this.pumpTimer = 0
+      this.pumpOne()
+    }, 0)
+  }
+
+  private pumpOne(): void {
     if (this.ctx.status.value !== 'ready') return
-    while (this.inFlight.size < MAX_CONCURRENT && this.queued.size > 0) {
-      let next: PendingJob | undefined
-      for (const job of this.queued.values()) {
-        if (!next || job.priority < next.priority) next = job
-      }
-      if (!next) break
-      this.queued.delete(next.fullKey)
-      if (next.epoch !== this.ctx.epoch) continue
-      void this.compileJob(next)
+    if (this.inFlight.size >= MAX_CONCURRENT || this.queued.size === 0) return
+
+    let next: PendingJob | undefined
+    for (const job of this.queued.values()) {
+      if (!next || job.priority < next.priority) next = job
+    }
+    if (!next) return
+    this.queued.delete(next.fullKey)
+    if (next.epoch !== this.ctx.epoch) {
+      this.schedulePump()
+      return
+    }
+    void this.compileJob(next)
+    // 若仍有配额与待编译任务，在下一宏任务继续派发，避免单帧连续执行多个同步 TSL→WGSL 构建
+    if (this.inFlight.size < MAX_CONCURRENT && this.queued.size > 0) {
+      this.schedulePump()
     }
   }
 
@@ -104,7 +122,7 @@ export class ProgramCache {
       if (built) this.disposeEntry(built)
     } finally {
       this.inFlight.delete(job.fullKey)
-      this.pump()
+      this.schedulePump()
     }
   }
 
@@ -136,6 +154,10 @@ export class ProgramCache {
   /** 清空队列与全部已缓存程序，并递增代次废弃在途编译。 */
   clear(): void {
     this.generation++
+    if (this.pumpTimer) {
+      window.clearTimeout(this.pumpTimer)
+      this.pumpTimer = 0
+    }
     this.queued.clear()
     for (const entry of this.ready.values()) {
       this.disposeEntry(entry)

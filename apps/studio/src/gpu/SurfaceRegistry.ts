@@ -196,7 +196,7 @@ export class SurfaceRegistry {
       target: this.ctx.attach(canvas),
       programKey,
       activeProgramKey: '',
-      pixelSize: Math.max(64, Math.min(320, Math.round(pixelSize))),
+      pixelSize: Math.max(64, Math.min(224, Math.round(pixelSize))),
       dirty: true,
       visible,
       animated,
@@ -210,17 +210,22 @@ export class SurfaceRegistry {
   updateThumbnailState(nodeId: string, pixelSize: number, visible: boolean, programs: ProgramCache): boolean {
     const surface = this.thumbnailsMap.get(nodeId)
     if (!surface) return false
-    const clamped = Math.max(64, Math.min(320, Math.round(pixelSize)))
+    const clamped = Math.max(64, Math.min(224, Math.round(pixelSize)))
     let becameVisibleDirty = false
+    let visibilityChanged = false
     if (surface.pixelSize !== clamped) {
       surface.pixelSize = clamped
       surface.dirty = true
     }
     if (surface.visible !== visible) {
       surface.visible = visible
+      visibilityChanged = true
       if (visible && surface.dirty) becameVisibleDirty = true
     }
-    this.syncCompilingSet(programs)
+    // 仅在可见性实际变更时才刷新编译占位集合，避免平移缩放每帧触发 N 次全表扫描与 Set 分配
+    if (visibilityChanged) {
+      this.syncCompilingSet(programs)
+    }
     return (surface.visible && surface.dirty) || becameVisibleDirty
   }
 

@@ -42,7 +42,7 @@ function readSampling(raw: unknown): VaryingSampling {
 export const varyingBridgeNode: NodeDefinition = defineNode({
   kind: 'varying',
   label: '顶点插值 Varying',
-  en: 'Varying (Vertex → Fragment)',
+  en: 'Vert → Frag',
   group: '几何与视角',
   color: '#889ee0',
   description:
@@ -54,6 +54,7 @@ export const varyingBridgeNode: NodeDefinition = defineNode({
   signatureSelectable: true,
   spatial: true,
   wrapOutput: true,
+  outputLabel: '片元值',
   monomorph({ outputs }) {
     const outType = outputs[0]?.type ?? 'color'
     const defaults = Array<number>(laneCount(outType)).fill(0)

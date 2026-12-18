@@ -220,7 +220,7 @@ const PHYSICAL_TYPE_SCHEME = [
 export const physicalMaterialNode: NodeDefinition = defineNode({
   kind: 'physicalMaterial',
   label: '物理材质',
-  en: 'Physical Material',
+  en: 'Physical PBR',
   group: '材质着色',
   color: '#5ec7b5',
   description:

@@ -17,6 +17,7 @@ export interface MonomorphSpec {
   en?: string | undefined
   inputs?: InputPort[] | undefined
   output?: PortType | null | undefined
+  outputLabel?: string | undefined
   outputs?: OutputPort[] | undefined
   params?: ParamSpec[] | undefined
   previewType?: PortType | undefined
@@ -52,7 +53,12 @@ export function buildNodeSignature(
   const extraInputs = params
     .filter(isPortParam)
     .filter(p => !existing.has(p.key))
-    .map(p => ({ key: p.key, label: p.label, type: paramInputType(p) }))
+    .map(p => ({
+      key: p.key,
+      label: p.label,
+      type: paramInputType(p),
+      ...(p.description !== undefined ? { description: p.description } : {}),
+    }))
   const inputs = [...baseInputs, ...extraInputs]
 
   let outputs: OutputPort[]
@@ -61,7 +67,7 @@ export function buildNodeSignature(
     outputs = spec.outputs
     output = spec.outputs.length === 1 && spec.outputs[0]!.key === undefined ? spec.outputs[0]!.type : null
   } else if (spec.output) {
-    outputs = [{ label: '输出', type: spec.output }]
+    outputs = [{ label: spec.outputLabel ?? '输出值', type: spec.output }]
     output = spec.output
   } else {
     outputs = []

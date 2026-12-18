@@ -6,7 +6,7 @@ import { simplex3Helper } from './NoiseWgsl3D'
 export const simplexNoiseNode: NodeDefinition = defineNoiseNode({
   kind: 'simplexNoise',
   label: '单纯形噪声',
-  en: 'Simplex Noise',
+  en: 'Simplex',
   color: '#7fb5c9',
   description: '基于单纯形晶格的各向同性梯度噪声，无网格轴向伪影，输出映射到 [0, 1]。',
   params: [seedParam()],

@@ -60,6 +60,7 @@ import {
   packNormalToRGB,
   parallaxDirection,
   pointUV,
+  positionGeometry,
   positionLocal,
   positionViewDirection,
   positionWorld,
@@ -134,6 +135,12 @@ import type { UniformStore } from './UniformStore'
 
 /** 表达式编译目标阶段：区分三维片元、三维顶点、二维平面缩略图、解析球面缩略图与单点 Compute 回读。 */
 export type EvalStage = 'fragment' | 'vertex' | 'thumbnail-plane' | 'thumbnail-sphere' | 'compute'
+
+/** 顶点阶段局部坐标采样覆写上下文（供切平面微差分变形法线求解注入偏移采样点并抑制重复 Varying 声明）。 */
+export interface VertexProbeContext {
+  readonly positionLocal: Node<'vec3'>
+  readonly isDerivativeProbe?: boolean | undefined
+}
 
 type NodeCtor = (...args: Node[]) => Node
 
@@ -414,7 +421,12 @@ function resolveBuiltinUniform(
 }
 
 /** 按当前目标阶段解析非 Uniform / 非原始 Attribute 的阶段派生量与 WGSL 硬件内建访问器。 */
-function resolveBuiltin(kind: ShaderBuiltin, stage: EvalStage, sphereFrame?: AnalyticThumbSphere): Node {
+function resolveBuiltin(
+  kind: ShaderBuiltin,
+  stage: EvalStage,
+  sphereFrame?: AnalyticThumbSphere,
+  vertexPosOverride?: Node<'vec3'>,
+): Node {
   if (stage === 'compute') {
     switch (kind) {
       case 'frontFacing':
@@ -473,9 +485,11 @@ function resolveBuiltin(kind: ShaderBuiltin, stage: EvalStage, sphereFrame?: Ana
     stage === 'fragment' || stage === 'thumbnail-plane' || stage === 'thumbnail-sphere'
   switch (kind) {
     case 'positionLocal':
-      return positionLocal
+      if (vertexPosOverride) return vertexPosOverride
+      return stage === 'vertex' ? positionGeometry : positionLocal
     case 'positionWorld':
-      return positionWorld
+      if (vertexPosOverride) return modelWorldMatrix.mul(vec4(vertexPosOverride, float(1))).xyz
+      return stage === 'vertex' ? modelWorldMatrix.mul(vec4(positionGeometry, float(1))).xyz : positionWorld
     case 'normalLocal':
       return normalLocal.normalize()
     case 'normalWorld':
@@ -548,6 +562,7 @@ export function createTslOps(
   envSampler?: EnvPmremSampler,
   sphereFrame?: AnalyticThumbSphere,
   materialDefs?: MaterialDefinitions,
+  vertexProbe?: VertexProbeContext,
 ): ShaderOps<Node> {
   const allowDerivatives =
     stage === 'fragment' || stage === 'thumbnail-plane' || stage === 'thumbnail-sphere'
@@ -618,7 +633,7 @@ export function createTslOps(
       return vectorCtors[type as VectorType](...channels)
     },
     varying: (value, type, rawName, interpolation, sampling) => {
-      if (stage === 'compute' || sphereFrame !== undefined) return value
+      if (stage === 'compute' || sphereFrame !== undefined || vertexProbe?.isDerivativeProbe) return value
       const trimmed = rawName.trim()
       const safeName = trimmed ? sanitizeShaderIdent(trimmed, 'v_custom') : undefined
       const vNode = varying(value, safeName)
@@ -636,6 +651,9 @@ export function createTslOps(
       if (!safeName) return zeroValue(type)
       // 主 UV0 属性与画布采样坐标 `coord` 严格同源（统一兼容离屏烘焙 coordOverride、球面缩略图与 Compute 读数）
       if (refId === 'builtin:attr:uv' && type === 'uv') return coord
+      if (vertexProbe?.positionLocal && safeName === 'position' && type === 'color') {
+        return vertexProbe.positionLocal
+      }
       if (stage === 'compute') {
         if ((safeName === 'uv' || safeName === 'uv1' || safeName === 'uv2' || safeName === 'uv3') && type === 'uv') {
           return coord
@@ -657,7 +675,7 @@ export function createTslOps(
       }
       return attribute(safeName, tslTypeOf(type))
     },
-    builtin: kind => resolveBuiltin(kind, stage, sphereFrame),
+    builtin: kind => resolveBuiltin(kind, stage, sphereFrame, vertexProbe?.positionLocal),
     dpdx: v => (allowDerivatives ? dFdxOf(asNode(v)) : mulOp(v, 0)),
     dpdy: v => (allowDerivatives ? dFdyOf(asNode(v)) : mulOp(v, 0)),
     sampleTexture: (assetId, uvNode, options) =>
@@ -687,8 +705,19 @@ export function createTslSession(
   assets?: TextureAssetStore,
   envSampler?: EnvPmremSampler,
   materialDefs?: MaterialDefinitions,
+  vertexProbe?: VertexProbeContext,
 ): CompileSession<Node> {
-  const ops = createTslOps(store, coord, usedUniforms, stage, assets, envSampler, undefined, materialDefs)
+  const ops = createTslOps(
+    store,
+    coord,
+    usedUniforms,
+    stage,
+    assets,
+    envSampler,
+    undefined,
+    materialDefs,
+    vertexProbe,
+  )
   return createCompileSession(source, ops, coord, seconds)
 }
 

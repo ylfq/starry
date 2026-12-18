@@ -1,21 +1,20 @@
 <script setup lang="ts">
 /**
- * 节点属性检查器面板。
- * 展示当前选中节点的身份信息、泛型签名说明、维度/标量或目标签名切换器、
- * 支持按物理模块折叠分组的参数列表（含位图上传转发）以及独立输出节点的删除保护规则。
+ * 右侧节点技术检查器面板。
+ * 展示当前选中节点的身份信息、精简 WGSL 实例签名与求值域、可按需展开的泛型约束、
+ * 维度/标量或目标签名切换器、材质预定义绑定与分组参数编辑区；未选中节点时展示简洁操作引导。
  */
 
+import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import {
-  BUILTIN_MATERIAL_ATTRIBUTES,
-  BUILTIN_UNIFORM_GROUPS,
   definitionOf,
   formatSignature,
   isMaterialOutputKind,
   isOutputKind,
-  nodeEn,
   nodeLabel,
   nodeSignature,
+  nodeSubtitle,
   paramsOf,
   resolveAttributeDef,
   resolveUniformDef,
@@ -31,10 +30,11 @@ import type { TextureAssetRecord } from '../gpu'
 import { typeTraits, type ScalarType, type Width } from '../math'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
 import type { DrivenParamState } from '../editor/DrivenValues'
-import { portTypes } from '../editor/PortTypes'
+import { buildCustomPropertyTip } from '../editor/PortDescriptions'
 import { buildSelectableSignatures, buildVectorControls } from '../editor/VectorControlModel'
 import Icon from './Icon.vue'
 import InspectorParamItem from './InspectorParamItem.vue'
+import MaterialDefSelect from './MaterialDefSelect.vue'
 
 const props = defineProps<{
   current: GNode | undefined
@@ -43,6 +43,7 @@ const props = defineProps<{
   drivenInputs: ReadonlySet<string>
   drivenStates: ReadonlyMap<string, DrivenParamState>
   compatibleSignatures: ReadonlySet<string>
+  isSpatial?: boolean
   assets?: Readonly<Record<string, TextureAssetRecord>> | undefined
   materialUniforms?: readonly MaterialUniformDef[] | undefined
   materialAttributes?: readonly MaterialAttributeDef[] | undefined
@@ -64,8 +65,9 @@ const foldedSections = ref<Set<string>>(new Set())
 const activeParams = computed(() => (props.current ? paramsOf(props.current) : []))
 const activeSig = computed(() => (props.current ? nodeSignature(props.current) : undefined))
 const activeSignatureText = computed(() => (activeSig.value ? formatSignature(activeSig.value) : ''))
+const isAnimatedNode = computed(() => (props.current ? Boolean(definitionOf(props.current.kind).animated) : false))
 
-/** 按 `param.section` 归组参数，并对 `physicalMaterial` 按激活物理层动态过滤分组（`uniform` / `attribute` 走专用只选下拉面板）。 */
+/** 按 `param.section` 归组参数，并对 `physicalMaterial` 按激活物理层动态过滤分组（`uniform` / `attribute` 走专用绑定面板）。 */
 const paramSections = computed(() => {
   const node = props.current
   if (!node || node.kind === 'uniform' || node.kind === 'attribute') return []
@@ -76,7 +78,6 @@ const paramSections = computed(() => {
   const map = new Map<string, Param[]>()
 
   for (const p of activeParams.value) {
-    // 仅在透明模式设为裁剪时展示裁剪阈值滑块
     if (isMaterialOutputKind(node.kind) && p.key === 'alphaCutoff' && node.params.alphaMode !== 'mask') {
       continue
     }
@@ -105,11 +106,11 @@ const mrtConnectedLabels = computed(() => {
 
 const vertexConnectedLabels = computed(() => {
   if (props.current?.kind !== 'vertexOutput') return []
-  const items: string[] = []
-  if (props.drivenInputs.has('position')) items.push('局部位置')
-  if (props.drivenInputs.has('normal')) items.push('顶点法线')
-  if (props.drivenInputs.has('displacement')) items.push('法线置换')
-  if (props.drivenInputs.has('clipPosition')) items.push('裁剪空间')
+  if (!props.drivenInputs.has('clipPosition')) return []
+  const items = ['裁剪空间顶点']
+  if (props.current.params.normalMode !== 'keep') {
+    items.push(props.current.params.normalMode === 'flat' ? '切面法线同步' : '平滑法线同步')
+  }
   return items
 })
 
@@ -138,8 +139,7 @@ const selectableSignatures = computed(() =>
 const description = computed(() => {
   const node = props.current
   if (!node) return ''
-  const def = definitionOf(node.kind)
-  return def.description || (genericClauses.value.length > 0 ? '' : def.library ? activeSignatureText.value : '')
+  return definitionOf(node.kind).description || ''
 })
 
 function toggleSection(name: string): void {
@@ -177,17 +177,46 @@ const boundMaterialDef = computed(() => {
       : undefined
 })
 
-const inferredOutputStyle = computed(() => {
-  const out = activeSig.value?.output
-  return out ? portTypes[out] : null
+const widthControlTip = buildCustomPropertyTip({
+  label: '维度 N',
+  codeLabel: 'GenDim',
+  color: '#38E8FF',
+  description: '切换当前多态节点的标量或向量维度 N（1 维标量或 2 / 3 / 4 维向量），已连线约束下不兼容的维度自动禁用',
 })
 
-function onMaterialDefSelect(event: Event): void {
-  const select = event.currentTarget
-  if (props.current && select instanceof HTMLSelectElement) {
-    emit('bind-material-def', props.current.id, select.value)
-    emit('finish')
-  }
+const scalarControlTip = buildCustomPropertyTip({
+  label: '标量 T',
+  codeLabel: 'Scalar',
+  color: '#A78BFA',
+  description: '切换当前多态节点的元素标量类型 T（f32 / i32 / u32 / bool），已连线约束下不兼容的类型自动禁用',
+})
+
+const overloadSelectTip = buildCustomPropertyTip({
+  label: '目标重载',
+  codeLabel: 'overload',
+  color: '#38E8FF',
+  description: '在当前连线兼容的候选具体 WGSL 函数签名重载之间手动切换',
+})
+
+const materialRefSelectTip = computed(() => {
+  const isUni = props.current?.kind === 'uniform'
+  const outType = activeSig.value?.output ?? (isUni ? 'scalar' : 'color')
+  const def = boundMaterialDef.value
+  return buildCustomPropertyTip({
+    label: isUni ? '选择 Uniform' : '选择 Attribute',
+    typeId: outType,
+    description: def
+      ? def.builtin
+        ? `当前绑定内置${isUni ? ' Uniform' : '网格属性'}「${def.name}」：${def.description}`
+        : `当前绑定材质配置中的自定义${isUni ? ' Uniform' : '顶点属性'}「${def.name}」，输出类型自动推断`
+      : `下拉选择在「材质定义」中预先声明的${isUni ? ' Uniform 参数' : '网格顶点属性 Attribute'}，节点输出类型自动推断`,
+  })
+})
+
+function onMaterialDefChange(refId: string): void {
+  if (!props.current) return
+  emit('bind-material-def', props.current.id, refId)
+  emit('finish')
 }
 
 function selectVectorWidth(width: 1 | Width): void {
@@ -215,39 +244,53 @@ function selectVectorScalar(scalar: ScalarType): void {
 
 <template>
   <section class="properties">
-    <header class="sub-head">
-      <div class="title-pair">
-        <div class="eyebrow">INSPECTOR</div>
-        <h2>节点属性</h2>
-      </div>
-      <Icon name="sliders" :size="17" class="muted" />
-    </header>
     <template v-if="current">
       <div v-if="selectedCount > 1" class="multi-select-banner">
         <span>已框选 {{ selectedCount }} 个节点</span>
         <button type="button" @click="emit('remove')">删除所选</button>
       </div>
+
       <div class="selected-node">
         <span class="selected-icon kind-icon" :style="{ '--node-color': definitionOf(current.kind).color }">
-          <Icon :name="definitionOf(current.kind).icon ?? current.kind" :size="20" />
+          <Icon :name="definitionOf(current.kind).icon ?? current.kind" :size="18" />
         </span>
-        <div>
+        <div
+          v-tip="{ text: nodeLabel(current), badge: `#${current.id}`, accent: definitionOf(current.kind).color }"
+          class="selected-titles"
+        >
           <strong>{{ nodeLabel(current) }}</strong>
-          <small>{{ nodeEn(current) }}</small>
+          <small>{{ nodeSubtitle(current, boundMaterialDef?.name) }}</small>
         </div>
         <span class="selected-id">{{ definitionOf(current.kind).group }}</span>
       </div>
+
       <p v-if="description" class="node-description">{{ description }}</p>
-      <div v-if="genericClauses.length" class="type-inference-box">
-        <div class="type-inference-row" :class="{ multiline: genericClauses.length > 1 }">
-          <span>泛型签名</span>
-          <div class="type-clause-list">
-            <code v-for="(clause, idx) in genericClauses" :key="idx" class="domain-code">{{ clause }}</code>
-          </div>
+
+      <!-- 紧凑 WGSL 签名与求值域条，多态泛型约束默认折叠释放首屏参数区 -->
+      <div v-if="activeSignatureText" class="node-sig-strip" aria-label="节点 WGSL 签名与求值域">
+        <div class="sig-main-row">
+          <code
+            v-tip="{ text: 'WGSL 函数签名', code: activeSignatureText, placement: 'left' }"
+            class="sig-code"
+          >{{ activeSignatureText }}</code>
+          <span class="sig-badges">
+            <em class="domain-chip" :class="{ spatial: isSpatial }">
+              {{ isSpatial ? '逐像素' : '一致量' }}
+            </em>
+            <em v-if="isAnimatedNode" class="time-chip">动画</em>
+          </span>
         </div>
+
+        <details v-if="genericClauses.length" class="generic-details">
+          <summary>查看泛型约束 ({{ genericClauses.length }})</summary>
+          <div class="type-clause-list">
+            <code v-for="(clause, idx) in genericClauses" :key="idx">{{ clause }}</code>
+          </div>
+        </details>
       </div>
+
       <div v-if="vectorControls" class="nt-controls" role="group" aria-label="向量聚合类型参数">
-        <div v-if="vectorControls.widths.length" class="nt-row">
+        <div v-if="vectorControls.widths.length" v-port-tip="widthControlTip" class="nt-row">
           <span>维度 N</span>
           <div class="nt-pills">
             <button
@@ -263,8 +306,8 @@ function selectVectorScalar(scalar: ScalarType): void {
             </button>
           </div>
         </div>
-        <div v-if="vectorControls.scalars.length" class="nt-row">
-          <span>类型 T</span>
+        <div v-if="vectorControls.scalars.length" v-port-tip="scalarControlTip" class="nt-row">
+          <span>标量 T</span>
           <div class="nt-pills">
             <button
               v-for="item in vectorControls.scalars"
@@ -280,8 +323,8 @@ function selectVectorScalar(scalar: ScalarType): void {
           </div>
         </div>
       </div>
-      <label v-else-if="selectableSignatures.length" class="signature-line">
-        <span>目标类型</span>
+      <label v-else-if="selectableSignatures.length" v-port-tip="overloadSelectTip" class="signature-line">
+        <span>目标重载</span>
         <select :value="activeSig?.id" aria-label="目标类型" @change="changeSignature">
           <option v-for="sig in selectableSignatures" :key="sig.id" :value="sig.id" :disabled="sig.disabled">
             {{ sig.label }}
@@ -289,32 +332,13 @@ function selectVectorScalar(scalar: ScalarType): void {
         </select>
       </label>
 
+      <!-- MRT 多目标与顶点着色器连接状态（未连颜色告警统一由上方视窗提示，不在此重复） -->
       <div
-        v-if="current.kind === 'materialOutput'"
+        v-if="current.kind === 'mrtOutput' && drivenInputs.has('color')"
         class="mrt-status-banner"
-        :class="{ warning: !drivenInputs.has('color') }"
       >
         <Icon name="link" :size="14" />
-        <span v-if="!drivenInputs.has('color')">
-          未连接颜色输入：请将材质节点的「颜色」输出连接至「颜色」端口以渲染画面
-        </span>
-        <span v-else>
-          常规单目标材质输出已就绪（导出不含 MRT 结构体，可直接用于任意普通渲染器与离屏 RenderTarget）
-        </span>
-      </div>
-
-      <div
-        v-else-if="current.kind === 'mrtOutput'"
-        class="mrt-status-banner"
-        :class="{ warning: !drivenInputs.has('color') }"
-      >
-        <Icon name="link" :size="14" />
-        <span v-if="!drivenInputs.has('color')">
-          未连接主颜色（Target 0）：请将材质节点的「颜色」输出连接至「主颜色」端口以渲染画面
-        </span>
-        <span v-else>
-          已激活 {{ mrtConnectedLabels.length }} 路 MRT 渲染目标（{{ mrtConnectedLabels.join(' · ') }}）
-        </span>
+        <span>已激活 {{ mrtConnectedLabels.length }} 路 MRT 目标（{{ mrtConnectedLabels.join(' · ') }}）</span>
       </div>
 
       <div
@@ -324,81 +348,49 @@ function selectVectorScalar(scalar: ScalarType): void {
       >
         <Icon name="link" :size="14" />
         <span v-if="vertexConnectedLabels.length === 0">
-          未连接顶点端口：将三维偏移、法线、置换高度或裁剪坐标连入本节点，即可与当前材质输出联合编译
+          未连接裁剪空间顶点：将 vec4 齐次裁剪坐标（如「坐标转裁剪空间」）连入本节点即可联合编译
         </span>
         <span v-else>
-          已激活顶点着色器输出（{{ vertexConnectedLabels.join(' · ') }}），与片元材质输出联合编译生效
+          已激活顶点输出（{{ vertexConnectedLabels.join(' · ') }}），与片元输出联合编译生效
         </span>
       </div>
 
       <div v-if="isMaterialBoundNode" class="material-ref-box">
         <div class="param-title">
           <strong>{{ current.kind === 'uniform' ? '绑定预定义 Uniform' : '绑定预定义 Attribute' }}</strong>
-          <span class="readonly-hint">只选 · 自动推断</span>
+          <span class="readonly-hint">自动推断</span>
         </div>
 
-        <label class="signature-line material-ref-select">
-          <span>{{ current.kind === 'uniform' ? '选择 Uniform' : '选择 Attribute' }}</span>
-          <select
-            :value="boundMaterialDef ? boundMaterialDef.id : ''"
+        <label v-port-tip="materialRefSelectTip" class="signature-line material-ref-select">
+          <span>{{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
+          <MaterialDefSelect
+            :kind="current.kind === 'uniform' ? 'uniform' : 'attribute'"
+            :model-value="boundMaterialDef ? boundMaterialDef.id : ''"
+            :custom-uniforms="customUniforms"
+            :custom-attributes="customAttributes"
             :aria-label="current.kind === 'uniform' ? '选择预定义 Uniform' : '选择预定义 Attribute'"
-            @change="onMaterialDefSelect"
-          >
-            <option v-if="!boundMaterialDef" value="">— 请选择 —</option>
-            <template v-if="current.kind === 'uniform'">
-              <optgroup v-if="customUniforms.length" label="自定义 Uniform">
-                <option v-for="def in customUniforms" :key="def.id" :value="def.id">
-                  {{ def.name }} · {{ portTypes[def.type].shader }}
-                </option>
-              </optgroup>
-              <optgroup v-for="grp in BUILTIN_UNIFORM_GROUPS" :key="grp.label" :label="grp.label">
-                <option v-for="def in grp.items" :key="def.id" :value="def.id">
-                  {{ def.name }} · {{ portTypes[def.type].shader }}（{{ def.description }}）
-                </option>
-              </optgroup>
-            </template>
-            <template v-else>
-              <optgroup v-if="customAttributes.length" label="自定义 Attribute">
-                <option v-for="def in customAttributes" :key="def.id" :value="def.id">
-                  {{ def.name }} · {{ portTypes[def.type].shader }}
-                </option>
-              </optgroup>
-              <optgroup label="内置 · 网格顶点属性">
-                <option v-for="def in BUILTIN_MATERIAL_ATTRIBUTES" :key="def.id" :value="def.id">
-                  {{ def.name }} · {{ portTypes[def.type].shader }}（{{ def.description }}）
-                </option>
-              </optgroup>
-            </template>
-          </select>
+            @change="onMaterialDefChange"
+          />
         </label>
 
         <div v-if="boundMaterialDef && boundMaterialDef.builtin" class="builtin-desc-note">
-          <span class="builtin-tag">内置默认</span>
+          <span class="builtin-tag">内置</span>
           <span>{{ boundMaterialDef.description }}</span>
-        </div>
-
-        <div v-if="inferredOutputStyle" class="inferred-type-row">
-          <span>自动推断类型</span>
-          <div class="inferred-badge" :class="{ unbound: !boundMaterialDef }">
-            <i :style="{ background: inferredOutputStyle.color }" />
-            <code>{{ inferredOutputStyle.shader }}</code>
-            <small>{{ boundMaterialDef ? inferredOutputStyle.name : '未选择（回退零值）' }}</small>
-          </div>
         </div>
 
         <button type="button" class="jump-material-defs" @click="emit('open-material-defs')">
           <Icon name="layers" :size="13" />
-          <span>前往「材质配置」定义或修改 {{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
+          <span>前往「材质定义」管理 {{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
           <Icon name="arrow-up-right" :size="13" />
         </button>
       </div>
 
       <template v-if="paramSections.length">
         <div class="param-title">
-          <strong>参数</strong>
-          <button class="reset" title="恢复默认参数" @click="emit('reset')">
+          <strong>节点参数</strong>
+          <button v-tip="'恢复默认参数'" class="reset" @click="emit('reset')">
             <Icon name="reset" :size="12" />
-            重置
+            重置默认
           </button>
         </div>
 
@@ -422,6 +414,8 @@ function selectVectorScalar(scalar: ScalarType): void {
             <InspectorParamItem
               v-for="field in section.items"
               :key="current.id + ':' + (current.signature ?? '') + ':' + field.key"
+              :node-kind="current.kind"
+              :node-title="nodeLabel(current)"
               :param="field"
               :value="current.params[field.key]"
               :driven="drivenInputs.has(field.key)"
@@ -436,39 +430,131 @@ function selectVectorScalar(scalar: ScalarType): void {
       </template>
 
       <div v-else-if="current.kind === 'output'" class="output-note">
-        <Icon name="link" :size="15" />
+        <Icon name="link" :size="14" />
         {{ drivenInputs.size > 0 ? '已连接到平面纹理预览' : '连接颜色或强度以显示纹理' }}
       </div>
 
       <button v-if="canRemoveCurrent" class="remove-node" @click="emit('remove')">
         <Icon name="trash" :size="13" />
-        删除节点
+        删除此节点
       </button>
     </template>
-    <p v-else class="empty-text">选择画布中的节点以查看参数。</p>
+
+    <!-- 未选中节点时的极简引导态 -->
+    <div v-else class="inspector-empty">
+      <p>单击画布中任意节点可检视其签名并调节参数，双击空白区域可快速检索节点。</p>
+      <ul>
+        <li><kbd>/</kbd> 检索节点</li>
+        <li><kbd>F</kbd> 适应画布</li>
+        <li><kbd>G</kbd> 星座星河</li>
+      </ul>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.selected-titles {
+  min-width: 0;
+}
+.selected-titles strong,
+.selected-titles small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-sig-strip {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 11px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: #080c14;
+  border: 1px solid var(--border);
+}
+.sig-main-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.sig-code {
+  font: 10.5px/1.35 var(--mono);
+  color: #dff3ff;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sig-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.domain-chip,
+.time-chip {
+  font-style: normal;
+  font: 600 9.5px/1.35 var(--mono);
+  padding: 1px 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.domain-chip {
+  background: rgba(46, 229, 157, 0.1);
+  border: 1px solid rgba(46, 229, 157, 0.28);
+  color: #8af4ca;
+}
+.domain-chip.spatial {
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  color: var(--accent-strong);
+}
+.time-chip {
+  background: rgba(129, 140, 248, 0.14);
+  border: 1px solid rgba(129, 140, 248, 0.34);
+  color: #c7d2fe;
+}
+.generic-details {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 5px;
+}
+.generic-details summary {
+  cursor: pointer;
+  font-size: 10.5px;
+  color: var(--text-3);
+  user-select: none;
+}
+.generic-details summary:hover {
+  color: var(--text-2);
+}
+.type-clause-list {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+}
+.type-clause-list code {
+  font: 10px/1.4 var(--mono);
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
 .param-section-head {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  margin-top: 10px;
+  margin-top: 9px;
   margin-bottom: 5px;
-  padding: 4px 6px;
-  border-radius: 4px;
-  background: #1a1f20;
-  border: 1px solid #2b3233;
-  color: #b7c4bd;
+  padding: 4px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
 }
 .param-section-head:hover {
-  background: #22292a;
-  color: #e4eee8;
+  background: var(--raised);
+  color: var(--text-1);
 }
 .sec-caret {
   transition: transform 0.14s ease;
@@ -480,32 +566,32 @@ function selectVectorScalar(scalar: ScalarType): void {
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  margin-top: 8px;
+  margin-top: 6px;
   padding: 7px 9px;
-  border-radius: 5px;
-  background: #172722;
-  border: 1px solid #2b4a3e;
-  color: #bde6d3;
+  border-radius: var(--radius-sm);
+  background: rgba(34, 211, 238, 0.08);
+  border: 1px solid rgba(56, 232, 255, 0.26);
+  color: #c5f4ff;
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 1.48;
 }
 .mrt-status-banner.warning {
-  background: #272017;
-  border-color: #544126;
-  color: #eed09d;
+  background: rgba(246, 189, 75, 0.09);
+  border-color: rgba(246, 189, 75, 0.34);
+  color: #f8da94;
 }
 .material-ref-box {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 6px;
 }
 .readonly-hint {
   padding: 1px 6px;
   border-radius: 4px;
-  background: #1b2823;
-  border: 1px solid #304d40;
-  color: #9ed7bc;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.26);
+  color: var(--accent);
   font: 10px var(--mono);
 }
 .material-ref-select select:disabled {
@@ -518,57 +604,19 @@ function selectVectorScalar(scalar: ScalarType): void {
   gap: 7px;
   padding: 5px 8px;
   border-radius: 4px;
-  background: #151d1a;
-  border: 1px solid #283b33;
-  color: #b7cfc3;
+  background: #080c14;
+  border: 1px solid var(--border);
+  color: var(--text-2);
   font-size: 11px;
 }
 .builtin-tag {
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 3px;
-  background: #1f332a;
-  border: 1px solid #3c6552;
-  color: #a6eac7;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  color: var(--accent);
   font: 10px var(--mono);
-}
-.inferred-type-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 9px;
-  border-radius: 5px;
-  background: #161b1c;
-  border: 1px solid #293132;
-  font-size: 11px;
-  color: #9ca8a2;
-}
-.inferred-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.inferred-badge i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.inferred-badge code {
-  color: #e6f0eb;
-  font: 11px var(--mono);
-}
-.inferred-badge small {
-  color: #8f9c96;
-  font-size: 10.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.inferred-badge.unbound small {
-  color: #dfbe88;
 }
 .jump-material-defs {
   display: flex;
@@ -577,10 +625,10 @@ function selectVectorScalar(scalar: ScalarType): void {
   gap: 6px;
   width: 100%;
   padding: 7px 10px;
-  border-radius: 5px;
-  background: #1c2c25;
-  border: 1px solid #385e4d;
-  color: #c8f0dc;
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.3);
+  color: #d6f9ff;
   font-size: 11.5px;
   text-align: left;
 }
@@ -588,8 +636,42 @@ function selectVectorScalar(scalar: ScalarType): void {
   flex: 1;
 }
 .jump-material-defs:hover {
-  background: #243b31;
-  border-color: #4f856d;
-  color: #ecfff5;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
+}
+.inspector-empty {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: #080c14;
+  border: 1px solid var(--border-subtle);
+}
+.inspector-empty p {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.inspector-empty ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.inspector-empty li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.inspector-empty kbd {
+  font: 10px var(--mono);
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
 }
 </style>

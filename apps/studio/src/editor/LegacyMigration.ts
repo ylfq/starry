@@ -255,6 +255,9 @@ const legacyModelTransformPortToUniform: Record<string, string> = {
 /** 对未校验的原始 JSON 节点图对象执行原地兼容迁移（包含 `voronoiCell` → `voronoiNoise`、多插槽 `uv`、纯本地几何 + 坐标变换节点、`cameraInfo` 聚合及旧版一体式 `materialOutput` 拆分迁移）。 */
 export function migrateRawDocument(value: unknown): void {
   if (!isRecord(value) || !isRecord(value.graph) || !Array.isArray(value.graph.nodes)) return
+  if (value.preset === 'sapphire-jade-dissolve') {
+    value.preset = 'celadon-jade'
+  }
   const legacyVoronoiCellIds = new Set<string>()
   const removedPropertyIds = new Set<string>()
   const legacyUvOutputMap = new Map<string, string>()
@@ -345,6 +348,12 @@ export function migrateRawDocument(value: unknown): void {
       delete restParams.space
       return { ...raw, params: restParams }
     }
+    if (isRecord(raw) && raw.kind === 'vertexOutput') {
+      const oldParams = isRecord(raw.params) ? raw.params : {}
+      const mode = oldParams.normalMode
+      const normalMode = mode === 'flat' || mode === 'keep' ? mode : 'smooth'
+      return { ...raw, params: { normalMode } }
+    }
     // 仅当旧版 `materialOutput` 带有历史混合枚举 `shadingModel` 时，才拆分为独立材质节点 + 常规 `materialOutput`
     if (
       isRecord(raw) &&
@@ -403,6 +412,11 @@ export function migrateRawDocument(value: unknown): void {
       .filter((n): n is Record<string, unknown> => isRecord(n) && n.kind === 'cameraInfo' && typeof n.id === 'string')
       .map(n => n.id as string),
   )
+  const vertexOutputIds = new Set(
+    migratedNodes
+      .filter((n): n is Record<string, unknown> => isRecord(n) && n.kind === 'vertexOutput' && typeof n.id === 'string')
+      .map(n => n.id as string),
+  )
   const spawnedModelUniformNodes = new Map<string, Record<string, unknown>>()
   const spawnedClipSpaceNodes = new Map<string, Record<string, unknown>>()
   let needsEdgePrune = removedPropertyIds.size > 0
@@ -414,6 +428,9 @@ export function migrateRawDocument(value: unknown): void {
             if (!isRecord(raw)) return true
             if (typeof raw.from === 'string' && removedPropertyIds.has(raw.from)) return false
             if (typeof raw.to === 'string' && removedPropertyIds.has(raw.to)) return false
+            if (typeof raw.to === 'string' && vertexOutputIds.has(raw.to) && raw.input !== 'clipPosition') {
+              return false
+            }
             return true
           })
           .map(raw => {

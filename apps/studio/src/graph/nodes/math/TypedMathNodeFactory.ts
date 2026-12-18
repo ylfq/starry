@@ -7,9 +7,12 @@ import { arg, laneCount, laneType, op, typeName, type MathInput, type MathSpec, 
 import { bindingDim, bindingScalar, decomposeMathType, type GenWidth } from '../../../adapters/wgslTypeDomain'
 import type { NodeCompiler, NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
+import { MATH_NODE_FORMULAS } from '../../NodeSubtitles'
 import {
   libraryCategory,
   mathParamSpec,
+  resolveMathInputLabel,
+  resolveMathOutputLabel,
   resolveTypedDefault,
   type TypedMathParamInfo,
   type TypedMathParamSpec,
@@ -67,6 +70,8 @@ export interface TypedMathNodeSpec {
   portMeta?: (
     info: TypedMathParamInfo,
   ) => { label?: string; description?: string; default?: number | number[] } | undefined
+  /** 可选显式输出端口名称（缺省由 `resolveMathOutputLabel` 按运算语义推导）。 */
+  outputLabel?: string
   /** 可选自定义 WGSL 代码模板（仅 Three.js TSL 未原生内置的底层 WGSL 函数需要提供）。 */
   wgsl?: TypedWgslTemplate | undefined
   wgslBody?: boolean | undefined
@@ -168,7 +173,7 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
     color: spec.color ?? '#aa9fd1',
     icon: spec.icon ?? 'math',
     description: spec.description,
-    formula: spec.formula,
+    formula: spec.formula ?? MATH_NODE_FORMULAS[spec.kind],
     types: spec.types,
     idStyle: spec.idStyle,
     preferredFirst: spec.preferredFirst,
@@ -199,7 +204,8 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
         }
         const meta = spec.portMeta?.(info)
         const paramCfg = spec.params?.[inp.key]
-        const label = meta?.label ?? paramCfg?.label ?? inp.key.toUpperCase()
+        const label =
+          meta?.label ?? paramCfg?.label ?? resolveMathInputLabel(spec.kind, inp.key, inputs.length)
         const description = meta?.description ?? paramCfg?.description
         const defaultVal = meta?.default !== undefined ? meta.default : resolveTypedDefault(paramCfg, info)
         return arg(inp.key, inp.type, defaultVal, label, description)
@@ -214,9 +220,11 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
         output: outputType,
       })
 
+      const outputLabel = spec.outputLabel ?? resolveMathOutputLabel(spec.kind)
       return {
         inputs: mathInputs.map(({ key, label, type }) => ({ key, label, type })),
         output: outputType,
+        outputLabel,
         params: mathInputs.map(input => mathParamSpec(spec.kind, input, mathInputs.length)),
       }
     },

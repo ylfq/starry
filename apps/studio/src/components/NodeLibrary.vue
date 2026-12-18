@@ -1,157 +1,131 @@
 <script setup lang="ts">
 /**
  * 左侧节点库侧边栏组件。
- * 按分类折叠展示常用程序化节点，支持实时关键字过滤、WGSL 运算库快速检索、点击添加及拖入画布投放。
+ *
+ * 职责划分：
+ * - 数据检索与泛型签名索引交由 `editor/NodeSearchIndex.ts` 纯逻辑模块维护；
+ * - 本组件专注呈现五域筛选导航、全文搜索、最近使用快捷区与可折叠分类列表（单列/双列自适应），
+ *   点击或拖拽即可将全量 167 个着色器节点直接添加至画布。
  */
 
 import { computed, nextTick, ref } from 'vue'
-import { definitionOf, nodeEn, nodeKinds, nodeLabel, type Kind } from '../graph'
-import { componentGroup, mathItems, matchesMath, type MathItem } from '../editor/MathLibraryCatalog'
+import {
+  NODE_CATEGORIES,
+  NODE_DOMAINS,
+  definitionOf,
+  nodeKinds,
+  nodeLabel,
+  type Kind,
+  type NodeDomainId,
+} from '../graph'
 import { endNodeDrag, startNodeDrag } from '../editor/NodeDragTransfer'
+import { buildNodeLibraryTooltip, filterNodeCategories } from '../editor/NodeSearchIndex'
 import Icon from './Icon.vue'
-import MathLibrary from './MathLibrary.vue'
 
-defineEmits<{ add: [kind: Kind, signature?: string]; help: [] }>()
+const emit = defineEmits<{ add: [kind: Kind, signature?: string] }>()
 
 const searchBox = ref<HTMLInputElement>()
-const mathLibrary = ref<InstanceType<typeof MathLibrary>>()
+const listEl = ref<HTMLElement>()
+
 const query = ref('')
-const collapsed = ref<string[]>([])
+const activeDomain = ref<'all' | NodeDomainId>('all')
+const recentKinds = ref<Kind[]>([])
 
-interface LibraryEntry {
-  key: Kind
-  kind: Kind
-}
+// 「全部」视图下默认折叠低频底层运算组；切入单领域视图时展开该领域核心组
+const defaultAllFoldedIds = NODE_CATEGORIES.filter(cat => cat.defaultFoldedInAll).map(cat => cat.id)
+const defaultMathTabFoldedIds = ['math-round', 'math-logic', 'math-cast', 'math-bitwise', 'math-pack']
 
-interface LibraryGroup {
-  name: string
-  en: string
-  items: LibraryEntry[]
-}
-
-const entry = (kind: Kind): LibraryEntry => ({ key: kind, kind })
-
-const libraryGroups: LibraryGroup[] = [
-  { name: '输入', en: 'INPUT', items: ['uv', 'value', 'time', 'uniform'].map(entry) },
-  {
-    name: '几何与视角',
-    en: 'GEOMETRY',
-    items: [
-      'position',
-      'normal',
-      'tangent',
-      'cameraInfo',
-      'fresnel',
-      'frontFacing',
-      'vertexColor',
-      'vertexIndex',
-      'attribute',
-      'varying',
-    ].map(entry),
-  },
-  {
-    name: '坐标变换',
-    en: 'SPACE',
-    items: [
-      'localToWorld',
-      'worldToLocal',
-      'localToView',
-      'worldToView',
-      'viewToWorld',
-      'toClipSpace',
-      'tangentTransform',
-    ].map(entry),
-  },
-  { name: '变换', en: 'TRANSFORM', items: ['transformMatrix', 'transform'].map(entry) },
-  {
-    name: componentGroup,
-    en: 'COMPONENTS',
-    items: ['combine', 'combineMatrix', 'split', 'splitMatrix'].map(entry),
-  },
-  {
-    name: '基础运算',
-    en: 'MATH',
-    items: ['add', 'subtract', 'product', 'divide', 'min', 'max', 'sin', 'cos', 'abs', 'fract'].map(entry),
-  },
-  {
-    name: '噪声',
-    en: 'NOISE',
-    items: ['whiteNoise', 'valueNoise', 'perlinNoise', 'simplexNoise', 'voronoiNoise'].map(entry),
-  },
-  { name: '颜色处理', en: 'COLOR', items: ['ramp', 'mix', 'multiply', 'hsv'].map(entry) },
-  {
-    name: '材质与纹理',
-    en: 'MATERIAL',
-    items: [
-      'mapRange',
-      'heightToNormal',
-      'normalBlend',
-      'parallaxUV',
-      'triplanarCoord',
-      'triplanarBlend',
-      'imageTexture',
-    ].map(entry),
-  },
-  {
-    name: '材质着色',
-    en: 'SHADERS',
-    items: [
-      'basicMaterial',
-      'lambertMaterial',
-      'phongMaterial',
-      'toonMaterial',
-      'standardMaterial',
-      'physicalMaterial',
-    ].map(entry),
-  },
-  { name: '输出', en: 'OUTPUT', items: ['output', 'materialOutput', 'mrtOutput', 'vertexOutput'].map(entry) },
-]
-
-const componentItems = mathItems.filter(item => item.component)
-const term = computed(() => query.value.trim().toLowerCase())
-
-const matches = computed(() =>
-  term.value ? mathItems.filter(item => item.quickSearch && matchesMath(item, term.value)) : [],
-)
-
-const quickResults = computed(() => {
-  const exact = (item: MathItem) => Number(item.name.toLowerCase() === term.value)
-  return [...matches.value].sort((a, b) => exact(b) - exact(a)).slice(0, 4)
+const foldedByScope = ref<Record<string, Set<string>>>({
+  all: new Set(defaultAllFoldedIds),
+  io: new Set(),
+  space: new Set(),
+  math: new Set(defaultMathTabFoldedIds),
+  surface: new Set(),
+  shader: new Set(),
 })
 
-function searchComponents(q: string): LibraryEntry[] {
-  return componentItems.filter(item => matchesMath(item, q)).map(item => entry(item.kind))
-}
+const term = computed(() => query.value.trim().toLowerCase())
 
-const groups = computed(() =>
-  libraryGroups
-    .map(group => {
-      const items =
-        group.en === 'COMPONENTS' && term.value
-          ? searchComponents(term.value)
-          : group.items.filter(item => {
-              const label = nodeLabel(item)
-              const en = nodeEn(item)
-              return [label, en, item.kind].join(' ').toLowerCase().includes(term.value)
-            })
-      const count =
-        group.en === 'MATH'
-          ? query.value
-            ? matches.value.length || items.length
-            : mathItems.length
-          : items.length
-      return { ...group, items, count }
-    })
-    .filter(group => group.count > 0),
+const allMatchingCategories = computed(() => filterNodeCategories(query.value))
+
+const globalMatchCount = computed(() =>
+  allMatchingCategories.value.reduce((acc, cat) => acc + cat.kinds.length, 0),
 )
 
-function toggleGroup(key: string): void {
-  collapsed.value = collapsed.value.includes(key)
-    ? collapsed.value.filter(k => k !== key)
-    : [...collapsed.value, key]
+const visibleCategories = computed(() => {
+  if (activeDomain.value === 'all') return allMatchingCategories.value
+  return allMatchingCategories.value.filter(cat => cat.domain === activeDomain.value)
+})
+
+const visibleNodeCount = computed(() =>
+  visibleCategories.value.reduce((acc, cat) => acc + cat.kinds.length, 0),
+)
+
+const activeFoldSet = computed(() => foldedByScope.value[activeDomain.value] ?? foldedByScope.value.all!)
+
+function isFolded(catId: string): boolean {
+  if (term.value) return false
+  return activeFoldSet.value.has(catId)
 }
 
-/** 聚焦并全选节点搜索框（供 `/`、`A` 快捷键与画布双击空白触发）。 */
+function toggleCategory(catId: string): void {
+  if (term.value) return
+  const scope = activeDomain.value
+  const next = new Set(foldedByScope.value[scope])
+  if (next.has(catId)) next.delete(catId)
+  else next.add(catId)
+  foldedByScope.value = { ...foldedByScope.value, [scope]: next }
+}
+
+const allVisibleFolded = computed(() => {
+  if (term.value || visibleCategories.value.length === 0) return false
+  const set = activeFoldSet.value
+  return visibleCategories.value.every(cat => set.has(cat.id))
+})
+
+function toggleAllVisible(): void {
+  if (term.value || visibleCategories.value.length === 0) return
+  const scope = activeDomain.value
+  const next = new Set(foldedByScope.value[scope])
+  if (allVisibleFolded.value) {
+    for (const cat of visibleCategories.value) next.delete(cat.id)
+  } else {
+    for (const cat of visibleCategories.value) next.add(cat.id)
+  }
+  foldedByScope.value = { ...foldedByScope.value, [scope]: next }
+}
+
+function selectDomain(domain: 'all' | NodeDomainId): void {
+  if (activeDomain.value === domain) return
+  activeDomain.value = domain
+  if (listEl.value) listEl.value.scrollTop = 0
+}
+
+function recordRecent(kind: Kind): void {
+  recentKinds.value = [kind, ...recentKinds.value.filter(k => k !== kind)].slice(0, 4)
+}
+
+function handleAdd(kind: Kind): void {
+  recordRecent(kind)
+  emit('add', kind)
+}
+
+function handleDragStart(event: DragEvent, kind: Kind): void {
+  // 避免在 dragstart 同帧修改「最近使用」列表触发侧栏 DOM 重排与拖拽快照卡顿，改为投放成功后记录
+  startNodeDrag(event, kind)
+}
+
+function handleSearchEnter(): void {
+  const firstKind = visibleCategories.value[0]?.kinds[0]
+  if (firstKind) {
+    handleAdd(firstKind)
+  } else if (activeDomain.value !== 'all' && allMatchingCategories.value[0]?.kinds[0]) {
+    activeDomain.value = 'all'
+    handleAdd(allMatchingCategories.value[0].kinds[0])
+  }
+}
+
+/** 聚焦并全选节点搜索框（供 `/`、`A` 快捷键与画布空白双击触发）。 */
 async function focusSearch(): Promise<void> {
   await nextTick()
   searchBox.value?.focus()
@@ -163,98 +137,180 @@ function clearSearch(): void {
   searchBox.value?.blur()
 }
 
-defineExpose({ focusSearch })
+defineExpose({ focusSearch, recordRecent })
 </script>
 
 <template>
-  <aside class="library-panel">
-    <div class="panel-heading">
-      <div class="eyebrow">NODE LIBRARY</div>
-      <div class="heading-line">
-        <h2>节点库</h2>
-        <span class="count-tag" :title="`共 ${nodeKinds.length} 个聚合节点类型`">{{ nodeKinds.length }}</span>
+  <aside class="library-panel" aria-label="节点库侧边栏">
+    <header class="library-header">
+      <div class="library-brand-row">
+        <div class="library-title-cluster">
+          <h2>节点库</h2>
+          <span
+            v-tip="{ text: `当前显示 ${visibleNodeCount} / 共 ${nodeKinds.length} 个节点`, placement: 'bottom' }"
+            class="count-tag"
+          >
+            {{
+              visibleNodeCount === nodeKinds.length
+                ? nodeKinds.length
+                : `${visibleNodeCount}/${nodeKinds.length}`
+            }}
+          </span>
+        </div>
+
+        <button
+          v-tip="{ text: allVisibleFolded ? '展开当前全部分类' : '折叠当前全部分类', placement: 'bottom' }"
+          type="button"
+          class="icon-button fold-all-btn"
+          :disabled="!!term"
+          :aria-label="allVisibleFolded ? '展开当前全部分类' : '折叠当前全部分类'"
+          @click="toggleAllVisible"
+        >
+          <Icon name="fold" :size="13" />
+        </button>
       </div>
-    </div>
-    <label class="search-field">
-      <Icon name="search" :size="15" />
-      <input
-        ref="searchBox"
-        v-model="query"
-        placeholder="搜索节点…"
-        aria-label="搜索节点"
-        @keydown.esc="clearSearch"
-      />
-      <kbd v-if="!query">/</kbd>
-      <button v-else title="清空搜索" @click.prevent="query = ''"><Icon name="close" :size="12" /></button>
-    </label>
-    <div class="node-list">
-      <div
-        v-for="group in groups"
-        :key="group.en"
+
+      <label class="search-field">
+        <Icon name="search" :size="13.5" />
+        <input
+          ref="searchBox"
+          v-model="query"
+          placeholder="搜索节点、符号或 WGSL 函数…"
+          aria-label="搜索节点"
+          @keydown.esc="clearSearch"
+          @keydown.enter.prevent="handleSearchEnter"
+        />
+        <kbd v-if="!query" v-tip="{ text: '快速检索节点', shortcut: '/', placement: 'bottom' }">/</kbd>
+        <button v-else v-tip="'清空搜索'" type="button" @click.prevent="query = ''">
+          <Icon name="close" :size="12" />
+        </button>
+      </label>
+
+      <nav class="domain-rail" aria-label="节点领域筛选">
+        <button
+          v-tip="{ text: '浏览全部五大领域节点', placement: 'bottom' }"
+          type="button"
+          class="domain-tab"
+          :class="{ active: activeDomain === 'all' }"
+          style="--dom-accent: #38e8ff"
+          @click="selectDomain('all')"
+        >
+          全部
+        </button>
+        <button
+          v-for="dom in NODE_DOMAINS"
+          :key="dom.id"
+          v-tip="{ text: dom.label, accent: dom.accent, placement: 'bottom' }"
+          type="button"
+          class="domain-tab"
+          :class="{ active: activeDomain === dom.id }"
+          :style="{ '--dom-accent': dom.accent }"
+          @click="selectDomain(dom.id)"
+        >
+          {{ dom.shortLabel }}
+        </button>
+      </nav>
+    </header>
+
+    <div ref="listEl" class="node-list">
+      <section
+        v-if="!term && activeDomain === 'all' && recentKinds.length > 0"
+        class="recent-section"
+        aria-label="最近使用节点"
+      >
+        <div class="recent-head">
+          <span>最近使用</span>
+          <button v-tip="'清空最近记录'" type="button" @click="recentKinds = []">清空</button>
+        </div>
+        <div class="group-items is-grid">
+          <button
+            v-for="kind in recentKinds"
+            :key="'recent-' + kind"
+            v-tip="buildNodeLibraryTooltip(kind)"
+            type="button"
+            class="library-item is-compact"
+            :style="{ '--node-color': definitionOf(kind).color }"
+            draggable="true"
+            @dragstart="handleDragStart($event, kind)"
+            @dragend="endNodeDrag"
+            @click="handleAdd(kind)"
+          >
+            <span class="kind-icon">
+              <Icon :name="definitionOf(kind).icon ?? kind" :size="11.5" />
+            </span>
+            <span class="item-label">{{ nodeLabel({ kind }) }}</span>
+          </button>
+        </div>
+      </section>
+
+      <section
+        v-for="cat in visibleCategories"
+        :key="cat.id"
         class="library-group"
-        :class="{ 'math-group': group.en === 'MATH' || group.en === 'COMPONENTS' }"
+        :style="{ '--group-accent': cat.accent }"
       >
         <button
+          type="button"
           class="group-head"
-          :aria-expanded="!!query || !collapsed.includes(group.en)"
-          @click="toggleGroup(group.en)"
+          :aria-expanded="!isFolded(cat.id)"
+          @click="toggleCategory(cat.id)"
         >
           <Icon
             class="group-caret"
-            :class="{ fold: collapsed.includes(group.en) && !query }"
+            :class="{ fold: isFolded(cat.id) }"
             name="chevron"
-            :size="13"
+            :size="11"
           />
-          <span>{{ group.name }}</span>
-          <small>{{ String(group.count).padStart(2, '0') }}</small>
+          <span class="group-title">{{ cat.name }}</span>
+          <small class="group-count">{{ cat.kinds.length }}</small>
         </button>
-        <div v-if="query || !collapsed.includes(group.en)" class="group-items">
+
+        <div
+          v-if="!isFolded(cat.id)"
+          class="group-items"
+          :class="{ 'is-grid': cat.layout === 'grid' }"
+        >
           <button
-            v-if="group.en === 'MATH' && (!query || matches.length)"
-            class="browse-math"
-            @click="mathLibrary?.open(query)"
-          >
-            <Icon name="math" :size="16" />
-            <span>{{ query ? '查看匹配的 WGSL 运算' : 'WGSL 运算库' }}</span>
-            <span aria-hidden="true">›</span>
-          </button>
-          <button
-            v-for="result in group.en === 'MATH' ? quickResults : []"
-            :key="result.key"
-            class="math-result"
-            draggable="true"
-            :title="`${result.label} · ${result.signature}（点击或拖入画布添加）`"
-            @dragstart="startNodeDrag($event, result.kind)"
-            @dragend="endNodeDrag"
-            @click="$emit('add', result.kind)"
-          >
-            {{ result.name }}
-          </button>
-          <button
-            v-for="item in group.items"
-            :key="item.key"
+            v-for="kind in cat.kinds"
+            :key="kind"
+            v-tip="buildNodeLibraryTooltip(kind)"
+            type="button"
             class="library-item"
+            :class="{ 'is-compact': cat.layout === 'grid' }"
+            :style="{ '--node-color': definitionOf(kind).color }"
             draggable="true"
-            :title="'点击或拖入画布添加' + nodeLabel(item)"
-            @dragstart="startNodeDrag($event, item.kind)"
+            @dragstart="handleDragStart($event, kind)"
             @dragend="endNodeDrag"
-            @click="$emit('add', item.kind)"
+            @click="handleAdd(kind)"
           >
-            <span :style="{ '--node-color': definitionOf(item.kind).color }" class="kind-icon">
-              <Icon :name="definitionOf(item.kind).icon ?? item.kind" :size="15" />
+            <span class="kind-icon">
+              <Icon :name="definitionOf(kind).icon ?? kind" :size="cat.layout === 'grid' ? 11.5 : 13.5" />
             </span>
-            <span>{{ nodeLabel(item) }}</span>
-            <Icon class="item-add" name="plus" :size="13" />
+            <span class="item-label">{{ nodeLabel({ kind }) }}</span>
+            <Icon v-if="cat.layout === 'list'" class="item-add" name="plus" :size="11.5" />
           </button>
         </div>
+      </section>
+
+      <div v-if="!visibleCategories.length" class="empty-state">
+        <p>当前筛选下没有匹配的节点</p>
+        <button
+          v-if="activeDomain !== 'all' && globalMatchCount > 0"
+          type="button"
+          class="empty-switch-btn"
+          @click="selectDomain('all')"
+        >
+          查看全部领域中的 {{ globalMatchCount }} 个匹配项
+        </button>
+        <button
+          v-else-if="query"
+          type="button"
+          class="empty-switch-btn"
+          @click="query = ''"
+        >
+          清空搜索条件
+        </button>
       </div>
-      <p v-if="!groups.length" class="empty-text">没有匹配的节点</p>
     </div>
-    <button class="help-link" @click="$emit('help')">
-      <Icon name="keyboard" :size="17" />
-      <span>操作与快捷键</span>
-      <kbd>?</kbd>
-    </button>
   </aside>
-  <MathLibrary ref="mathLibrary" @add="kind => $emit('add', kind)" />
 </template>

@@ -10,7 +10,7 @@ import { defineNode } from '../../NodeDefinitionFactory'
 export const tangentNode: NodeDefinition = defineNode({
   kind: 'tangent',
   label: '几何切线',
-  en: 'Local Tangent',
+  en: 'Tangent',
   group: '几何与视角',
   color: '#6fa8d2',
   description:

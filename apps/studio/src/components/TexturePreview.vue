@@ -40,7 +40,8 @@ function syncSurface(): void {
   if (!frame.value || !canvasEl.value) return
   const { clientWidth: w, clientHeight: h } = frame.value
   if (w <= 0 || h <= 0) return
-  const ratio = Math.min(window.devicePixelRatio || 1, 2, props.resolution / Math.max(w, h))
+  // 渲染器已启用 4x 硬件 MSAA，将内部 DPR 上限控制在 1.5 可大幅降低高分屏像素填充与带宽占用
+  const ratio = Math.min(window.devicePixelRatio || 1, 1.5, props.resolution / Math.max(w, h))
   const width = Math.max(1, Math.round(w * ratio))
   const height = Math.max(1, Math.round(h * ratio))
   gpu!.attachMain(canvasEl.value, width, height, props.mode, orbit.yaw.value, {
@@ -72,8 +73,8 @@ onBeforeUnmount(() => {
     :class="{ globe: is3DPreviewMode(mode) }"
     role="img"
     :aria-label="is3DPreviewMode(mode) ? '三维材质预览，拖动旋转、滚轮缩放、双击复位' : '平面纹理预览'"
+    v-tip="is3DPreviewMode(mode) ? { text: '三维视窗交互', hint: '拖动旋转 · 滚轮缩放 · 双击复位相机', placement: 'top' } : undefined"
     :tabindex="is3DPreviewMode(mode) ? 0 : undefined"
-    :title="is3DPreviewMode(mode) ? '拖动旋转 · 滚轮缩放 · 双击复位相机' : undefined"
     @pointerdown="orbit.startDrag"
     @pointermove="orbit.moveDrag"
     @pointerup="orbit.endDrag"
@@ -95,7 +96,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #151716;
+  background: radial-gradient(circle at 50% 42%, #101827 0%, #070a10 100%);
 }
 .texture-preview canvas {
   display: block;
@@ -110,7 +111,7 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 .texture-preview:focus-visible {
-  outline: 2px solid #a1ffd3;
+  outline: 2px solid #38e8ff;
   outline-offset: -2px;
 }
 </style>

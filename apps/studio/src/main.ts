@@ -4,6 +4,7 @@
  * 否则展示环境引导页面 `UnsupportedPage`。
  */
 
+import { vTip } from '@starry/node-canvas'
 import { createApp } from 'vue'
 import './style.css'
 import App from './App.vue'
@@ -27,8 +28,11 @@ if (adapter) {
     void gpu.ctx.recover()
   })
   const app = createApp(App)
+  app.directive('tip', vTip)
   app.provide(gpuServiceKey, gpu)
   app.mount('#app')
 } else {
-  createApp(UnsupportedPage).mount('#app')
+  const fallbackApp = createApp(UnsupportedPage)
+  fallbackApp.directive('tip', vTip)
+  fallbackApp.mount('#app')
 }

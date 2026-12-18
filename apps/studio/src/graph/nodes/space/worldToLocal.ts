@@ -11,7 +11,7 @@ import {
 
 export const worldToLocalNode: NodeDefinition = defineNode({
   kind: 'worldToLocal',
-  label: '坐标-世界转本地',
+  label: '坐标世界转本地',
   en: 'World → Local',
   group: '坐标变换',
   color: '#68b89f',
@@ -27,6 +27,7 @@ export const worldToLocalNode: NodeDefinition = defineNode({
     },
   ],
   output: 'color',
+  outputLabel: '本地向量',
   params: [
     enumParam('mode', '向量语义', 'point', SPACE_MODE_OPTIONS, {
       segmented: true,
