@@ -16,6 +16,7 @@ import type {
   OutputPort,
   PortType,
 } from './GraphTypes'
+import { canonicalNodeGroup } from './NodeTaxonomy'
 import type { ParamSpec } from './ParamSpecs'
 import { buildNodeSignature, synthesizeConcreteScheme, wrapOutputCompiler, type MonomorphSpec } from './SignatureBuilder'
 
@@ -46,6 +47,7 @@ export interface NodeSpec {
   /** 单态具体节点可直接声明输入、输出与本地参数。 */
   inputs?: InputPort[] | undefined
   output?: PortType | null | undefined
+  outputLabel?: string | undefined
   outputs?: OutputPort[] | undefined
   params?: ParamSpec[] | undefined
   overloadable?: boolean | undefined
@@ -78,7 +80,8 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
     ({ clause, bindings, inputs, outputs, id, pivot }) => {
       if (spec.monomorph) {
         const m = spec.monomorph({ clause, bindings, inputs, outputs, id, pivot })
-        return buildNodeSignature(id, bindings, pivot, m, spec.wrapOutput)
+        const merged = m.outputLabel === undefined && spec.outputLabel !== undefined ? { ...m, outputLabel: spec.outputLabel } : m
+        return buildNodeSignature(id, bindings, pivot, merged, spec.wrapOutput)
       }
       return buildNodeSignature(
         id,
@@ -87,6 +90,7 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
         {
           inputs: spec.inputs,
           output: spec.output,
+          outputLabel: spec.outputLabel,
           outputs: spec.outputs,
           params: spec.params,
           previewType: spec.previewType,
@@ -99,12 +103,13 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
 
   const { isPolymorphic, defaultSignature } = polyCache
   const compile: NodeCompiler = spec.wrapOutput ? wrapOutputCompiler(spec.compile) : spec.compile
+  const canonicalGroup = canonicalNodeGroup(spec.kind, spec.group)
 
   return {
     kind: spec.kind,
     label: spec.label,
     en: spec.en,
-    group: spec.group,
+    group: canonicalGroup,
     color: spec.color,
     ...(spec.description !== undefined ? { description: spec.description } : {}),
     ...(spec.icon !== undefined ? { icon: spec.icon } : {}),
@@ -124,7 +129,17 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
     ...(spec.animated ? { animated: true } : {}),
     ...(spec.readout ? { readout: true } : {}),
     ...(spec.previewType !== undefined ? { previewType: spec.previewType } : {}),
-    ...(spec.library !== undefined ? { library: spec.library } : {}),
+    ...(spec.library !== undefined
+      ? {
+          library: {
+            ...spec.library,
+            group: canonicalGroup,
+            ...(spec.library.search
+              ? { search: [...new Set([...spec.library.search, canonicalGroup])] }
+              : {}),
+          },
+        }
+      : {}),
     instantiate: polyCache.instantiate,
     resolveSignature: polyCache.resolveById,
     selectableSignatures: polyCache.selectable,

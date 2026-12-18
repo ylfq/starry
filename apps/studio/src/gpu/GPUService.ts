@@ -45,6 +45,9 @@ function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true
 }
 
+/** 动画播放期间标量读数 GPU→CPU 回读最小时间间隔（10Hz，显著减少管线同步等待）。 */
+const ANIMATED_READOUT_INTERVAL_MS = 100
+
 /** 工作室全局 GPU 渲染与回读调度服务。 */
 export class GPUService {
   readonly ctx = new GPUContext()
@@ -80,6 +83,7 @@ export class GPUService {
   private seconds = 0
   private storeNeedsSync = false
   private readoutsDirty = false
+  private lastAnimatedReadoutMs = 0
   private rafId = 0
   private disposed = false
 
@@ -90,7 +94,10 @@ export class GPUService {
       if (this.surfaces.markAllDirty()) this.wake()
     })
     this.programs = new ProgramCache(this.ctx, this.store, fullKey => this.handleProgramReady(fullKey))
-    this.readoutKernel = new ReadoutKernel(this.ctx, this.store, () => this.wake())
+    this.readoutKernel = new ReadoutKernel(this.ctx, this.store, () => {
+      this.storeNeedsSync = true
+      this.wake()
+    })
 
     this.ctx.onRecovered(() => {
       this.programs.clear()
@@ -334,14 +341,20 @@ export class GPUService {
     }
   }
 
-  /** 更新全局动画时间，仅唤醒依赖时间的表面与读数。 */
+  /** 更新全局动画时间，仅唤醒依赖时间的表面；连续播放时对标量回读执行 10Hz 节流，拖拽跳转则立即刷新。 */
   setSeconds(seconds: number): void {
     if (Object.is(this.seconds, seconds)) return
+    const delta = Math.abs(seconds - this.seconds)
     this.seconds = seconds
     let anyDirty = this.surfaces.markAnimatedDirty()
     if (this.readoutPlan.hasAnimatedReadout) {
-      this.readoutsDirty = true
-      anyDirty = true
+      const now = performance.now()
+      const isJump = delta >= 0.25 || seconds === 0
+      if (isJump || now - this.lastAnimatedReadoutMs >= ANIMATED_READOUT_INTERVAL_MS) {
+        this.readoutsDirty = true
+        this.lastAnimatedReadoutMs = now
+        anyDirty = true
+      }
     }
     if (anyDirty) this.wake()
   }
@@ -543,9 +556,6 @@ export class GPUService {
         this.buildMainProgram(snapshotIndex, outId, channel, mainKey),
       )
       if (ready) {
-        const changed = this.store.sync(this.graph, this.index.nodes)
-        for (const id of this.syncMaterialUniformNodes()) changed.add(id)
-        this.markAffectedDirty(changed)
         if (ready.sphere) ready.sphere.value = main.mode !== 'plane' ? 1 : 0
         this.ctx.drawSurface(main.target, main.width, main.height, ready.material, main.mode, main.yaw, {
           pitch: main.pitch,

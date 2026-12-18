@@ -13,7 +13,7 @@ import {
 export const toonMaterialNode: NodeDefinition = defineNode({
   kind: 'toonMaterial',
   label: '卡通材质',
-  en: 'Toon Material',
+  en: 'Toon',
   group: '材质着色',
   color: '#df9478',
   description:

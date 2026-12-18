@@ -19,7 +19,6 @@ const emit = defineEmits<{
 <template>
   <div class="gpu-overlay" role="alertdialog" aria-modal="true" :aria-label="statusLabel">
     <div class="gpu-overlay-card">
-      <div class="eyebrow mint">WEBGPU DEVICE</div>
       <h2>{{ status === 'failed' ? '图形设备恢复失败' : '显卡已重置，正在恢复…' }}</h2>
       <p>
         {{
@@ -37,30 +36,28 @@ const emit = defineEmits<{
 .gpu-overlay {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 35;
   display: grid;
   place-items: center;
   padding: 24px;
-  background: #0b0e0ecc;
-  backdrop-filter: blur(4px);
+  background: rgba(4, 7, 13, 0.88);
 }
 .gpu-overlay-card {
   width: min(420px, 100%);
   padding: 24px 26px;
-  border-radius: 10px;
-  background: var(--panel);
-  border: 1px solid #434d47;
-  box-shadow: 0 20px 60px #0009;
+  border-radius: var(--radius-lg);
+  background: #0d1320;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.78);
 }
 .gpu-overlay-card h2 {
-  margin-top: 6px;
   font-size: 18px;
 }
 .gpu-overlay-card p {
   margin-top: 10px;
   font-size: 12.5px;
   line-height: 1.65;
-  color: var(--muted);
+  color: var(--text-2);
 }
 .retry-btn {
   margin-top: 16px;

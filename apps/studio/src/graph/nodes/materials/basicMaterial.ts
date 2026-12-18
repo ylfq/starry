@@ -6,7 +6,7 @@ import { BASE_COLOR_PORT, makeBaseColorParam, makeEnvCombineParam, readEnvCombin
 export const basicMaterialNode: NodeDefinition = defineNode({
   kind: 'basicMaterial',
   label: '基础材质',
-  en: 'Basic Material',
+  en: 'Basic Unlit',
   group: '材质着色',
   color: '#8ab8a8',
   description:

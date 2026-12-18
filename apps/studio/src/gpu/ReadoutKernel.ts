@@ -36,6 +36,10 @@ export class ReadoutKernel {
   private readonly onCatchup: () => void
 
   private kernelKey = ''
+  private compiledKernelKey = ''
+  private compilingKernelKey = ''
+  private failedKernelKey = ''
+  private compileTimer = 0
   private computeNode: ComputeNode | null = null
   private storageNode: StorageBufferNode<'uint'> | null = null
   private usedUniforms = new Set<string>()
@@ -62,21 +66,30 @@ export class ReadoutKernel {
     slot.capacity = nextCap
   }
 
+  /** 计算读数内核结构缓存键。 */
+  private computeKernelKey(
+    index: GraphIndex,
+    items: ReadoutItem[],
+    materialDefs?: MaterialDefinitions,
+  ): string {
+    const defsStamp = materialDefsStructuralStamp(materialDefs)
+    return JSON.stringify([
+      defsStamp,
+      items.map(item => [item.key, item.type, subgraphKey(index, item.nodeId)]),
+    ])
+  }
+
   /** 按读数项与祖先子图结构键按需重建单线程 Compute 节点。 */
   private ensureKernel(
     index: GraphIndex,
     items: ReadoutItem[],
     totalWords: number,
+    key: string,
     materialDefs?: MaterialDefinitions,
   ): void {
-    const defsStamp = materialDefsStructuralStamp(materialDefs)
-    const key = JSON.stringify([
-      defsStamp,
-      items.map(item => [item.key, item.type, subgraphKey(index, item.nodeId)]),
-    ])
     if (key === this.kernelKey && this.computeNode && this.storageNode) return
 
-    this.releaseKernel()
+    this.releaseKernelResources()
     const uniforms = new Set<string>()
     const out = instancedArray(totalWords, 'uint')
     const compute = Fn(() => {
@@ -105,6 +118,57 @@ export class ReadoutKernel {
     this.usedUniforms = uniforms
   }
 
+  /** 在下一宏任务中异步构建并预编译新的 Compute 管线，防止新增/连线节点同帧触发同步着色器编译卡顿。 */
+  private scheduleAsyncKernelCompile(
+    index: GraphIndex,
+    items: ReadoutItem[],
+    totalWords: number,
+    key: string,
+    materialDefs?: MaterialDefinitions,
+  ): void {
+    if (this.compilingKernelKey === key || this.failedKernelKey === key) return
+    if (this.compileTimer) {
+      window.clearTimeout(this.compileTimer)
+      this.compileTimer = 0
+    }
+    this.compilingKernelKey = key
+    const snapshot = items.slice()
+    const epoch = this.ctx.epoch
+
+    this.compileTimer = window.setTimeout(() => {
+      this.compileTimer = 0
+      const renderer = this.ctx.renderer
+      if (!renderer || this.ctx.status.value !== 'ready' || this.ctx.epoch !== epoch || this.compilingKernelKey !== key) {
+        return
+      }
+      this.ensureKernel(index, snapshot, totalWords, key, materialDefs)
+      const node = this.computeNode
+      if (!node) {
+        this.compilingKernelKey = ''
+        return
+      }
+      void renderer
+        .compileComputeAsync(node)
+        .then(() => {
+          if (this.ctx.epoch !== epoch || this.kernelKey !== key) return
+          this.compiledKernelKey = key
+          this.compilingKernelKey = ''
+          this.failedKernelKey = ''
+          this.needsCatchup = true
+          if (this.ctx.status.value === 'ready') {
+            this.onCatchup()
+          }
+        })
+        .catch(() => {
+          if (this.ctx.epoch !== epoch) return
+          if (this.compilingKernelKey === key) {
+            this.compilingKernelKey = ''
+            this.failedKernelKey = key
+          }
+        })
+    }, 0)
+  }
+
   /** 派发一次读数计算并异步解码回读结果。 */
   dispatch(
     index: GraphIndex,
@@ -121,6 +185,12 @@ export class ReadoutKernel {
     const renderer = this.ctx.renderer
     if (!renderer || this.ctx.status.value !== 'ready') return
 
+    const key = this.computeKernelKey(index, items, materialDefs)
+    if (key !== this.compiledKernelKey || !this.computeNode || !this.storageNode) {
+      this.scheduleAsyncKernelCompile(index, items, totalWords, key, materialDefs)
+      return
+    }
+
     const slot = this.slots.find(s => !s.busy)
     if (!slot) {
       this.needsCatchup = true
@@ -130,8 +200,6 @@ export class ReadoutKernel {
     this.needsCatchup = false
     const byteLength = totalWords * 4
     this.ensureSlotCapacity(slot, byteLength)
-    this.ensureKernel(index, items, totalWords, materialDefs)
-    if (!this.computeNode || !this.storageNode) return
 
     const snapshot = items.slice()
     const snapshotWords = totalWords
@@ -195,8 +263,8 @@ export class ReadoutKernel {
       })
   }
 
-  /** 释放当前编译的 Compute 节点、存储缓冲区及其持有的 uniform 引用。 */
-  private releaseKernel(): void {
+  /** 仅释放已构建的 Compute 节点、存储缓冲区与 uniform 引用（不影响正在进行的异步编译状态标记）。 */
+  private releaseKernelResources(): void {
     if (this.computeNode) {
       this.computeNode.dispose()
       this.computeNode = null
@@ -210,6 +278,18 @@ export class ReadoutKernel {
       this.usedUniforms = new Set()
     }
     this.kernelKey = ''
+    this.compiledKernelKey = ''
+  }
+
+  /** 彻底释放当前 Compute 管线并中止待执行的异步预编译任务。 */
+  private releaseKernel(): void {
+    if (this.compileTimer) {
+      window.clearTimeout(this.compileTimer)
+      this.compileTimer = 0
+    }
+    this.compilingKernelKey = ''
+    this.failedKernelKey = ''
+    this.releaseKernelResources()
   }
 
   /** 设备丢失重建时重置内核与双缓冲槽位。 */

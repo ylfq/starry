@@ -16,6 +16,9 @@ export interface StudioShortcutOptions {
   onRemove: () => void
   onFit: () => void
   onOpenHelp: () => void
+  onToggleLibrary?: () => void
+  onToggleInspector?: () => void
+  onToggleGalaxy?: () => void
 }
 
 /** 挂载并自动清理工作室全局快捷键监听。 */
@@ -48,6 +51,12 @@ export function useStudioShortcuts(options: StudioShortcutOptions): void {
       options.onRemove()
     } else if (key === 'f') {
       options.onFit()
+    } else if (key === 'g') {
+      options.onToggleGalaxy?.()
+    } else if (event.key === '[') {
+      options.onToggleLibrary?.()
+    } else if (event.key === ']') {
+      options.onToggleInspector?.()
     } else if (key === '?') {
       options.onOpenHelp()
     }

@@ -4,7 +4,7 @@ import type { NodeDefinition } from '../GraphTypes'
 export const outputNode: NodeDefinition = defineNode({
   kind: 'output',
   label: '纹理输出',
-  en: 'Texture Output',
+  en: '2D Output',
   group: '输出',
   color: '#91ad82',
   description: '将连接的纹理呈现到预览窗口。',

@@ -16,10 +16,11 @@ export const parallaxUVNode: NodeDefinition = defineNode({
     { key: 'height', label: '高度场', type: 'scalar' },
   ],
   output: 'uv',
+  outputLabel: '偏移坐标',
   params: [
     rangeParam('depth', '视差深度', 0.05, -0.25, 0.25, 0.005, {
       softRange: true,
-      description: '视差深度偏移比例（建议保持在 0.02 ~ 0.12 以避免掠射角拉伸）',
+      description: '控制采样坐标随视线倾角偏移的视差深度比例',
     }),
   ],
   compile({ ops, inputs }) {

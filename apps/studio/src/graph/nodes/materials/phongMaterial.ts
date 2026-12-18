@@ -15,7 +15,7 @@ import {
 export const phongMaterialNode: NodeDefinition = defineNode({
   kind: 'phongMaterial',
   label: '高光材质',
-  en: 'Phong Material',
+  en: 'Phong',
   group: '材质着色',
   color: '#72b4ad',
   description:

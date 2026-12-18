@@ -15,6 +15,7 @@ export const multiplyNode: NodeDefinition = defineNode({
     { key: 'b', label: '颜色 B', type: 'color' },
   ],
   output: 'color',
+  outputLabel: '颜色',
   wrapOutput: true,
   params: [rangeParam('gain', '增益', 1, 0, 3, 0.01, { description: '逐通道相乘后的整体亮度缩放倍数' })],
   compile({ ops: { n, vec, mul, clamp }, inputs: { color, scalar } }) {

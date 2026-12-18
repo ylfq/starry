@@ -17,6 +17,18 @@ export {
 } from './GraphTopology'
 export { wirePath, type Point } from './WirePath'
 export {
+  DEFAULT_DOT_GRID_STEP,
+  DOT_GRID_COARSEN_PX,
+  DOT_GRID_RADIUS_PX,
+  DOT_GRID_SUBDIVIDE_PX,
+  paintAdaptiveDotGrid,
+  resolveDotGridLayers,
+  resolveDotGridOctave,
+  type DotGridCanvasContext,
+  type DotGridLayer,
+  type DotGridTransitionInput,
+} from './DotGrid'
+export {
   DEFAULT_LAYOUT_METRICS,
   cardHeightFromCounts,
   computePortAnchor,

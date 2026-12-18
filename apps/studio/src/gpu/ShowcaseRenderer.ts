@@ -44,6 +44,9 @@ export interface ShowcaseSurfaceOptions {
   priority?: number
 }
 
+/** 网格多卡并发播放时单帧最多推进的动态卡片数量，采用轮转分片避免同屏多张 3D 卡片瞬间打满 GPU 队列。 */
+const MAX_ANIMATED_GRID_DRAWS_PER_TICK = 4
+
 /** 案例库多表面实时渲染与时钟调度器。 */
 export class ShowcaseRenderer {
   /** 是否处于播放状态（自动尊重系统 `prefers-reduced-motion` 偏好）。 */
@@ -64,6 +67,7 @@ export class ShowcaseRenderer {
   private rafId = 0
   private lastTick = 0
   private lastDraw = 0
+  private gridBatchCursor = 0
   private pausedForModal = false
   private disposed = false
 
@@ -319,7 +323,7 @@ export class ShowcaseRenderer {
     })
   }
 
-  /** 执行单帧节流绘制与时间推进（沉浸弹窗 60fps，网格卡片 30fps）。 */
+  /** 执行单帧节流绘制与时间推进（沉浸弹窗 60fps，网格卡片 24fps 并按预算轮转分片避免 GPU 尖峰）。 */
   private tick(now: number): void {
     if (this.disposed || document.hidden || this.ctx.status.value !== 'ready') return
 
@@ -327,7 +331,7 @@ export class ShowcaseRenderer {
     const hasPending = this.hasPendingDraw()
     if (!animated && !hasPending) return
 
-    const frameInterval = this.pausedForModal ? 1000 / 60 - 1 : 1000 / 30 - 1
+    const frameInterval = this.pausedForModal ? 1000 / 60 - 1 : 1000 / 24 - 1
     const shouldStep = animated && (this.lastDraw === 0 || now - this.lastDraw >= frameInterval)
 
     if (shouldStep) {
@@ -342,6 +346,9 @@ export class ShowcaseRenderer {
     }
 
     const t = this.seconds.value
+    const immediateQueue: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }[] = []
+    const animatedGridQueue: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }[] = []
+
     for (const surface of this.surfaces.values()) {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
@@ -351,6 +358,18 @@ export class ShowcaseRenderer {
       const needsAnimatedFrame = shouldStep && (program.animated || (is3D && surface.autoSpin))
       if (!surface.dirty && !needsAnimatedFrame) continue
 
+      // 首帧、尺寸/参数变脏或沉浸弹窗表面优先立即绘制；常规网格动态帧按配额轮转分摊 GPU 负载
+      if (surface.dirty || surface.priority === 0 || !surface.hasDrawn) {
+        immediateQueue.push({ surface, mode, is3D })
+      } else {
+        animatedGridQueue.push({ surface, mode, is3D })
+      }
+    }
+
+    const drawItem = (item: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }): void => {
+      const { surface, mode, is3D } = item
+      const program = this.pool.get(surface.caseId)
+      if (!program) return
       program.store.seconds.value = t
       if (program.sphere) program.sphere.value = is3D ? 1 : 0
       const yaw = is3D ? surface.yaw + (surface.autoSpin ? t * 0.38 : 0) : 0
@@ -362,6 +381,20 @@ export class ShowcaseRenderer {
       })
       surface.dirty = false
       surface.hasDrawn = true
+    }
+
+    for (const item of immediateQueue) {
+      drawItem(item)
+    }
+
+    const gridCount = animatedGridQueue.length
+    if (gridCount > 0) {
+      const budget = Math.min(gridCount, MAX_ANIMATED_GRID_DRAWS_PER_TICK)
+      const start = this.gridBatchCursor % gridCount
+      for (let i = 0; i < budget; i++) {
+        drawItem(animatedGridQueue[(start + i) % gridCount]!)
+      }
+      this.gridBatchCursor = (start + budget) % gridCount
     }
 
     if (this.hasPendingDraw() || this.hasActiveAnimation()) {

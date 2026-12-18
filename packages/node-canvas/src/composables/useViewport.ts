@@ -1,5 +1,5 @@
 /**
- * 通用画布视口坐标变换、缩放、滚轮平移、自适应居中与矩形可见性裁剪组合式函数。
+ * 通用画布视口坐标变换、短时阻尼平滑缩放与平移、自适应居中与矩形可见性裁剪组合式函数。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref, type ComputedRef, type Ref } from 'vue'
@@ -23,7 +23,14 @@ export interface ViewportZoomBounds {
 /** 视口状态与坐标换算句柄。 */
 export type ViewportController<TNode extends BaseGraphNode = BaseGraphNode> = ReturnType<typeof useViewport<TNode>>
 
-/** 管理画布容器尺寸观测、平移偏移、指针锚定缩放、平滑聚焦、矩形可见性判断与 `fit()` 自动居中。 */
+const TAU_DRAG_PAN_MS = 24
+const TAU_WHEEL_ZOOM_MS = 42
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+}
+
+/** 管理画布容器尺寸观测、短时平滑平移偏移、指针锚定零漂移缩放、平滑聚焦、矩形可见性判断与 `fit()` 自动居中。 */
 export function useViewport<TNode extends BaseGraphNode>(
   surface: Ref<HTMLElement | undefined>,
   nodes: () => readonly TNode[],
@@ -38,15 +45,121 @@ export function useViewport<TNode extends BaseGraphNode>(
   const bounds = ref({ width: 0, height: 0 })
   const offset = ref<Point>({ x: 0, y: 0 })
   const zoom = ref(1)
-  let observer: ResizeObserver | undefined
-  let animFrame = 0
 
-  /** 取消正在进行的视口过渡动画（用户滚轮或拖拽时立刻接管）。 */
-  function cancelAnimation(): void {
-    if (animFrame) {
-      cancelAnimationFrame(animFrame)
-      animFrame = 0
+  let goalOffset: Point = { x: 0, y: 0 }
+  let goalZoom = 1
+  let activeTauMs = TAU_WHEEL_ZOOM_MS
+  let dampFrame = 0
+  let lastDampTime = 0
+
+  let observer: ResizeObserver | undefined
+  let flightFrame = 0
+
+  function cancelFlight(): void {
+    if (flightFrame) {
+      cancelAnimationFrame(flightFrame)
+      flightFrame = 0
+      goalZoom = zoom.value
+      goalOffset = { ...offset.value }
     }
+  }
+
+  function stopDamping(): void {
+    if (dampFrame) {
+      cancelAnimationFrame(dampFrame)
+      dampFrame = 0
+    }
+  }
+
+  /** 取消全部正在进行的视口过渡动画并将目标同步到当前瞬时视口。 */
+  function cancelAnimation(): void {
+    cancelFlight()
+    stopDamping()
+    goalZoom = zoom.value
+    goalOffset = { ...offset.value }
+  }
+
+  function applyImmediate(nextZoom: number, nextOffset: Point): void {
+    cancelFlight()
+    stopDamping()
+    zoom.value = nextZoom
+    offset.value = nextOffset
+    goalZoom = nextZoom
+    goalOffset = { ...nextOffset }
+  }
+
+  function dampStep(now: number): void {
+    const dt = Math.max(1, Math.min(48, now - lastDampTime))
+    lastDampTime = now
+    const alpha = 1 - Math.exp(-dt / Math.max(8, activeTauMs))
+
+    const curZoom = zoom.value
+    const curOffset = offset.value
+    const zoomDiff = goalZoom - curZoom
+    const dx = goalOffset.x - curOffset.x
+    const dy = goalOffset.y - curOffset.y
+
+    // 在视觉已无感知的亚像素尾部提前收敛停帧，避免拖拽/缩放结束后 rAF 长时间空转拉高 GPU 占用
+    if (Math.abs(zoomDiff) <= Math.max(2e-4, goalZoom * 1.2e-3) && Math.hypot(dx, dy) <= 0.45) {
+      zoom.value = goalZoom
+      offset.value = { ...goalOffset }
+      dampFrame = 0
+      return
+    }
+
+    if (Math.abs(zoomDiff) > 1e-6) {
+      // 对数空间平滑推进缩放，并以精确比例因子 k 同步偏移，确保指针锚点下方世界坐标零侧向漂移
+      const nextZoom = Math.exp(Math.log(curZoom) + (Math.log(goalZoom) - Math.log(curZoom)) * alpha)
+      const k = (nextZoom - curZoom) / zoomDiff
+      zoom.value = nextZoom
+      offset.value = {
+        x: curOffset.x + dx * k,
+        y: curOffset.y + dy * k,
+      }
+    } else {
+      offset.value = {
+        x: curOffset.x + dx * alpha,
+        y: curOffset.y + dy * alpha,
+      }
+    }
+
+    dampFrame = requestAnimationFrame(dampStep)
+  }
+
+  function startDamping(tauMs: number): void {
+    activeTauMs = tauMs
+    if (prefersReducedMotion()) {
+      applyImmediate(goalZoom, goalOffset)
+      return
+    }
+    if (!dampFrame) {
+      lastDampTime = performance.now()
+      dampFrame = requestAnimationFrame(dampStep)
+    }
+  }
+
+  /** 开始手势拖拽平移前锚定当前视口偏移，返回拖拽基准起点。 */
+  function beginPan(): Point {
+    cancelFlight()
+    goalOffset = { ...offset.value }
+    return { ...offset.value }
+  }
+
+  /** 平移视口至目标偏移（默认启用短时阻尼平滑过渡）。 */
+  function panTo(nextOffset: Point, smooth = true, tauMs = TAU_DRAG_PAN_MS): void {
+    cancelFlight()
+    if (!smooth || prefersReducedMotion()) {
+      applyImmediate(goalZoom, nextOffset)
+      return
+    }
+    goalOffset = { x: nextOffset.x, y: nextOffset.y }
+    startDamping(tauMs)
+  }
+
+  /** 按增量平移视口目标偏移（支持连续滚轮平移累积）。 */
+  function panBy(dx: number, dy: number, smooth = true, tauMs = TAU_WHEEL_ZOOM_MS): void {
+    cancelFlight()
+    panTo({ x: goalOffset.x + dx, y: goalOffset.y + dy }, smooth, tauMs)
   }
 
   /** 计算指定节点上方居中预览框的世界坐标。 */
@@ -68,16 +181,21 @@ export function useViewport<TNode extends BaseGraphNode>(
     return left + w >= -margin && top + h >= -margin && left <= width + margin && top <= height + margin
   }
 
-  /** 展开节点预览后仅平移到足以看清预览框的位置，保持当前缩放比例不变。 */
+  /** 展开节点预览后平滑平移到足以看清预览框的位置，保持当前缩放比例不变。 */
   function revealPreview(node: TNode): void {
+    cancelFlight()
     const p = previewPosition(node)
-    const size = metrics.previewSize * zoom.value
-    const dx = p.x * zoom.value + offset.value.x
-    const dy = p.y * zoom.value + offset.value.y
-    offset.value = {
-      x: offset.value.x + Math.max(8, Math.min(bounds.value.width - size - 8, dx)) - dx,
-      y: offset.value.y + Math.max(8, Math.min(bounds.value.height - size - 8, dy)) - dy,
-    }
+    const size = metrics.previewSize * goalZoom
+    const dx = p.x * goalZoom + goalOffset.x
+    const dy = p.y * goalZoom + goalOffset.y
+    panTo(
+      {
+        x: goalOffset.x + Math.max(8, Math.min(bounds.value.width - size - 8, dx)) - dx,
+        y: goalOffset.y + Math.max(8, Math.min(bounds.value.height - size - 8, dy)) - dy,
+      },
+      true,
+      TAU_WHEEL_ZOOM_MS,
+    )
   }
 
   /** 将浏览器客户端坐标转换为相对画布容器左上角的局部像素坐标。 */
@@ -96,29 +214,46 @@ export function useViewport<TNode extends BaseGraphNode>(
     return world({ x: bounds.value.width / 2, y: bounds.value.height / 2 })
   }
 
-  /** 以指定局部锚点为中心设置缩放倍率，确保缩放前后锚点下方世界坐标不动。 */
-  function setZoom(next: number, pivot: Point = { x: bounds.value.width / 2, y: bounds.value.height / 2 }): void {
-    cancelAnimation()
-    const fixed = world(pivot)
+  /** 以指定局部锚点为中心设置目标缩放倍率，默认附带短时平滑阻尼过渡且保持锚点下方世界坐标静止。 */
+  function setZoom(
+    next: number,
+    pivot: Point = { x: bounds.value.width / 2, y: bounds.value.height / 2 },
+    smooth = true,
+  ): void {
+    cancelFlight()
     const scale = Math.min(maxZoom, Math.max(minZoom, next))
-    offset.value = { x: pivot.x - fixed.x * scale, y: pivot.y - fixed.y * scale }
-    zoom.value = scale
+    if (!smooth || prefersReducedMotion()) {
+      const fixedNow = world(pivot)
+      applyImmediate(scale, { x: pivot.x - fixedNow.x * scale, y: pivot.y - fixedNow.y * scale })
+      return
+    }
+    const fixedGoal = {
+      x: (pivot.x - goalOffset.x) / goalZoom,
+      y: (pivot.y - goalOffset.y) / goalZoom,
+    }
+    goalZoom = scale
+    goalOffset = { x: pivot.x - fixedGoal.x * scale, y: pivot.y - fixedGoal.y * scale }
+    startDamping(TAU_WHEEL_ZOOM_MS)
   }
 
-  /** 将视口平滑过渡并聚焦到指定世界坐标点与目标缩放倍率（尊重系统减少动态效果偏好）。 */
-  function focusPoint(worldPt: Point, targetZoom = 1, durationMs = 360): void {
-    cancelAnimation()
+  /** 基于当前目标缩放倍率按比例步进缩放（连续滚轮或连点工具栏 +/- 可流畅累加）。 */
+  function zoomStep(
+    factor: number,
+    pivot: Point = { x: bounds.value.width / 2, y: bounds.value.height / 2 },
+  ): void {
+    cancelFlight()
+    setZoom(goalZoom * factor, pivot, true)
+  }
+
+  /** 在指定时长内将视口平滑插值过渡到目标缩放与目标偏移。 */
+  function animateCameraTo(targetZoom: number, targetOffset: Point, focusWorld: Point, durationMs: number): void {
+    cancelFlight()
+    stopDamping()
     const { width, height } = bounds.value
     if (!width || !height) return
     const clampedZoom = Math.min(maxZoom, Math.max(minZoom, targetZoom))
-    const targetOffset: Point = {
-      x: width / 2 - worldPt.x * clampedZoom,
-      y: height / 2 - worldPt.y * clampedZoom,
-    }
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-    if (reduced || durationMs <= 0) {
-      zoom.value = clampedZoom
-      offset.value = targetOffset
+    if (prefersReducedMotion() || durationMs <= 0) {
+      applyImmediate(clampedZoom, targetOffset)
       return
     }
     const startZoom = zoom.value
@@ -126,27 +261,49 @@ export function useViewport<TNode extends BaseGraphNode>(
     const startTime = performance.now()
     const logStart = Math.log(startZoom)
     const logEnd = Math.log(clampedZoom)
-    // 以世界中心点做对数缩放插值，保持视觉缩放速率恒定流畅
     const startCenter = world({ x: width / 2, y: height / 2 })
 
     const step = (now: number) => {
       const rawT = Math.min(1, (now - startTime) / durationMs)
       const t = 1 - Math.pow(1 - rawT, 3)
-      const curZoom = Math.exp(logStart + (logEnd - logStart) * t)
-      const cx = startCenter.x + (worldPt.x - startCenter.x) * t
-      const cy = startCenter.y + (worldPt.y - startCenter.y) * t
-      zoom.value = curZoom
-      offset.value =
+      const curZoom = rawT >= 1 ? clampedZoom : Math.exp(logStart + (logEnd - logStart) * t)
+      const cx = startCenter.x + (focusWorld.x - startCenter.x) * t
+      const cy = startCenter.y + (focusWorld.y - startCenter.y) * t
+      const nextOff =
         rawT >= 1
           ? targetOffset
           : {
-              x: width / 2 - cx * curZoom + (startOffset.x - (width / 2 - startCenter.x * startZoom)) * (1 - t),
-              y: height / 2 - cy * curZoom + (startOffset.y - (height / 2 - startCenter.y * startZoom)) * (1 - t),
+              x:
+                width / 2 -
+                cx * curZoom +
+                (startOffset.x - (width / 2 - startCenter.x * startZoom)) * (1 - t) +
+                (targetOffset.x - (width / 2 - focusWorld.x * clampedZoom)) * t,
+              y:
+                height / 2 -
+                cy * curZoom +
+                (startOffset.y - (height / 2 - startCenter.y * startZoom)) * (1 - t) +
+                (targetOffset.y - (height / 2 - focusWorld.y * clampedZoom)) * t,
             }
-      if (rawT < 1) animFrame = requestAnimationFrame(step)
-      else animFrame = 0
+      zoom.value = curZoom
+      offset.value = nextOff
+      goalZoom = curZoom
+      goalOffset = { ...nextOff }
+      if (rawT < 1) flightFrame = requestAnimationFrame(step)
+      else flightFrame = 0
     }
-    animFrame = requestAnimationFrame(step)
+    flightFrame = requestAnimationFrame(step)
+  }
+
+  /** 将视口平滑过渡并聚焦到指定世界坐标点与目标缩放倍率（尊重系统减少动态效果偏好）。 */
+  function focusPoint(worldPt: Point, targetZoom = 1, durationMs = 240): void {
+    const { width, height } = bounds.value
+    if (!width || !height) return
+    const clampedZoom = Math.min(maxZoom, Math.max(minZoom, targetZoom))
+    const targetOffset: Point = {
+      x: width / 2 - worldPt.x * clampedZoom,
+      y: height / 2 - worldPt.y * clampedZoom,
+    }
+    animateCameraTo(clampedZoom, targetOffset, worldPt, durationMs)
   }
 
   /** 计算所有节点卡片及其已展开预览框的联合世界包围盒。 */
@@ -173,9 +330,8 @@ export function useViewport<TNode extends BaseGraphNode>(
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
   })
 
-  /** 自适应缩放并居中显示整张节点图（同时计入实际 SVG `.wire-visible` 曲线边界；支持平滑动画过渡）。 */
+  /** 自适应缩放并居中显示整张节点图（同时计入实际 SVG `.wire-visible` 曲线边界；支持短时平滑过渡）。 */
   function fit(animate = false): void {
-    cancelAnimation()
     const { width, height } = bounds.value
     if (!width || !height) return
     const cards = extent.value
@@ -199,27 +355,26 @@ export function useViewport<TNode extends BaseGraphNode>(
       Math.min(1.12, (width - 2 * marginX) / graphWidth, (usableHeight - 32) / graphHeight),
     )
     const targetZoom = Math.abs(1 - scale) < 0.07 ? Math.min(1, scale) : scale
+    const targetOffset: Point = {
+      x: (width - graphWidth * targetZoom) / 2 - left * targetZoom,
+      y: (usableHeight - graphHeight * targetZoom) / 2 - top * targetZoom + 12,
+    }
     if (animate) {
-      focusPoint({ x: (left + right) * 0.5, y: (top + bottom) * 0.5 }, targetZoom, 380)
+      animateCameraTo(targetZoom, targetOffset, { x: (left + right) * 0.5, y: (top + bottom) * 0.5 }, 240)
       return
     }
-    zoom.value = targetZoom
-    offset.value = {
-      x: (width - graphWidth * zoom.value) / 2 - left * zoom.value,
-      y: (usableHeight - graphHeight * zoom.value) / 2 - top * zoom.value + 12,
-    }
+    applyImmediate(targetZoom, targetOffset)
   }
 
-  /** 处理画布滚轮事件：默认指针中心缩放，按住 Shift 平移。 */
+  /** 处理画布滚轮事件：默认指针中心短时平滑缩放，按住 Shift 短时平滑平移。 */
   function wheel(event: WheelEvent): void {
     event.preventDefault()
-    cancelAnimation()
     if (event.shiftKey) {
-      offset.value = { x: offset.value.x - event.deltaY, y: offset.value.y - event.deltaX }
+      panBy(-event.deltaY, -event.deltaX, true, TAU_WHEEL_ZOOM_MS)
       return
     }
-    setZoom(
-      zoom.value * Math.exp(-Math.max(-180, Math.min(180, event.deltaY)) * 0.0018),
+    zoomStep(
+      Math.exp(-Math.max(-180, Math.min(180, event.deltaY)) * 0.0018),
       local({ x: event.clientX, y: event.clientY }),
     )
   }
@@ -230,7 +385,7 @@ export function useViewport<TNode extends BaseGraphNode>(
         const rect = entries[0]?.contentRect
         if (!rect?.width || !rect.height) return
         bounds.value = { width: rect.width, height: rect.height }
-        fit()
+        fit(false)
       })
       observer.observe(surface.value)
     }
@@ -247,7 +402,11 @@ export function useViewport<TNode extends BaseGraphNode>(
     local,
     world,
     centerPoint,
+    beginPan,
+    panTo,
+    panBy,
     setZoom,
+    zoomStep,
     focusPoint,
     cancelAnimation,
     fit,

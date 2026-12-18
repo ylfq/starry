@@ -19,6 +19,7 @@ import type {
   PortType,
 } from './GraphTypes'
 import { allNodes, visiblePhysicalInputKeys, visiblePhysicalSections } from './nodes'
+import { formatNodeSubtitle } from './NodeSubtitles'
 import { cloneParamValue } from './ParamSpecs'
 
 export { visiblePhysicalInputKeys, visiblePhysicalSections }
@@ -157,6 +158,11 @@ export function nodeLabel(node: NodeRef): string {
 /** 读取节点展示英文副标题（优先使用具体签名覆写名称）。 */
 export function nodeEn(node: NodeRef): string {
   return nodeSignature(node).en ?? definitionOf(node.kind).en
+}
+
+/** 读取节点卡片与检查器统一展示的极简副标题（数学节点展示公式，非数学节点展示短标识，无省略号截断）。 */
+export function nodeSubtitle(node: NodeRef | GNode, boundMaterialDefName?: string): string {
+  return formatNodeSubtitle(node, nodeEn(node), boundMaterialDefName)
 }
 
 /** 读取指定节点签名的只读默认参数表。 */

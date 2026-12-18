@@ -13,7 +13,7 @@ import {
 export const standardMaterialNode: NodeDefinition = defineNode({
   kind: 'standardMaterial',
   label: '标准材质',
-  en: 'Standard Material',
+  en: 'Standard PBR',
   group: '材质着色',
   color: '#6fbda0',
   description:

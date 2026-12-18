@@ -5,7 +5,7 @@ import type { NodeDefinition } from '../../GraphTypes'
 export const heightToNormalNode: NodeDefinition = defineNode({
   kind: 'heightToNormal',
   label: '高度转法线',
-  en: 'Height to Normal',
+  en: 'Height → Nrm',
   group: '材质与纹理',
   color: '#7c8ce0',
   description: '对标量高度场求梯度并编码为 [0, 1] 切线空间 RGB 法线贴图，可直接预览、混合或接入材质「法线」端口。',
@@ -14,6 +14,7 @@ export const heightToNormalNode: NodeDefinition = defineNode({
   wrapOutput: true,
   inputs: [{ key: 'height', label: '高度场', type: 'scalar' }],
   output: 'color',
+  outputLabel: '法线',
   params: [
     rangeParam('strength', '凹凸强度', 1.2, -5, 5, 0.02, {
       softRange: true,

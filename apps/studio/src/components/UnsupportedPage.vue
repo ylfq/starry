@@ -26,12 +26,11 @@ const browsers: readonly [string, string][] = [
         <img :src="baseUrl + 'favicon.svg'" width="36" height="36" alt="" />
         <div class="wordmark">
           <strong>繁星</strong>
-          <small>STARRY STUDIO · WEBGPU ONLY</small>
+          <small>STARRY</small>
         </div>
       </header>
 
       <template v-if="insecure">
-        <div class="eyebrow mint">INSECURE CONTEXT</div>
         <h1>需要安全上下文才能启用 WebGPU</h1>
         <p class="lead">
           浏览器仅在 <code>localhost</code> 或 <code>HTTPS</code> 连接下开放 <code>navigator.gpu</code>。当前页面通过非安全连接（<code>{{
@@ -50,7 +49,6 @@ const browsers: readonly [string, string][] = [
       </template>
 
       <template v-else>
-        <div class="eyebrow mint">WEBGPU REQUIRED</div>
         <h1>当前浏览器或显卡环境不支持 WebGPU</h1>
         <p class="lead">
           繁星（Starry）使用全 GPU 渲染管线（WGSL 着色器与计算着色器）统一驱动主预览、节点缩略图、实时读数与纹理导出，不再提供
@@ -79,16 +77,16 @@ const browsers: readonly [string, string][] = [
   place-items: center;
   padding: 24px;
   background:
-    radial-gradient(circle at 50% 0%, #203128 0%, transparent 55%),
+    radial-gradient(circle at 50% 0%, rgba(56, 232, 255, 0.14) 0%, transparent 55%),
     var(--canvas);
 }
 .unsupported-card {
   width: min(560px, 100%);
   padding: 30px 32px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: 0 24px 64px #0008;
+  border-radius: var(--radius-lg);
+  background: #0d1320;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 26px 76px rgba(0, 0, 0, 0.75);
 }
 .unsupported-brand {
   display: flex;
@@ -102,37 +100,36 @@ const browsers: readonly [string, string][] = [
   border-radius: 9px;
 }
 h1 {
-  margin-top: 8px;
   font-size: 21px;
   line-height: 1.35;
   font-weight: 660;
-  color: #f2f5f3;
+  color: var(--text-1);
 }
 .lead {
   margin-top: 12px;
   font-size: 13px;
   line-height: 1.7;
-  color: var(--muted);
+  color: var(--text-2);
 }
 code {
   font: 12px var(--mono);
   padding: 1px 5px;
   border-radius: 4px;
-  background: #141718;
-  border: 1px solid #343a38;
-  color: #d3e5da;
+  background: #070a10;
+  border: 1px solid var(--border);
+  color: var(--accent-strong);
 }
 .hint-box {
   margin-top: 20px;
   padding: 16px 18px;
-  border-radius: 8px;
-  background: #151819;
-  border: 1px solid #2e3433;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 .hint-box > strong {
   display: block;
   font-size: 12px;
-  color: #dfe6e1;
+  color: var(--text-1);
   margin-bottom: 10px;
 }
 ul {
@@ -142,14 +139,14 @@ ul {
   gap: 8px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #b7c1bc;
+  color: var(--text-2);
 }
 a {
-  color: var(--mint);
+  color: var(--accent);
   font-family: var(--mono);
   font-size: 12px;
   text-decoration: none;
-  border-bottom: 1px dashed #a5ebc366;
+  border-bottom: 1px dashed var(--accent-border);
 }
 a:hover {
   border-bottom-style: solid;
@@ -165,24 +162,24 @@ a:hover {
   gap: 12px;
   font-size: 12px;
   padding: 6px 0;
-  border-bottom: 1px solid #252a29;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .browser-row:last-child {
   border-bottom: 0;
 }
 dt {
   font-family: var(--mono);
-  color: #e4ebe6;
+  color: var(--text-1);
 }
 dd {
   margin: 0;
-  color: #9da8a2;
+  color: var(--text-2);
   text-align: right;
 }
 .sub-note {
   margin-top: 12px;
   font-size: 11.5px;
   line-height: 1.6;
-  color: var(--soft);
+  color: var(--text-3);
 }
 </style>

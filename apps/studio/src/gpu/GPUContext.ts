@@ -35,6 +35,7 @@ import {
   Vector3,
   WebGPUCoordinateSystem,
   WebGPURenderer,
+  type Camera,
   type CubeRenderTarget,
   type Node,
   type UniformNode,
@@ -293,13 +294,13 @@ export class GPUContext {
   private readonly compileKeyLight = new DirectionalLight(0xfffaf2, 2.1)
   private readonly compileRimLight = new DirectionalLight(0xcbe2ff, 0.85)
 
-  // 共享切线预计算几何体库（含硬边多切面水晶结构）
+  // 共享切线预计算几何体库（均衡分段避免小尺寸视窗下产生大量亚像素微三角形与 3x 顶点置换法线冗余求值）
   private readonly planeGeometry = new PlaneGeometry(2, 2)
-  private readonly sphereGeometry = new SphereGeometry(1, 128, 96)
+  private readonly sphereGeometry = new SphereGeometry(1, 64, 48)
   private readonly crystalGeometry = createHardEdgedCrystalGeometry()
-  private readonly boxGeometry = createIndexedRoundedBox(1.32, 0.14, 24)
-  private readonly torusGeometry = new TorusKnotGeometry(0.62, 0.21, 192, 48)
-  private readonly clothGeometry = new PlaneGeometry(1.78, 1.78, 128, 128)
+  private readonly boxGeometry = createIndexedRoundedBox(1.32, 0.14, 14)
+  private readonly torusGeometry = new TorusKnotGeometry(0.62, 0.21, 128, 28)
+  private readonly clothGeometry = new PlaneGeometry(1.78, 1.78, 72, 72)
 
   private pmremGenerator: PMREMGenerator | null = null
   private envTarget: CubeRenderTarget | null = null
@@ -505,7 +506,7 @@ export class GPUContext {
       return
     }
 
-    renderer.setClearColor(0x151716, 1)
+    renderer.setClearColor(0x080b11, 1)
     const defaultTarget = renderer.getCanvasTarget()
     defaultTarget.setPixelRatio(1)
     defaultTarget.setSize(4, 4, false)
@@ -789,6 +790,38 @@ export class GPUContext {
       this.orthoMesh.material = this.starterMaterial
       renderer.setRenderTarget(null)
     }
+  }
+
+  /** 将自定义场景（如 WebGPU 动态星河多实例光学场景）渲染到目标画布，绘制完成后自动切回默认离屏目标。 */
+  renderCustomScene(target: CanvasTarget, width: number, height: number, scene: Scene, camera: Camera): void {
+    const renderer = this.renderer
+    const defaultTarget = this.defaultTarget
+    if (!renderer || !defaultTarget || this.status.value !== 'ready') return
+
+    const w = Math.max(1, Math.round(width))
+    const h = Math.max(1, Math.round(height))
+    renderer.setRenderTarget(null)
+    renderer.setCanvasTarget(target)
+    try {
+      if (target.domElement.width !== w || target.domElement.height !== h) {
+        target.setSize(w, h, false)
+      }
+      renderer.toneMapping = NoToneMapping
+      renderer.render(scene, camera)
+    } finally {
+      renderer.setCanvasTarget(defaultTarget)
+    }
+  }
+
+  /** 在默认离屏目标上异步预编译自定义场景的所有 WGSL 渲染管线，避免首次进入时阻塞主线程。 */
+  async compileCustomScene(scene: Scene, camera: Camera): Promise<void> {
+    const renderer = this.renderer
+    const defaultTarget = this.defaultTarget
+    if (!renderer || !defaultTarget || this.status.value !== 'ready') return
+    renderer.setRenderTarget(null)
+    renderer.setCanvasTarget(defaultTarget)
+    renderer.toneMapping = NoToneMapping
+    await renderer.compileAsync(scene, camera)
   }
 
   /** 彻底销毁渲染器、HDR 源贴图、PMREM 环境贴图、几何体与占位材质。 */

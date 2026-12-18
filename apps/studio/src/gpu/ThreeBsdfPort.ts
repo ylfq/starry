@@ -82,11 +82,16 @@ export function environmentBrdf(
 
 // ── 2. 粗糙度几何抗锯齿 (getGeometryRoughness.js + getRoughness.js，带 2D 缩略图安全门控) ──
 
-export function getThreeRoughness(roughnessInput: Node<'float'>, is3DFragment: boolean): Node<'float'> {
+export function getThreeRoughness(
+  roughnessInput: Node<'float'>,
+  is3DFragment: boolean,
+  geomNormalView?: Node<'vec3'>,
+): Node<'float'> {
   if (!is3DFragment) {
     return clamp(roughnessInput.max(0.045), 0.045, 1.0)
   }
-  const dxy = max(abs(dFdx(normalViewGeometry)), abs(dFdy(normalViewGeometry)))
+  const refNormal = geomNormalView ?? normalViewGeometry
+  const dxy = max(abs(dFdx(refNormal)), abs(dFdy(refNormal)))
   const geometryRoughness = max(max(dxy.x, dxy.y), dxy.z)
   return min(roughnessInput.max(0.045).add(geometryRoughness), 1.0)
 }

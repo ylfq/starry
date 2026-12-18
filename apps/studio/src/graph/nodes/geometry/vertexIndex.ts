@@ -10,7 +10,7 @@ import { defineNode } from '../../NodeDefinitionFactory'
 export const vertexIndexNode: NodeDefinition = defineNode({
   kind: 'vertexIndex',
   label: '顶点与实例索引',
-  en: 'Vertex & Instance Index',
+  en: 'Vert / Inst',
   group: '几何与视角',
   color: '#6fa8d2',
   description:

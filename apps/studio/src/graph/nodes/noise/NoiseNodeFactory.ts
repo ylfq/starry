@@ -87,6 +87,7 @@ export function defineNoiseNode(spec: NoiseNodeSpec): NodeDefinition {
         en: `${spec.en} ${dim}D`,
         inputs: [{ key: 'coord', label: '坐标', type: id }],
         output: 'scalar',
+        outputLabel: '噪声值',
         params: spec.params,
         compile,
       }

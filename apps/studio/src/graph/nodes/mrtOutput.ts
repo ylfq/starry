@@ -156,7 +156,7 @@ const MRT_TYPE_SCHEME = [
 export const mrtOutputNode: NodeDefinition = defineNode({
   kind: 'mrtOutput',
   label: 'MRT 材质输出',
-  en: 'MRT Material Output',
+  en: 'MRT Output',
   group: '输出',
   color: '#7ec4a8',
   description: '专用多渲染目标（MRT）材质渲染终点节点；上游材质节点的颜色输出连接至「主颜色」端口后渲染输出，并支持 3 路附加 MRT 通道。',

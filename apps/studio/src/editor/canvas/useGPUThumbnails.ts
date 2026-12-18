@@ -21,8 +21,9 @@ import { gpuServiceKey } from '../../gpu'
 const previewSize = DEFAULT_LAYOUT_METRICS.previewSize
 
 function computePixelSize(zoom: number): number {
-  const dpr = window.devicePixelRatio || 1
-  return Math.max(64, Math.min(320, Math.round(previewSize * zoom * dpr)))
+  // WebGPU 渲染器已启用 4x MSAA，限制缩略图 DPR<=1.5 与 200px 上限可降低超 60% 填充率与 MSAA 显存占用
+  const dpr = Math.min(1.5, window.devicePixelRatio || 1)
+  return Math.max(64, Math.min(200, Math.round(previewSize * zoom * dpr)))
 }
 
 /** 管理画布内所有节点缩略图画布的挂载、视口裁剪与读数透传。 */
@@ -97,7 +98,6 @@ export function useGPUThumbnails(
   watch(
     () => viewport.zoom.value,
     nextZoom => {
-      syncAllThumbnails()
       window.clearTimeout(zoomTimer)
       zoomTimer = window.setTimeout(() => {
         zoomTimer = 0
@@ -110,8 +110,15 @@ export function useGPUThumbnails(
     },
   )
 
+  // 合并缩放、平移、容器尺寸与图节点变更至同一后置监听器，避免单帧缩放触发重复遍历
   watch(
-    [() => viewport.offset.value, () => viewport.bounds.value, () => props.graph.nodes, () => viewport.suspended?.value],
+    [
+      () => viewport.zoom.value,
+      () => viewport.offset.value,
+      () => viewport.bounds.value,
+      () => props.graph.nodes,
+      () => viewport.suspended?.value,
+    ],
     () => {
       for (const [id, canvas] of canvases) {
         if (!nodesById.value.has(id)) {

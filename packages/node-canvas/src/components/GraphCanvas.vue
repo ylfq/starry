@@ -11,7 +11,7 @@ let nextWireScope = 0
  * 接入宿主编辑器的预览表面、参数控件与领域装饰。
  */
 
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { CanvasAdapter, NodeRenderMeta } from '../adapter/CanvasAdapter'
 import { useCanvasDrag } from '../composables/useCanvasDrag'
 import { useCanvasDrop } from '../composables/useCanvasDrop'
@@ -19,6 +19,11 @@ import { useCanvasWiring } from '../composables/useCanvasWiring'
 import { useViewport } from '../composables/useViewport'
 import { describeWires, indexConnections } from '../composables/WireConnections'
 import type { BaseGraph, BaseGraphEdge, BaseGraphNode, ConnectOutcome, PortRef } from '../core/GraphModel'
+import {
+  paintAdaptiveDotGrid,
+  resolveDotGridLayers,
+  resolveDotGridOctave,
+} from '../core/DotGrid'
 import {
   DEFAULT_LAYOUT_METRICS,
   computePortAnchor,
@@ -61,6 +66,9 @@ const emit = defineEmits<{
 }>()
 
 const surface = ref<HTMLElement>()
+const dropGhostEl = ref<HTMLElement>()
+const gridCanvas = ref<HTMLCanvasElement>()
+let gridCtx: CanvasRenderingContext2D | null = null
 const mono = "'IBM Plex Mono', Consolas, monospace"
 const gradientPrefix = 'graph-wire-' + ++nextWireScope
 const layoutMetrics = computed(() => props.metrics ?? DEFAULT_LAYOUT_METRICS)
@@ -119,6 +127,9 @@ const wiring = useCanvasWiring({
 
 const drop = useCanvasDrop({
   surface,
+  ghostEl: dropGhostEl,
+  offset: viewport.offset,
+  zoom: viewport.zoom,
   local: viewport.local,
   world: viewport.world,
   adapter: () => props.adapter.dragDrop,
@@ -135,6 +146,7 @@ const dragCtrl = useCanvasDrag({
   selectedIds: () => props.selectedIds,
   metrics: props.metrics ?? DEFAULT_LAYOUT_METRICS,
   panOnDrag: () => Boolean(props.panOnDrag),
+  isWiring: () => Boolean(wiring.pending.value),
   onSelect: id => emit('select', id),
   onSelectMany: (ids, primary) => emit('select-many', ids, primary),
   onMoveMany: updates => emit('move-many', updates),
@@ -184,6 +196,136 @@ const effectiveWorldOpacity = computed(() =>
 )
 const worldInteractive = computed(() => effectiveWorldOpacity.value > 0.12)
 
+// 单一缩放阈值直接切换点阵八度：稳态不保留半虚半实点，跨过阈值一次性短时平滑过渡至目标密度
+const DOT_GRID_TRANSITION_MS = 150
+const gridFromOctave = ref(resolveDotGridOctave(viewport.zoom.value))
+const gridToOctave = ref(gridFromOctave.value)
+const gridTransitionProgress = ref(1)
+let gridInitialized = false
+let gridSwitchRaf = 0
+
+function cancelGridSwitchRaf(): void {
+  if (gridSwitchRaf) {
+    cancelAnimationFrame(gridSwitchRaf)
+    gridSwitchRaf = 0
+  }
+}
+
+function startGridOctaveTransition(nextOctave: number): void {
+  cancelGridSwitchRaf()
+  const reduced =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+  if (reduced || effectiveWorldOpacity.value <= 0.01) {
+    gridFromOctave.value = nextOctave
+    gridToOctave.value = nextOctave
+    gridTransitionProgress.value = 1
+    return
+  }
+
+  let initialProgress = 0
+  if (gridTransitionProgress.value < 1 && nextOctave === gridFromOctave.value) {
+    // 过渡中途反向跨回原八度：对称翻转进度以保持当前细层瞬时透明度连续无跳变
+    initialProgress = 1 - gridTransitionProgress.value
+    gridFromOctave.value = gridToOctave.value
+    gridToOctave.value = nextOctave
+  } else {
+    gridFromOctave.value = gridToOctave.value
+    gridToOctave.value = nextOctave
+  }
+
+  gridTransitionProgress.value = initialProgress
+  const remainingSpan = 1 - initialProgress
+  const duration = Math.max(40, DOT_GRID_TRANSITION_MS * remainingSpan)
+  const startTime = performance.now()
+
+  const step = (now: number) => {
+    const rawT = Math.min(1, (now - startTime) / duration)
+    const eased = 1 - Math.pow(1 - rawT, 3)
+    if (rawT >= 1) {
+      gridFromOctave.value = gridToOctave.value
+      gridTransitionProgress.value = 1
+      gridSwitchRaf = 0
+      return
+    }
+    gridTransitionProgress.value = initialProgress + remainingSpan * eased
+    gridSwitchRaf = requestAnimationFrame(step)
+  }
+  gridSwitchRaf = requestAnimationFrame(step)
+}
+
+watch(
+  [viewport.zoom, () => viewport.bounds.value.width > 0],
+  ([z, hasBounds]) => {
+    if (!gridInitialized) {
+      const initial = resolveDotGridOctave(z)
+      gridFromOctave.value = initial
+      gridToOctave.value = initial
+      gridTransitionProgress.value = 1
+      if (hasBounds) gridInitialized = true
+      return
+    }
+    const nextOctave = resolveDotGridOctave(z, gridToOctave.value)
+    if (nextOctave !== gridToOctave.value) {
+      startGridOctaveTransition(nextOctave)
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(cancelGridSwitchRaf)
+
+const dotGridLayers = computed(() =>
+  resolveDotGridLayers({
+    zoom: viewport.zoom.value,
+    fromOctave: gridFromOctave.value,
+    toOctave: gridToOctave.value,
+    progress: gridTransitionProgress.value,
+    opacity: effectiveWorldOpacity.value,
+  }),
+)
+
+const DOT_GRID_BG_COLOR = '#080b11'
+
+function drawDotGrid(): void {
+  const canvas = gridCanvas.value
+  if (!canvas) return
+  const { width, height } = viewport.bounds.value
+  if (width <= 0 || height <= 0) return
+
+  // 背景微点阵无需超过 1.5x 物理分辨率，显著降低高分屏每帧像素填充与显存占用
+  const dpr = Math.min(1.5, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))
+  const bw = Math.max(1, Math.round(width * dpr))
+  const bh = Math.max(1, Math.round(height * dpr))
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw
+    canvas.height = bh
+    gridCtx = null
+  }
+  if (!gridCtx) {
+    // 使用不透明 2D 上下文免除合成器整屏透明混合开销
+    gridCtx = canvas.getContext('2d', { alpha: false })
+    if (!gridCtx) return
+  }
+
+  paintAdaptiveDotGrid(
+    gridCtx,
+    width,
+    height,
+    bw / width,
+    bh / height,
+    viewport.offset.value,
+    dotGridLayers.value,
+    DOT_GRID_BG_COLOR,
+  )
+}
+
+watch(
+  [gridCanvas, viewport.bounds, viewport.offset, viewport.zoom, dotGridLayers],
+  drawDotGrid,
+  { flush: 'post', immediate: true },
+)
+
 const wires = computed(() =>
   describeWires(props.graph.edges, metaById.value, props.adapter, anchor, gradientPrefix),
 )
@@ -231,11 +373,9 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
       marqueeing: dragCtrl.drag.value?.kind === 'marquee' && dragCtrl.drag.value.moved,
       wiring: wiring.pending.value,
       'drop-active': !!drop.dropPreview.value,
-      'grid-hidden': effectiveWorldOpacity < 0.08,
+      'grid-hidden': dotGridLayers.length === 0,
     }"
     :style="{
-      backgroundPosition: `${viewport.offset.value.x}px ${viewport.offset.value.y}px`,
-      backgroundSize: `${20 * viewport.zoom.value}px ${20 * viewport.zoom.value}px`,
       '--canvas-mono': mono,
       '--header-height': layoutMetrics.headerHeight + 'px',
       '--output-height': layoutMetrics.outputHeight + 'px',
@@ -251,7 +391,14 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
     @dragleave="drop.onDragLeave"
     @drop="drop.onDrop"
   >
+    <canvas
+      v-show="dotGridLayers.length > 0"
+      ref="gridCanvas"
+      class="graph-dot-grid"
+      aria-hidden="true"
+    />
     <div
+      v-show="effectiveWorldOpacity > 0.002"
       class="world"
       :class="{ 'world-passive': !worldInteractive }"
       :style="{
@@ -324,11 +471,11 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
       </template>
       <div
         v-if="drop.dropPreview.value"
+        ref="dropGhostEl"
         class="drop-ghost"
         aria-hidden="true"
         :style="{
-          left: drop.dropPreview.value.x + 'px',
-          top: drop.dropPreview.value.y + 'px',
+          transform: drop.initialGhostTransform(),
           width: drop.dropPreview.value.width + 'px',
           height: drop.dropPreview.value.height + 'px',
           '--node-accent': drop.dropPreview.value.color,
@@ -371,10 +518,10 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
       :compatible-count="wiring.compatibleCount.value"
       :selected-wire="wiring.selectedWire.value"
       @update:tool="dragCtrl.tool.value = $event"
-      @zoom-out="viewport.setZoom(viewport.zoom.value / 1.2)"
-      @zoom-reset="viewport.setZoom(1)"
-      @zoom-in="viewport.setZoom(viewport.zoom.value * 1.2)"
-      @fit="viewport.fit"
+      @zoom-out="viewport.zoomStep(1 / 1.22)"
+      @zoom-reset="viewport.setZoom(1, undefined, true)"
+      @zoom-in="viewport.zoomStep(1.22)"
+      @fit="viewport.fit(true)"
       @disconnect="wiring.disconnect"
     />
   </div>
@@ -391,19 +538,23 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
   overflow: hidden;
   box-sizing: border-box;
   container-type: inline-size;
-  background-color: #151718;
-  background-image: radial-gradient(circle, #363a3b 0.85px, transparent 1.15px);
+  background-color: #080b11;
   user-select: none;
   touch-action: none;
   text-align: left;
   outline: none;
 }
-.graph-surface:focus-visible {
-  outline: 1px solid #76ccb1;
-  outline-offset: -2px;
+.graph-dot-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
 }
-.graph-surface.grid-hidden {
-  background-image: none;
+.graph-surface:focus-visible {
+  outline: 1px solid #38e8ff;
+  outline-offset: -2px;
 }
 .world {
   position: absolute;
@@ -437,26 +588,32 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
 }
 .selection-marquee {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 4;
   pointer-events: none;
+  will-change: transform;
   box-sizing: border-box;
-  border: 1px solid #8ed9bf;
+  border: 1px solid #38e8ff;
   border-radius: 3px;
-  background: #8ed9bf1f;
-  box-shadow: 0 0 0 1px #0c131144;
+  background: rgba(56, 232, 255, 0.1);
+  box-shadow: 0 0 12px rgba(56, 232, 255, 0.16);
 }
 .graph-surface.drop-active {
-  box-shadow: inset 0 0 0 1.5px #8ed9bf59;
+  box-shadow: inset 0 0 0 1.5px rgba(56, 232, 255, 0.42);
 }
 .drop-ghost {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 3;
   pointer-events: none;
+  will-change: transform;
   box-sizing: border-box;
-  border-radius: 9px;
-  border: 1.5px dashed color-mix(in srgb, var(--node-accent) 75%, #a5ebc3);
-  background: color-mix(in srgb, var(--node-accent) 10%, #1d2422b8);
-  box-shadow: 0 8px 24px #0006;
+  border-radius: 8px;
+  border: 1.5px dashed color-mix(in srgb, var(--node-accent) 75%, #38e8ff);
+  background: color-mix(in srgb, var(--node-accent) 12%, rgba(15, 22, 36, 0.78));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
 }
 .drop-ghost-header {
   height: var(--header-height);

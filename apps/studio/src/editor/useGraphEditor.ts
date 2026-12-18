@@ -22,6 +22,7 @@ import {
   isAttributeMathType,
   isMaterialOutputKind,
   isMaterialShaderKind,
+  isNoiseKind,
   isOutputKind,
   isPreviewEnabled,
   isSingletonEndpointKind,
@@ -58,7 +59,7 @@ function initialSelection(graph: Graph): string {
   return (
     graph.nodes.find(n => isMaterialShaderKind(n.kind))?.id ??
     graph.nodes.find(n => isMaterialOutputKind(n.kind))?.id ??
-    graph.nodes.find(n => definitionOf(n.kind).group === '噪声')?.id ??
+    graph.nodes.find(n => isNoiseKind(n.kind))?.id ??
     graph.nodes.find(n => n.kind !== 'uv' && !isOutputKind(n.kind))?.id ??
     graph.nodes[0]?.id ??
     ''

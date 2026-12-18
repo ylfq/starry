@@ -12,6 +12,7 @@ export const rampNode: NodeDefinition = defineNode({
   types: ['(factor: f32, shadow: f32 | vec<3, f32>, mid: f32 | vec<3, f32>, highlight: f32 | vec<3, f32>, contrast: f32): vec<3, f32>'],
   inputs: [{ key: 'factor', label: '系数', type: 'scalar' }],
   output: 'color',
+  outputLabel: '颜色',
   spatial: connected => !connected.has('factor'),
   wrapOutput: true,
   params: [

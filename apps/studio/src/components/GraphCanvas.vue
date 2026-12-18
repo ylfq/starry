@@ -13,18 +13,17 @@ import {
   type Point,
   type PortRef,
 } from '@starry/node-canvas'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { createWgslCanvasAdapter, findNodeParam, wgslNodeWidth } from '../adapters/wgslCanvasAdapter'
 import { resolveDrivenParam, type DrivenParamState } from '../editor/DrivenValues'
 import {
+  GALAXY_EXIT_ZOOM,
   GALAXY_MIN_ZOOM,
-  computeGalaxyProgress,
-  computeWorldOpacity,
+  GALAXY_SWITCH_ZOOM,
 } from '../editor/canvas/galaxyField'
 import { useGPUThumbnails } from '../editor/canvas/useGPUThumbnails'
 import type { ConnectOutcome } from '../editor/useGraphEditor'
 import {
-  definitionOf,
   findBuiltinAttributeDef,
   findBuiltinUniformDef,
   indexResolvedGraph,
@@ -63,7 +62,7 @@ const emit = defineEmits<{
   'toggle-preview-shape': [id: string]
   'edit-param': [id: string, key: string, value: ParamValue]
   'finish-edit': []
-  'open-material-defs': []
+  'galaxy-change': [active: boolean]
   add: []
   'drop-node': [kind: Kind, x: number, y: number, signature?: string]
 }>()
@@ -81,16 +80,76 @@ const viewportBounds = ref({ width: 0, height: 0 })
 const viewportOffset = ref<Point>({ x: 0, y: 0 })
 const viewportZoom = ref(1)
 
-const galaxyProgress = computed(() => computeGalaxyProgress(viewportZoom.value))
-const worldOpacity = computed(() => computeWorldOpacity(viewportZoom.value))
-const isGalaxyInteractive = computed(() => galaxyProgress.value > 0.6)
+// 单一缩放阈值直接切换：不再按缩放区间分阶半透明，跨过阈值即一次性平滑过渡至目标视图
+const GALAXY_TRANSITION_MS = 180
+const isGalaxyMode = ref(false)
+const galaxyProgress = ref(0)
+let galaxySwitchRaf = 0
+
+function cancelGalaxySwitchRaf(): void {
+  if (galaxySwitchRaf) {
+    cancelAnimationFrame(galaxySwitchRaf)
+    galaxySwitchRaf = 0
+  }
+}
+
+function animateGalaxySwitch(toGalaxy: boolean): void {
+  cancelGalaxySwitchRaf()
+  const target = toGalaxy ? 1 : 0
+  const reduced =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
+  if (reduced || Math.abs(galaxyProgress.value - target) < 0.005) {
+    galaxyProgress.value = target
+    return
+  }
+  const from = galaxyProgress.value
+  const duration = Math.max(40, GALAXY_TRANSITION_MS * Math.abs(target - from))
+  const startTime = performance.now()
+  const step = (now: number) => {
+    const rawT = Math.min(1, (now - startTime) / duration)
+    const eased = 1 - Math.pow(1 - rawT, 3)
+    galaxyProgress.value = rawT >= 1 ? target : from + (target - from) * eased
+    if (rawT < 1) {
+      galaxySwitchRaf = requestAnimationFrame(step)
+    } else {
+      galaxySwitchRaf = 0
+    }
+  }
+  galaxySwitchRaf = requestAnimationFrame(step)
+}
+
+watch(viewportZoom, z => {
+  if (!isGalaxyMode.value && z < GALAXY_SWITCH_ZOOM) {
+    isGalaxyMode.value = true
+    animateGalaxySwitch(true)
+  } else if (isGalaxyMode.value && z >= GALAXY_EXIT_ZOOM) {
+    isGalaxyMode.value = false
+    animateGalaxySwitch(false)
+  }
+})
+
+onBeforeUnmount(cancelGalaxySwitchRaf)
+
+const worldOpacity = computed(() => 1 - galaxyProgress.value)
+const isGalaxyInteractive = computed(() => isGalaxyMode.value)
+watch(isGalaxyInteractive, active => emit('galaxy-change', active), { immediate: true })
 // 完全进入星河视界后暂停 WebGPU 缩略图绘制（切回编辑态瞬间恢复，零重编译）
 const thumbnailsSuspended = computed(() => worldOpacity.value <= 0.02)
 
 const nodesById = computed(() => new Map(props.graph.nodes.map(node => [node.id, node])))
 const graphIndex = computed(() => indexResolvedGraph(props.graph))
+/** 预计算各节点缩略图几何映射形态，避免模板中每张节点卡单次渲染重复回溯祖先子图。 */
+const thumbShapeById = computed(() => {
+  const map = new Map<string, ThumbShape>()
+  const idx = graphIndex.value
+  for (const node of props.graph.nodes) {
+    map.set(node.id, resolveThumbShapeFromIndex(idx, node.id))
+  }
+  return map
+})
 function thumbShapeOf(nodeId: string): ThumbShape {
-  return resolveThumbShapeFromIndex(graphIndex.value, nodeId)
+  return thumbShapeById.value.get(nodeId) ?? 'plane'
 }
 const connectedInputsByNode = computed(() => {
   const map = new Map<string, Set<string>>()
@@ -206,16 +265,38 @@ function onHostDblClick(event: MouseEvent): void {
 }
 
 function focusStar(worldPt: Point): void {
-  coreCanvas.value?.focusPoint(worldPt, 0.92, 380)
+  coreCanvas.value?.focusPoint(worldPt, 0.92, 240)
 }
 
 function exitGalaxy(): void {
   coreCanvas.value?.fit(true)
 }
 
+function toggleGalaxy(): void {
+  if (isGalaxyInteractive.value) {
+    exitGalaxy()
+    return
+  }
+  const nodes = props.graph.nodes
+  let cx = 220
+  let cy = 160
+  if (nodes.length > 0) {
+    let sx = 0
+    let sy = 0
+    for (const n of nodes) {
+      sx += n.x + wgslNodeWidth(n.kind) * 0.5
+      sy += n.y + 70
+    }
+    cx = sx / nodes.length
+    cy = sy / nodes.length
+  }
+  coreCanvas.value?.focusPoint({ x: cx, y: cy }, 0.095, 250)
+}
+
 defineExpose({
-  fit: () => coreCanvas.value?.fit(),
+  fit: (animate = false) => coreCanvas.value?.fit(animate),
   centerPoint: () => coreCanvas.value?.centerPoint() ?? { x: 220, y: 160 },
+  toggleGalaxy,
 })
 </script>
 
@@ -256,8 +337,7 @@ defineExpose({
           class="node-preview-box"
           :class="{ 'moving-preview': moving }"
           :style="{
-            left: position.x + 'px',
-            top: position.y + 'px',
+            transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
             width: size + 'px',
             height: size + 'px',
           }"
@@ -272,14 +352,14 @@ defineExpose({
             :class="{ 'compiling-preview': compilingNodes.has(node.id) }"
           />
           <button
-            type="button"
-            class="thumb-shape-toggle"
-            :class="{ 'is-sphere': thumbShapeOf(node.id) === 'sphere' }"
-            :title="
+            v-tip="
               thumbShapeOf(node.id) === 'sphere'
                 ? '球面缩略图 · 点击切换为平面'
                 : '平面缩略图 · 点击切换为球面'
             "
+            type="button"
+            class="thumb-shape-toggle"
+            :class="{ 'is-sphere': thumbShapeOf(node.id) === 'sphere' }"
             :aria-label="
               nodeLabel(node) + (thumbShapeOf(node.id) === 'sphere' ? '切换为平面缩略图' : '切换为球面缩略图')
             "
@@ -300,9 +380,6 @@ defineExpose({
       </template>
 
       <template #output-meta="{ node, port }">
-        <span v-if="!port.key && definitionOf(node.kind).formula" class="formula">{{
-          definitionOf(node.kind).formula
-        }}</span>
         <span v-if="!port.key && readoutNodes.has(node.id)" class="scalar-value" :aria-label="nodeLabel(node) + '当前值'">
           {{ readouts[node.id] ?? '…' }}
         </span>
@@ -320,7 +397,6 @@ defineExpose({
           :material-attributes="materialAttributes"
           @change="emit('edit-param', node.id, port.key, $event)"
           @finish="emit('finish-edit')"
-          @open-material-defs="emit('open-material-defs')"
         />
       </template>
 
@@ -332,6 +408,7 @@ defineExpose({
           :bounds="bounds"
           :offset="offset"
           :zoom="zoom"
+          :active="isGalaxyMode"
           :progress="galaxyProgress"
           :selected="selected"
           :selected-ids="selectedIds"
@@ -352,30 +429,26 @@ defineExpose({
   min-width: 0;
   min-height: 0;
 }
-.formula,
 .scalar-value {
   font: 10px/1.4 var(--canvas-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.formula {
-  color: #aebbb6;
-}
-.scalar-value {
-  color: #c5e6d6;
+  color: #7df2ff;
   font-weight: 600;
   flex-shrink: 0;
 }
 .node-preview-box {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 1;
   box-sizing: border-box;
-  border: 1px solid #5b6462;
-  border-radius: 6px;
+  border: 1px solid rgba(148, 174, 214, 0.26);
+  border-radius: 7px;
   overflow: hidden;
-  background: #192020;
-  box-shadow: 0 3px 10px #0005;
+  background: #0c121e;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   cursor: grab;
 }
 .node-preview-box.moving-preview {
@@ -395,10 +468,10 @@ defineExpose({
   padding: 0;
   display: grid;
   place-items: center;
-  border: 1px solid #485652cc;
+  border: 1px solid rgba(148, 174, 214, 0.28);
   border-radius: 4px;
-  background: #141a1ad6;
-  color: #b7c6c0;
+  background: rgba(9, 14, 23, 0.84);
+  color: #a4b7d0;
   cursor: pointer;
   opacity: 0;
   transition:
@@ -412,14 +485,14 @@ defineExpose({
   opacity: 1;
 }
 .thumb-shape-toggle.is-sphere {
-  color: #9be8c7;
-  border-color: #4f7e69cc;
+  color: #38e8ff;
+  border-color: rgba(56, 232, 255, 0.42);
 }
 .thumb-shape-toggle:hover,
 .thumb-shape-toggle:focus-visible {
-  background: #24382fe8;
-  color: #e4fff2;
-  border-color: #6fb596;
+  background: rgba(18, 34, 52, 0.94);
+  color: #ebfcff;
+  border-color: #38e8ff;
   outline: none;
 }
 @media (pointer: coarse) {
@@ -428,7 +501,7 @@ defineExpose({
   }
 }
 .node-preview.compiling-preview {
-  background: linear-gradient(110deg, #192020 25%, #24302d 45%, #192020 65%);
+  background: linear-gradient(110deg, #0c121e 25%, #16273d 45%, #0c121e 65%);
   background-size: 200% 100%;
   animation: preview-shimmer 1.3s linear infinite;
 }

@@ -5,7 +5,7 @@ import type { NodeDefinition } from '../../GraphTypes'
 export const uvNode: NodeDefinition = defineNode({
   kind: 'uv',
   label: 'UV 坐标',
-  en: 'UV Coordinates',
+  en: 'UV',
   group: '输入',
   color: '#6fa8d2',
   description:

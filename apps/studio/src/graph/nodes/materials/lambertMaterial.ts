@@ -15,7 +15,7 @@ import {
 export const lambertMaterialNode: NodeDefinition = defineNode({
   kind: 'lambertMaterial',
   label: '漫反射材质',
-  en: 'Lambert Material',
+  en: 'Lambert',
   group: '材质着色',
   color: '#7db59a',
   description:

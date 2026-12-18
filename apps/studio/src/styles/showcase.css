@@ -1,0 +1,71 @@
+/* ============================================================================
+ * 案例库共享状态徽章与技术标签样式（复用于 ShowcaseCard 与 ShowcaseInspectModal）
+ * ============================================================================ */
+
+.showcase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font: 9.5px var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.showcase-badge.code-badge {
+  background: rgba(7, 11, 18, 0.82);
+  border: 1px solid rgba(148, 174, 214, 0.22);
+  color: #eaf2fd;
+}
+
+.showcase-badge.live-badge {
+  background: rgba(11, 32, 28, 0.86);
+  border: 1px solid rgba(46, 229, 157, 0.42);
+  color: #a4f9d5;
+}
+
+.showcase-badge.static-badge {
+  background: rgba(10, 15, 24, 0.82);
+  border: 1px solid rgba(148, 174, 214, 0.18);
+  color: var(--text-2);
+}
+
+.showcase-badge.editing-badge {
+  background: var(--accent);
+  color: #04131c;
+  font-weight: 700;
+}
+
+/* 静态实时状态圆点（避免同屏多张案例卡持续触发 CSS 合成层重绘） */
+.live-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px rgba(46, 229, 157, 0.22);
+}
+
+.live-pulse.paused {
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+.showcase-tags {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.showcase-tags li {
+  font: 10px var(--mono);
+  color: #bdd0e8;
+  background: #0a101b;
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  border-radius: 4px;
+}

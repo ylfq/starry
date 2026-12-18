@@ -92,10 +92,6 @@ onBeforeUnmount(() => renderer.dispose())
     <div class="showcase-shell">
       <header class="showcase-hero">
         <div class="hero-copy">
-          <div class="eyebrow mint">
-            <span class="eyebrow-line" />
-            SHADER SHOWCASE
-          </div>
           <div class="hero-title-row">
             <h1>着色器案例库</h1>
             <span class="hero-metric">
@@ -105,7 +101,7 @@ onBeforeUnmount(() => renderer.dispose())
             </span>
           </div>
           <p class="hero-subtitle">
-            全部案例均由繁星（Starry）原生程序化节点实时编译为 WebGPU 着色器，可独立沉浸检视，或一键载入设计台自由拆解与再创作。
+            全部案例均由繁星（Starry）原生程序化节点实时编译为 WebGPU 着色器，点击画布可沉浸检视，或一键载入设计台再创作。
           </p>
         </div>
         <div class="hero-controls">
@@ -197,14 +193,14 @@ onBeforeUnmount(() => renderer.dispose())
   min-height: 0;
   overflow-y: auto;
   background:
-    radial-gradient(circle at 12% -8%, #213a3140, transparent 42%),
-    radial-gradient(circle at 88% 6%, #2824423b, transparent 40%),
+    radial-gradient(circle at 12% -6%, rgba(56, 232, 255, 0.11), transparent 42%),
+    radial-gradient(circle at 88% 4%, rgba(99, 102, 241, 0.12), transparent 42%),
     var(--canvas);
 }
 .showcase-shell {
   width: min(1440px, 100%);
   margin: 0 auto;
-  padding: 28px 30px 44px;
+  padding: 26px 30px 44px;
 }
 .showcase-hero {
   display: flex;
@@ -212,49 +208,43 @@ onBeforeUnmount(() => renderer.dispose())
   justify-content: space-between;
   gap: 24px;
   flex-wrap: wrap;
-  padding-bottom: 22px;
-  border-bottom: 1px solid #2a3031;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
 }
 .hero-copy {
   max-width: 720px;
-}
-.hero-copy .eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
 }
 .hero-title-row {
   display: flex;
   align-items: baseline;
   gap: 14px;
   flex-wrap: wrap;
-  margin-top: 8px;
 }
 .hero-title-row h1 {
-  font-size: 26px;
+  font-size: 24px;
   line-height: 1.2;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.02em;
   font-weight: 680;
-  color: #eff3f0;
+  color: var(--text-1);
 }
 .hero-metric {
   font: 11px var(--mono);
-  color: #9bb8a8;
-  background: #1e2a24;
-  border: 1px solid #32493d;
-  padding: 3px 9px;
+  color: var(--accent-strong);
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  padding: 3px 10px;
   border-radius: 999px;
 }
 .hero-metric i {
   font-style: normal;
   margin: 0 5px;
-  color: #5b7567;
+  color: rgba(56, 232, 255, 0.45);
 }
 .hero-subtitle {
-  margin-top: 10px;
-  font-size: 13px;
+  margin-top: 9px;
+  font-size: 12.5px;
   line-height: 1.65;
-  color: #9ba59f;
+  color: var(--text-2);
 }
 .hero-controls {
   display: flex;
@@ -266,41 +256,41 @@ onBeforeUnmount(() => renderer.dispose())
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 5px;
-  border: 1px solid #394d42;
-  background: #1d2b23;
-  color: #c5ebd4;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 232, 255, 0.3);
+  background: var(--accent-bg);
+  color: #d6f9ff;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: 560;
 }
 .motion-toggle:hover {
-  background: #263a2f;
-  border-color: #4f6d5c;
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
 }
 .motion-toggle.paused {
-  border-color: #3a4042;
-  background: #202426;
-  color: #b1bab5;
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-2);
 }
 .filter-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin: 18px 0 22px;
+  margin: 16px 0 20px;
 }
 .filter-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 32px;
+  height: 30px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid #2e3535;
-  background: #1a1e20;
-  color: #a5b0aa;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
   font-size: 12px;
   transition:
     border-color 0.16s ease,
@@ -309,24 +299,25 @@ onBeforeUnmount(() => renderer.dispose())
 }
 .filter-pill small {
   font: 10px var(--mono);
-  color: #79857e;
+  color: var(--text-3);
 }
 .filter-pill:hover {
-  border-color: #45514b;
-  color: #e4ece6;
+  border-color: var(--border-strong);
+  color: var(--text-1);
 }
 .filter-pill.active {
-  border-color: #6ab994;
-  background: #20332a;
-  color: #ddf8e8;
+  border-color: var(--accent-border);
+  background: var(--accent-bg-strong);
+  color: #ebfcff;
+  box-shadow: 0 0 14px rgba(56, 232, 255, 0.12);
 }
 .filter-pill.active small {
-  color: var(--mint);
+  color: var(--accent);
 }
 .showcase-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(308px, 1fr));
-  gap: 20px;
+  gap: 18px;
 }
 @media (max-width: 900px) {
   .showcase-shell {
@@ -338,7 +329,7 @@ onBeforeUnmount(() => renderer.dispose())
     padding: 16px 14px 28px;
   }
   .hero-title-row h1 {
-    font-size: 21px;
+    font-size: 20px;
   }
   .showcase-grid {
     grid-template-columns: 1fr;

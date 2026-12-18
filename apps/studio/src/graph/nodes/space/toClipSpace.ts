@@ -5,8 +5,8 @@ import { enumParam } from '../../ParamSpecs'
 
 export const toClipSpaceNode: NodeDefinition = defineNode({
   kind: 'toClipSpace',
-  label: '坐标-转裁剪空间',
-  en: 'To Clip Space',
+  label: '坐标转裁剪空间',
+  en: 'Clip Space',
   group: '坐标变换',
   color: '#68b89f',
   icon: 'clipSpace',

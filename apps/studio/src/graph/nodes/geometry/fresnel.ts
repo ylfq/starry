@@ -18,6 +18,7 @@ export const fresnelNode: NodeDefinition = defineNode({
     { key: 'viewDir', label: '视线方向', type: 'color', description: '指向相机的视线向量；未连线时默认取世界视线方向' },
   ],
   output: 'scalar',
+  outputLabel: '系数',
   params: [
     rangeParam('power', '衰减指数', 3, 0.1, 16, 0.05, {
       softRange: true,

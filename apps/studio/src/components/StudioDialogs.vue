@@ -8,6 +8,7 @@
 import { nextTick, ref } from 'vue'
 import type { GPUStatus } from '../gpu'
 import { parseDocument, serializeDocumentWithAssets, type DocumentState } from '../editor/DocumentCodec'
+import { PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
 import Icon from './Icon.vue'
 
 /** 弹窗支持展示的功能模式。 */
@@ -40,17 +41,17 @@ const modal = ref<DialogKind | ''>('')
 const rename = ref('')
 const busyTask = ref<'png' | 'zip' | ''>('')
 
-const resolutionChoices = [256, 512, 1024, 2048] as const
-
 const tips: readonly [string, string][] = [
-  ['搜索节点', '/'],
+  ['检索并添加节点', '/ 或 A'],
   ['平移画布', '中键拖动 / 空格 + 拖动'],
   ['框选节点', '左键拖动（Shift 加选）'],
-  ['全选节点', 'Ctrl A'],
+  ['全选节点', 'Ctrl + A'],
   ['缩放画布 / 3D 视窗', '滚轮'],
-  ['适应画布', 'F'],
-  ['删除选中节点', 'Delete'],
-  ['撤销 / 重做', 'Ctrl Z / Ctrl Shift Z'],
+  ['适应画布视图', 'F'],
+  ['星座星河宏观视界', 'G'],
+  ['折叠左 / 右侧边栏', '[ / ]'],
+  ['删除选中节点或连线', 'Delete'],
+  ['撤销 / 重做', 'Ctrl + Z / Ctrl + Shift + Z'],
 ]
 
 async function open(type: DialogKind): Promise<void> {
@@ -178,19 +179,16 @@ defineExpose({ open, isOpen })
 <template>
   <dialog
     ref="dialog"
-    class="dialog"
+    class="studio-dialog dialog"
     @cancel="modal = ''"
     @close="modal = ''"
     @click="$event.target === dialog && close()"
   >
     <div v-if="modal" class="dialog-inner">
       <header>
-        <div>
-          <div class="eyebrow mint">STARRY STUDIO</div>
-          <h2>
-            {{ modal === 'help' ? '操作与快捷键' : modal === 'export' ? '导出材质、纹理与代码' : '项目设置' }}
-          </h2>
-        </div>
+        <h2>
+          {{ modal === 'help' ? '操作与快捷键' : modal === 'export' ? '导出材质、纹理与代码' : '项目设置' }}
+        </h2>
         <button class="icon-button" aria-label="关闭" @click="close">
           <Icon name="close" :size="18" />
         </button>
@@ -211,7 +209,7 @@ defineExpose({ open, isOpen })
         <label class="dialog-resolution">
           烘焙尺寸
           <select :value="resolution" @change="onResolutionChange">
-            <option v-for="s in resolutionChoices" :key="s" :value="s">{{ s }} × {{ s }}</option>
+            <option v-for="s in PREVIEW_RESOLUTIONS" :key="s" :value="s">{{ s }} × {{ s }}</option>
           </select>
         </label>
 
@@ -270,27 +268,27 @@ defineExpose({ open, isOpen })
           <button class="primary" :disabled="!rename.trim()" @click="saveName">保存名称</button>
         </div>
 
-        <div class="template-divider">新建独立工作台模板（支持 Ctrl+Z 撤销恢复）</div>
-        <div class="template-grid three-cols">
+        <div class="template-divider">新建工作台模板（支持 Ctrl+Z 撤销恢复）</div>
+        <div class="template-list">
           <button type="button" class="dialog-choice compact" @click="createNewMaterial">
             <Icon name="materialOutput" />
             <span>
               <strong>新建常规 3D 材质</strong>
-              <small>单颜色输出 · 通用兼容</small>
+              <small>单颜色输出 · 通用兼容普通渲染器与离屏 RenderTarget</small>
             </span>
           </button>
           <button type="button" class="dialog-choice compact" @click="createNewMrtMaterial">
             <Icon name="mrtOutput" />
             <span>
-              <strong>新建 MRT 材质</strong>
-              <small>多渲染目标 G-Buffer</small>
+              <strong>新建 MRT 物理材质</strong>
+              <small>多渲染目标 G-Buffer · 支持同时输出附加数据通道</small>
             </span>
           </button>
           <button type="button" class="dialog-choice compact" @click="createNewTexture">
             <Icon name="output" />
             <span>
-              <strong>新建 2D 纹理</strong>
-              <small>程序化平面「纹理输出」</small>
+              <strong>新建 2D 程序化纹理</strong>
+              <small>独立平面「纹理输出」· 适合程序化贴图烘焙</small>
             </span>
           </button>
         </div>
@@ -304,21 +302,17 @@ defineExpose({ open, isOpen })
 .template-divider {
   margin-top: 16px;
   padding-top: 14px;
-  border-top: 1px solid #2e3534;
+  border-top: 1px solid var(--border);
   font-size: 11px;
-  color: #8f9b95;
+  color: var(--text-2);
 }
-.template-grid {
+.template-list {
   display: grid;
-  grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin-top: 8px;
 }
-.template-grid.three-cols {
-  grid-template-columns: repeat(3, 1fr);
-}
 .dialog-choice.compact {
   margin-top: 0;
-  padding: 10px 11px;
+  padding: 9px 11px;
 }
 </style>

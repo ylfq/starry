@@ -112,17 +112,36 @@ export function resolveGraph(graph: Graph): Graph | null {
 
 /** 返回在当前连线约束下，指定可手选节点可合法切换的全部签名 ID 列表。 */
 export function compatibleSignatures(graph: Graph, nodeId: string): readonly string[] {
-  const node = graph.nodes.find(n => n.id === nodeId)
+  const nodeIndex = graph.nodes.findIndex(n => n.id === nodeId)
+  const node = nodeIndex >= 0 ? graph.nodes[nodeIndex] : undefined
   if (!node || !isKind(node.kind)) return []
   const def = definitionOf(node.kind)
   if (!def.isPolymorphic) return [def.defaultSignature.id]
-  return def
-    .selectableSignatures()
-    .filter(sig => {
-      const solverNodes = buildSolverNodes(graph, { nodeId, bindings: sig.bindings })
-      return solverNodes !== null && wgslSolver.solve(solverNodes, graph.edges).ok
-    })
-    .map(sig => sig.id)
+
+  const candidates = def.selectableSignatures()
+  // 孤立节点（如刚拖入画布尚未连线的新节点）无任何边约束，全部候选重载天然兼容，免去数十次全图类型求解
+  const hasIncidentEdge = graph.edges.some(e => e.from === nodeId || e.to === nodeId)
+  if (!hasIncidentEdge) {
+    return candidates.map(sig => sig.id)
+  }
+
+  // 复用同一次构建的求解节点数组，仅在循环内替换当前节点的锁定绑定，避免重复扫描整图
+  const baseSolverNodes = buildSolverNodes(graph)
+  if (!baseSolverNodes) return []
+  const targetSolverIndex = baseSolverNodes.findIndex(n => n.id === nodeId)
+  if (targetSolverIndex < 0) return []
+  const targetBase = baseSolverNodes[targetSolverIndex]!
+
+  const result: string[] = []
+  for (let i = 0; i < candidates.length; i++) {
+    const sig = candidates[i]!
+    const trialNodes = baseSolverNodes.slice()
+    trialNodes[targetSolverIndex] = { ...targetBase, locked: sig.bindings }
+    if (wgslSolver.solve(trialNodes, graph.edges).ok) {
+      result.push(sig.id)
+    }
+  }
+  return result
 }
 
 /** 建立连线的校验结果：成功返回更新后的边列表，失败返回中文诊断原因。 */

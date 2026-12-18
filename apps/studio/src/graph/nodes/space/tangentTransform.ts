@@ -5,7 +5,7 @@ import { cross3, transformDirection4 } from './helpers'
 
 export const tangentTransformNode: NodeDefinition = defineNode({
   kind: 'tangentTransform',
-  label: '坐标-切线空间转换',
+  label: '坐标切线空间转换',
   en: 'Tangent Space',
   group: '坐标变换',
   color: '#68b89f',
@@ -13,12 +13,13 @@ export const tangentTransformNode: NodeDefinition = defineNode({
   description:
     '构建正交 MikkTSpace TBN 切线标架，在切线空间与本地/世界空间之间互转法线或方向向量（例如将法线贴图转换至世界法线，或将视线投影至切线空间）。',
   inputs: [
-    { key: 'vector', label: '输入向量', type: 'color', description: '待转换的三维法线或方向向量' },
+    { key: 'vector', label: '源向量', type: 'color', description: '待转换的三维法线或方向向量' },
     { key: 'normal', label: '基准法线', type: 'color', description: '可选覆盖 TBN 的法线 N；未连线时取几何法线' },
     { key: 'tangent', label: '基准切线', type: 'color', description: '可选覆盖 TBN 的切线 T；未连线时取几何切线' },
     { key: 'sign', label: '手性 W', type: 'scalar', description: '可选覆盖副切线手性符号；未连线时取 Attribute tangent.w' },
   ],
   output: 'color',
+  outputLabel: '转换向量',
   params: [
     enumParam(
       'direction',

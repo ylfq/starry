@@ -86,7 +86,7 @@ const materialOutputParams: ParamSpec[] = [
 export const materialOutputNode: NodeDefinition = defineNode({
   kind: 'materialOutput',
   label: '材质输出',
-  en: 'Material Output',
+  en: 'PBR Output',
   group: '输出',
   color: '#72bfa1',
   description:

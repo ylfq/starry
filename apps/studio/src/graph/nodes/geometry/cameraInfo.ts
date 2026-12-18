@@ -11,7 +11,7 @@ import { defineNode } from '../../NodeDefinitionFactory'
 export const cameraInfoNode: NodeDefinition = defineNode({
   kind: 'cameraInfo',
   label: '相机参数',
-  en: 'Camera Parameters',
+  en: 'Camera',
   group: '几何与视角',
   color: '#739fd1',
   description:

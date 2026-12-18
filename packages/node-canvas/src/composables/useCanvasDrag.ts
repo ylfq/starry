@@ -56,6 +56,8 @@ export interface CanvasDragOptions<TNode extends BaseGraphNode = BaseGraphNode> 
   selectedIds: () => ReadonlySet<string>
   metrics?: CanvasLayoutMetrics
   panOnDrag?: () => boolean
+  /** 当前是否处于悬空连线态；非连线态跳过 `pointermove` 中的 `getBoundingClientRect()`，避免拖动节点时强制同步回流。 */
+  isWiring?: () => boolean
   onSelect: (id: string) => void
   onSelectMany: (ids: readonly string[], primary?: string) => void
   onMoveMany: (updates: readonly { id: string; x: number; y: number }[]) => void
@@ -79,12 +81,32 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
   const drag = ref<CanvasDrag>()
   const metrics = options.metrics ?? DEFAULT_LAYOUT_METRICS
 
-  /** 读取节点在当前帧的渲染世界坐标（节点拖拽过程中叠加临时位移，零文档重算）。 */
+  /** 统一拖拽实时渲染与抬手提交的坐标精度（保留两位小数），避免释放鼠标时因整像素取整产生跳变。 */
+  function movedPoint(origin: Point, delta: Point): Point {
+    return {
+      x: Math.round((origin.x + delta.x) * 100) / 100,
+      y: Math.round((origin.y + delta.y) * 100) / 100,
+    }
+  }
+
+  function applyNodeDragClient(active: NodesDrag, client: Point): void {
+    if (!active.moved) {
+      if (Math.hypot(client.x - active.start.x, client.y - active.start.y) < 3) return
+      active.moved = true
+    }
+    const z = options.viewport.zoom.value || 1
+    active.delta = {
+      x: (client.x - active.start.x) / z,
+      y: (client.y - active.start.y) / z,
+    }
+  }
+
+  /** 读取节点在当前帧的渲染世界坐标（与抬手提交共用同一量化公式，保证释放瞬间零位移）。 */
   function position(node: TNode): Point {
     const active = drag.value
     if (active?.kind === 'nodes') {
       const origin = active.origins.get(node.id)
-      if (origin) return { x: origin.x + active.delta.x, y: origin.y + active.delta.y }
+      if (origin) return movedPoint(origin, active.delta)
     }
     return node
   }
@@ -94,7 +116,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     return drag.value?.kind === 'nodes' && drag.value.origins.has(id)
   }
 
-  /** 框选矩形的视口内联定位样式。 */
+  /** 框选矩形的视口内联定位样式（采用 GPU `translate3d` 避免框选拖拽期触发额外布局偏移）。 */
   const marqueeStyle = computed(() => {
     const active = drag.value
     if (active?.kind !== 'marquee' || !active.moved) return null
@@ -103,8 +125,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     const width = Math.abs(active.currentLocal.x - active.startLocal.x)
     const height = Math.abs(active.currentLocal.y - active.startLocal.y)
     return {
-      left: `${left}px`,
-      top: `${top}px`,
+      transform: `translate3d(${left}px, ${top}px, 0)`,
       width: `${width}px`,
       height: `${height}px`,
     }
@@ -118,7 +139,6 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
 
     if (event.button === 1) {
       if (element.closest('.canvas-tools')) return
-      options.viewport.cancelAnimation()
       if (document.activeElement instanceof HTMLElement && document.activeElement !== options.surface.value) {
         document.activeElement.blur()
       }
@@ -126,7 +146,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
         kind: 'pan',
         pointerId: event.pointerId,
         start: { x: event.clientX, y: event.clientY },
-        origin: { ...options.viewport.offset.value },
+        origin: options.viewport.beginPan(),
       }
       options.surface.value?.setPointerCapture(event.pointerId)
       event.preventDefault()
@@ -140,12 +160,11 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     options.onClearWire()
 
     if (tool.value === 'hand' || spaceDown.value || (!node && options.panOnDrag?.())) {
-      options.viewport.cancelAnimation()
       drag.value = {
         kind: 'pan',
         pointerId: event.pointerId,
         start: { x: event.clientX, y: event.clientY },
-        origin: { ...options.viewport.offset.value },
+        origin: options.viewport.beginPan(),
       }
       options.surface.value?.setPointerCapture(event.pointerId)
       event.preventDefault()
@@ -209,26 +228,26 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
 
   function movePointer(event: PointerEvent): void {
     const client = { x: event.clientX, y: event.clientY }
-    options.onWirePointerMove(options.viewport.world(options.viewport.local(client)))
+    if (!options.isWiring || options.isWiring()) {
+      options.onWirePointerMove(options.viewport.world(options.viewport.local(client)))
+    }
     const active = drag.value
     if (!active || active.pointerId !== event.pointerId) return
 
     if (active.kind === 'pan') {
-      options.viewport.offset.value = {
-        x: active.origin.x + (client.x - active.start.x),
-        y: active.origin.y + (client.y - active.start.y),
-      }
+      options.viewport.panTo(
+        {
+          x: active.origin.x + (client.x - active.start.x),
+          y: active.origin.y + (client.y - active.start.y),
+        },
+        true,
+      )
       return
     }
 
     if (active.kind === 'nodes') {
-      if (!active.moved && Math.hypot(client.x - active.start.x, client.y - active.start.y) >= 3) {
-        active.moved = true
-      }
-      active.delta = {
-        x: (client.x - active.start.x) / options.viewport.zoom.value,
-        y: (client.y - active.start.y) / options.viewport.zoom.value,
-      }
+      // 浏览器已按刷新率合并 pointermove；直接同步更新可消除额外 1 帧 rAF 延迟导致的抬手追赶跳变
+      applyNodeDragClient(active, client)
       return
     }
 
@@ -266,11 +285,10 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     if (active?.pointerId === event.pointerId) {
       if (!cancelled) {
         if (active.kind === 'nodes') {
-          if (active.delta.x !== 0 || active.delta.y !== 0) {
+          if (active.moved && (active.delta.x !== 0 || active.delta.y !== 0)) {
             const updates = [...active.origins].map(([id, origin]) => ({
               id,
-              x: Math.round(origin.x + active.delta.x),
-              y: Math.round(origin.y + active.delta.y),
+              ...movedPoint(origin, active.delta),
             }))
             options.onMoveMany(updates)
           } else if (!active.moved && active.narrowOnClick) {

@@ -5,6 +5,7 @@
  */
 
 import { computed, nextTick, ref, watch } from 'vue'
+import { vTip } from '../directives/vTip'
 
 export type ScrubValueMode = 'float' | 'int' | 'uint' | 'bool'
 
@@ -254,11 +255,11 @@ function onDisplayKeydown(event: KeyboardEvent): void {
     />
     <span
       v-else
+      v-tip="displayTitle"
       class="scrub-display"
       :class="{ filled: fillPercent !== null }"
       role="spinbutton"
       tabindex="0"
-      :title="displayTitle"
       :aria-label="ariaLabel ?? label"
       :aria-valuenow="value"
       :aria-valuemin="softRange ? undefined : min"
@@ -292,12 +293,12 @@ function onDisplayKeydown(event: KeyboardEvent): void {
   height: 100%;
   padding: var(--scrub-padding, 0 8px);
   margin: 0;
-  border: 1px solid var(--scrub-border, #2b2f30);
+  border: 1px solid var(--scrub-border, rgba(148, 174, 214, 0.16));
   border-radius: var(--scrub-radius, 4px);
-  background: var(--scrub-bg, #363b3c);
-  color: var(--scrub-color, #ebefed);
+  background: var(--scrub-bg, #162032);
+  color: var(--scrub-color, #ebf3fc);
   font: inherit;
-  box-shadow: inset 0 1px 0 #ffffff0a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 .scrub-display {
   display: flex;
@@ -317,9 +318,9 @@ function onDisplayKeydown(event: KeyboardEvent): void {
   justify-content: space-between;
 }
 .scrub-label {
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   line-height: 1.4;
-  color: var(--scrub-label-color, #dce3df);
+  color: var(--scrub-label-color, #c9d7ea);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -329,48 +330,48 @@ function onDisplayKeydown(event: KeyboardEvent): void {
   font-family: var(--scrub-mono, var(--canvas-mono, var(--mono, monospace)));
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
-  color: var(--scrub-value-color, #f1f6f3);
+  color: var(--scrub-value-color, #f2f8ff);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .scrub-display.filled {
   background: linear-gradient(
     to right,
-    var(--scrub-fill, #3c7460) 0 var(--fill),
-    var(--scrub-bg, #363b3c) var(--fill) 100%
+    var(--scrub-fill, rgba(34, 211, 238, 0.28)) 0 var(--fill),
+    var(--scrub-bg, #162032) var(--fill) 100%
   );
 }
 .scrub-display:hover {
-  background: var(--scrub-bg-hover, #404647);
-  border-color: var(--scrub-border-hover, #4e5658);
+  background: var(--scrub-bg-hover, #1c2940);
+  border-color: var(--scrub-border-hover, rgba(148, 174, 214, 0.32));
 }
 .scrub-display.filled:hover {
   background: linear-gradient(
     to right,
-    var(--scrub-fill-hover, #47866f) 0 var(--fill),
-    var(--scrub-bg-hover, #404647) var(--fill) 100%
+    var(--scrub-fill-hover, rgba(56, 232, 255, 0.36)) 0 var(--fill),
+    var(--scrub-bg-hover, #1c2940) var(--fill) 100%
   );
 }
 .scrub-field.scrubbing .scrub-display {
-  border-color: #7ccdb0;
+  border-color: #38e8ff;
 }
 .scrub-field.scrubbing .scrub-display.filled {
   background: linear-gradient(
     to right,
-    var(--scrub-fill-active, #4d9178) 0 var(--fill),
-    var(--scrub-bg-hover, #404647) var(--fill) 100%
+    var(--scrub-fill-active, rgba(56, 232, 255, 0.45)) 0 var(--fill),
+    var(--scrub-bg-hover, #1c2940) var(--fill) 100%
   );
 }
 .scrub-display:focus-visible,
 .scrub-input:focus-visible {
-  outline: 1px solid #9be5cb;
+  outline: 1px solid #38e8ff;
   outline-offset: -1px;
-  border-color: #9be5cb;
+  border-color: #38e8ff;
 }
 .scrub-input {
-  background: #171b1c;
-  border-color: #7ccdb0;
-  color: #f4faf6;
+  background: #070b12;
+  border-color: #38e8ff;
+  color: #f4fbff;
   font-family: var(--scrub-mono, var(--canvas-mono, var(--mono, monospace)));
   font-variant-numeric: tabular-nums;
   text-align: right;

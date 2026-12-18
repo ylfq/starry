@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 案例库单张材质卡片组件。
- * 展示实时 WebGPU 渲染预览舞台、编译骨架屏、动态/编辑状态角标、节点规模与操作按钮。
+ * 展示实时 WebGPU 渲染预览舞台、编译骨架屏、动态/编辑状态角标、节点规模与载入操作；
+ * 点击预览画布或右上角放大按钮即可进入沉浸预览弹窗，底部专注呈现「在设计台打开」主动作。
  */
 
 import type { ComponentPublicInstance } from 'vue'
@@ -39,30 +40,26 @@ const emit = defineEmits<{
     >
       <canvas :ref="bindCanvas" class="card-canvas" :class="{ ready }" />
       <div v-if="!ready" class="card-skeleton" aria-hidden="true">
-        <span>{{ failed ? 'SHADER ERROR' : 'COMPILING WGSL…' }}</span>
+        <span>{{ failed ? '着色器编译失败' : '正在编译 WGSL…' }}</span>
       </div>
-      <div class="frame-mark tl" />
-      <div class="frame-mark tr" />
-      <div class="frame-mark bl" />
-      <div class="frame-mark br" />
 
       <div class="stage-top">
-        <span class="code-badge">{{ item.code }}</span>
-        <span v-if="item.animated" class="live-badge">
+        <span class="showcase-badge code-badge">{{ item.code }}</span>
+        <span v-if="item.animated" class="showcase-badge live-badge">
           <i class="live-pulse" :class="{ paused: !playing }" />
-          动态 LIVE
+          动态
         </span>
-        <span v-else class="static-badge">静态材质</span>
-        <span v-if="active" class="editing-badge">
+        <span v-else class="showcase-badge static-badge">静态</span>
+        <span v-if="active" class="showcase-badge editing-badge">
           <Icon name="check" :size="10" :stroke="2.5" />
           当前编辑
         </span>
       </div>
 
       <button
+        v-tip="'沉浸预览'"
         type="button"
         class="stage-expand"
-        title="沉浸预览"
         aria-label="沉浸预览"
         @click.stop="emit('inspect', item.id)"
       >
@@ -76,22 +73,18 @@ const emit = defineEmits<{
           <h2>{{ item.title }}</h2>
           <small>{{ item.en }}</small>
         </div>
-        <span class="node-count-pill" :title="`${stats.nodes} 个节点 · ${stats.edges} 条连线`">
-          {{ stats.nodes }} 节点
+        <span v-tip="`${stats.nodes} 个节点 · ${stats.edges} 条连线`" class="node-count-pill">
+          {{ stats.nodes }} 节点 · {{ stats.edges }} 线
         </span>
       </div>
 
       <p class="card-desc">{{ item.description }}</p>
 
-      <ul class="tag-list" aria-label="技术标签">
+      <ul class="showcase-tags" aria-label="技术标签">
         <li v-for="tag in item.tags" :key="tag">{{ tag }}</li>
       </ul>
 
       <div class="card-actions">
-        <button type="button" class="card-btn ghost" @click="emit('inspect', item.id)">
-          <Icon name="eye" :size="14" />
-          沉浸预览
-        </button>
         <button type="button" class="card-btn primary-action" @click="emit('open', item.id)">
           <Icon name="nodes" :size="14" />
           在设计台打开
@@ -108,9 +101,9 @@ const emit = defineEmits<{
   flex-direction: column;
   border-radius: 10px;
   overflow: hidden;
-  background: #1a1e20;
-  border: 1px solid #2d3335;
-  box-shadow: 0 10px 26px #0000003d;
+  background: linear-gradient(180deg, #101726 0%, #0c121d 100%);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
   transition:
     transform 0.18s ease,
     border-color 0.18s ease,
@@ -118,28 +111,28 @@ const emit = defineEmits<{
 }
 .showcase-card:hover {
   transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--card-tint) 58%, #3c4545);
+  border-color: color-mix(in srgb, var(--card-tint) 60%, #38e8ff);
   box-shadow:
-    0 14px 34px #00000059,
-    0 0 0 1px color-mix(in srgb, var(--card-tint) 22%, transparent);
+    0 16px 38px rgba(0, 0, 0, 0.58),
+    0 0 0 1px color-mix(in srgb, var(--card-tint) 25%, transparent);
 }
 .showcase-card.active {
-  border-color: #82cfa7;
+  border-color: var(--accent);
   box-shadow:
-    0 12px 28px #0000004d,
-    0 0 0 1px #a5ebc330;
+    0 14px 32px rgba(0, 0, 0, 0.5),
+    0 0 18px rgba(56, 232, 255, 0.18);
 }
 .card-stage {
   position: relative;
   isolation: isolate;
   aspect-ratio: 4 / 3;
-  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--card-tint) 24%, #111517), #101315 76%);
+  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--card-tint) 24%, #0b101b), #070a10 76%);
   overflow: hidden;
   cursor: pointer;
   outline: none;
 }
 .card-stage:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--mint);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 .card-canvas {
   display: block;
@@ -167,12 +160,13 @@ const emit = defineEmits<{
   animation: skeleton-sweep 1.5s linear infinite;
 }
 .card-skeleton span {
-  font: 9.5px var(--mono);
-  letter-spacing: 1.5px;
-  color: #dce5e0a6;
+  font: 10px var(--mono);
+  letter-spacing: 0.05em;
+  color: var(--text-2);
   padding: 4px 8px;
   border-radius: 4px;
-  background: #10131499;
+  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid var(--border);
 }
 @keyframes skeleton-sweep {
   from {
@@ -194,65 +188,6 @@ const emit = defineEmits<{
   pointer-events: none;
   z-index: 2;
 }
-.code-badge,
-.live-badge,
-.static-badge,
-.editing-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 4px;
-  font: 9.5px var(--mono);
-  letter-spacing: 0.7px;
-  backdrop-filter: blur(6px);
-}
-.code-badge {
-  background: #0e1213bd;
-  border: 1px solid #ffffff1c;
-  color: #e9f0ec;
-}
-.live-badge {
-  background: #13281ed1;
-  border: 1px solid #59a87f6e;
-  color: #b7f5d2;
-}
-.live-pulse {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #7df5b6;
-  box-shadow: 0 0 8px #7df5b6;
-  animation: live-blink 1.6s ease-in-out infinite;
-}
-.live-pulse.paused {
-  animation: none;
-  opacity: 0.45;
-  box-shadow: none;
-}
-@keyframes live-blink {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.8);
-  }
-}
-.static-badge {
-  background: #141819c7;
-  border: 1px solid #ffffff17;
-  color: #b6c0ba;
-}
-.editing-badge {
-  background: var(--mint);
-  color: #11291d;
-  font-weight: 700;
-}
 .stage-expand {
   position: absolute;
   top: 10px;
@@ -263,25 +198,27 @@ const emit = defineEmits<{
   border-radius: 5px;
   display: grid;
   place-items: center;
-  background: #101415bd;
-  border: 1px solid #ffffff26;
-  color: #ecf3ef;
-  backdrop-filter: blur(6px);
-  opacity: 0.85;
+  background: rgba(8, 12, 20, 0.76);
+  border: 1px solid rgba(148, 174, 214, 0.26);
+  color: #ecf4ff;
+  opacity: 0.88;
   transition:
     opacity 0.15s ease,
-    background-color 0.15s ease;
+    background-color 0.15s ease,
+    border-color 0.15s ease;
 }
 .card-stage:hover .stage-expand,
 .stage-expand:focus-visible {
   opacity: 1;
-  background: #1b2421e6;
+  background: rgba(16, 28, 44, 0.92);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 .card-body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 15px 16px 16px;
+  padding: 14px 16px 15px;
   gap: 10px;
 }
 .card-head {
@@ -291,62 +228,44 @@ const emit = defineEmits<{
   gap: 10px;
 }
 .card-titles h2 {
-  font-size: 16px;
+  font-size: 15.5px;
   line-height: 1.25;
   font-weight: 660;
-  color: #eef2ef;
+  color: var(--text-1);
 }
 .card-titles small {
   display: block;
   margin-top: 2px;
-  font: 10.5px var(--mono);
-  color: #8b9690;
+  font: 10px var(--mono);
+  color: var(--text-3);
 }
 .node-count-pill {
   flex: none;
   font: 10px var(--mono);
-  color: #a6b2ab;
-  background: #23282a;
-  border: 1px solid #353c3d;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: 4px;
 }
 .card-desc {
   font-size: 12px;
   line-height: 1.6;
-  color: #a2aca6;
-}
-.tag-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.tag-list li {
-  font: 10px var(--mono);
-  color: #b7c2bc;
-  background: #222728;
-  border: 1px solid #32393a;
-  padding: 2px 7px;
-  border-radius: 4px;
+  color: var(--text-2);
 }
 .card-actions {
   margin-top: auto;
   padding-top: 8px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px;
 }
 .card-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
+  width: 100%;
+  height: 31px;
   padding: 0 11px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 560;
   transition:
@@ -354,24 +273,14 @@ const emit = defineEmits<{
     border-color 0.15s ease,
     color 0.15s ease;
 }
-.card-btn.ghost {
-  background: #222728;
-  border: 1px solid #363e3f;
-  color: #cbd4ce;
-}
-.card-btn.ghost:hover {
-  background: #2b3233;
-  border-color: #4a5556;
-  color: #f2f7f3;
-}
 .card-btn.primary-action {
-  background: #21362c;
-  border: 1px solid #44745c;
-  color: #cef5de;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.34);
+  color: #d6f9ff;
 }
 .card-btn.primary-action:hover {
-  background: var(--mint);
-  border-color: var(--mint);
-  color: #10261b;
+  background: linear-gradient(135deg, #4df0ff 0%, #1ec8e8 100%);
+  border-color: transparent;
+  color: #04131c;
 }
 </style>

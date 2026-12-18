@@ -7,7 +7,7 @@ import type { NodeCompiler, NodeDefinition } from '../../GraphTypes'
 export const triplanarCoordNode: NodeDefinition = defineNode({
   kind: 'triplanarCoord',
   label: '三平面坐标',
-  en: 'Triplanar Coords',
+  en: 'Triplanar UV',
   group: '材质与纹理',
   color: '#8894c8',
   description:
@@ -52,7 +52,7 @@ export const triplanarCoordNode: NodeDefinition = defineNode({
 export const triplanarBlendNode: NodeDefinition = defineNode({
   kind: 'triplanarBlend',
   label: '三平面混合',
-  en: 'Triplanar Blend',
+  en: 'Triplanar',
   group: '材质与纹理',
   color: '#8894c8',
   description: '按三平面权重混合 X / Y / Z 三个投影方向采样的标量或颜色结果。',
@@ -62,6 +62,7 @@ export const triplanarBlendNode: NodeDefinition = defineNode({
   overloadable: true,
   signatureSelectable: true,
   wrapOutput: true,
+  outputLabel: '混合值',
   monomorph({ clause, bindings }) {
     const dim = (bindingDim(bindings, clause, 'N') ?? 3) as 1 | 3
     const type = dim === 1 ? 'scalar' : 'color'

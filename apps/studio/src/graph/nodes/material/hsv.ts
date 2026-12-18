@@ -11,9 +11,10 @@ export const hsvNode: NodeDefinition = defineNode({
   description: '在 HSV 色彩空间中对输入 RGB 颜色执行色相旋转、饱和度缩放与明度增益。',
   types: ['(color: f32 | vec<3, f32>, hue: f32, saturation: f32, value: f32): vec<3, f32>'],
   output: 'color',
+  outputLabel: '颜色',
   wrapOutput: true,
   params: [
-    colorParam('color', '输入颜色', '#c78c5e'),
+    colorParam('color', '源颜色', '#c78c5e'),
     rangeParam('hue', '色相偏移', 0, -0.5, 0.5, 0.01, { description: '色相环旋转偏移（±0.5 对应 ±180°）' }),
     rangeParam('saturation', '饱和度', 1, 0, 2, 0.01, { softRange: true }),
     rangeParam('value', '明度', 1, 0, 2, 0.01, { softRange: true }),

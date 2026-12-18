@@ -22,10 +22,11 @@ export function useShowcaseGrid(renderer: ShowcaseRenderer, galleryMode: Ref<Pre
 
   function measureCard(id: ShowcaseId): { width: number; height: number } {
     const el = cardContainers.get(id)
-    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return { width: 320, height: 240 }
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
-    const width = Math.max(160, Math.min(540, Math.round(el.clientWidth * dpr)))
-    const height = Math.max(120, Math.min(405, Math.round(el.clientHeight * dpr)))
+    if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return { width: 280, height: 210 }
+    // 网格卡片配合硬件 4x MSAA，限制 DPR<=1.25 与 360×270 上限可显著削减多画布并发填充率开销
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.25)
+    const width = Math.max(160, Math.min(360, Math.round(el.clientWidth * dpr)))
+    const height = Math.max(120, Math.min(270, Math.round(el.clientHeight * dpr)))
     return { width, height }
   }
 
@@ -59,7 +60,7 @@ export function useShowcaseGrid(renderer: ShowcaseRenderer, galleryMode: Ref<Pre
       resizeObserver?.observe(el)
       // 首屏同步判断是否在可视区域内，避免等待首轮观察回调
       const rect = el.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0 && rect.bottom >= -120 && rect.top <= window.innerHeight + 120) {
+      if (rect.width > 0 && rect.height > 0 && rect.bottom >= -40 && rect.top <= window.innerHeight + 40) {
         visibleCards.add(id)
       }
       syncCardSurface(id)
@@ -99,7 +100,7 @@ export function useShowcaseGrid(renderer: ShowcaseRenderer, galleryMode: Ref<Pre
           renderer.update(cardSurfaceKey(id), { visible: entry.isIntersecting })
         }
       },
-      { rootMargin: '140px 0px' },
+      { rootMargin: '40px 0px' },
     )
 
     resizeObserver = new ResizeObserver(entries => {

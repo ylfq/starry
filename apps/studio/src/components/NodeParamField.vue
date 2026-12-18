@@ -1,14 +1,12 @@
 <script setup lang="ts">
 /**
  * 画布节点卡片内联参数控件组件。
- * 根据参数类型与连线驱动态，在节点行内渲染只读实时值、颜色选择器、元组编辑按钮或可拖拽数值条，
- * 并阻止指针/键盘事件向画布容器冒泡，避免调参时误触节点拖拽或快捷键。
+ * 根据参数类型与连线驱动态，在节点行内渲染只读实时值、颜色选择器、元组编辑按钮、
+ * 预定义材质绑定下拉或可拖拽数值条，并阻止指针/键盘事件向画布容器冒泡，避免调参误触节点拖拽。
  */
 
 import { computed } from 'vue'
 import {
-  BUILTIN_MATERIAL_ATTRIBUTES,
-  BUILTIN_UNIFORM_GROUPS,
   nodeLabel,
   resolveAttributeDef,
   resolveUniformDef,
@@ -20,6 +18,7 @@ import {
 } from '../graph'
 import { drivenRangeFill, drivenRangeText, type DrivenParamState } from '../editor/DrivenValues'
 import { portTypes } from '../editor/PortTypes'
+import MaterialDefSelect from './MaterialDefSelect.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
 import TupleField from './TupleField.vue'
 
@@ -35,7 +34,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   change: [value: ParamValue]
   finish: []
-  'open-material-defs': []
 }>()
 
 const displayLabel = computed(() => props.label ?? props.param.label)
@@ -45,7 +43,6 @@ const driven = computed(() => props.drivenState !== undefined)
 const drivenFill = computed(() =>
   props.param.type === 'range' ? drivenRangeFill(props.param, props.drivenState) : null,
 )
-const description = computed(() => props.param.description || undefined)
 
 function commitColor(event: Event): void {
   if (!(event.currentTarget instanceof HTMLInputElement)) return
@@ -88,13 +85,11 @@ const selectedMaterialDef = computed(() => {
 })
 
 const selectedDotColor = computed(() =>
-  selectedMaterialDef.value ? portTypes[selectedMaterialDef.value.type].color : '#7b8782',
+  selectedMaterialDef.value ? portTypes[selectedMaterialDef.value.type].color : '#63758f',
 )
 
-function commitMaterialRef(event: Event): void {
-  const select = event.currentTarget
-  if (!(select instanceof HTMLSelectElement)) return
-  emit('change', select.value)
+function commitMaterialRef(refId: string): void {
+  emit('change', refId)
   emit('finish')
 }
 </script>
@@ -103,7 +98,6 @@ function commitMaterialRef(event: Event): void {
   <span
     class="node-param-field"
     :class="{ driven, swatch: param.type === 'color' }"
-    :title="description"
     @pointerdown.stop
     @mousedown.stop
     @click.stop
@@ -119,7 +113,6 @@ function commitMaterialRef(event: Event): void {
         :value="drivenState.value"
         :label="name"
         :inline-label="displayLabel"
-        :title="description"
         readonly
       />
       <span
@@ -145,46 +138,24 @@ function commitMaterialRef(event: Event): void {
         <span class="bar-value">{{ drivenRangeText(drivenState) }}</span>
       </span>
     </template>
+
     <template v-else-if="isMaterialRefParam">
       <div class="inline-def-select-wrap" :class="{ unbound: !selectedMaterialDef }">
         <i class="inline-def-dot" :style="{ background: selectedDotColor }" aria-hidden="true" />
-        <select
+        <MaterialDefSelect
           class="inline-def-select"
-          :value="selectedMaterialDef ? selectedMaterialDef.id : ''"
+          :kind="node.kind === 'uniform' ? 'uniform' : 'attribute'"
+          :model-value="selectedMaterialDef ? selectedMaterialDef.id : ''"
+          :custom-uniforms="customUniformOptions"
+          :custom-attributes="customAttributeOptions"
           :aria-label="name"
+          compact
           @change="commitMaterialRef"
-        >
-          <option v-if="!selectedMaterialDef" value="">
-            — 选择 {{ node.kind === 'uniform' ? 'Uniform' : 'Attribute' }} —
-          </option>
-          <template v-if="node.kind === 'uniform'">
-            <optgroup v-if="customUniformOptions.length" label="自定义 Uniform">
-              <option v-for="def in customUniformOptions" :key="def.id" :value="def.id">
-                {{ def.name }} · {{ portTypes[def.type].short }}
-              </option>
-            </optgroup>
-            <optgroup v-for="grp in BUILTIN_UNIFORM_GROUPS" :key="grp.label" :label="grp.label">
-              <option v-for="def in grp.items" :key="def.id" :value="def.id">
-                {{ def.name }} · {{ portTypes[def.type].short }}
-              </option>
-            </optgroup>
-          </template>
-          <template v-else>
-            <optgroup v-if="customAttributeOptions.length" label="自定义 Attribute">
-              <option v-for="def in customAttributeOptions" :key="def.id" :value="def.id">
-                {{ def.name }} · {{ portTypes[def.type].short }}
-              </option>
-            </optgroup>
-            <optgroup label="内置 · 网格顶点属性">
-              <option v-for="def in BUILTIN_MATERIAL_ATTRIBUTES" :key="def.id" :value="def.id">
-                {{ def.name }} · {{ portTypes[def.type].short }}
-              </option>
-            </optgroup>
-          </template>
-        </select>
+        />
         <span class="inline-def-caret" aria-hidden="true">▾</span>
       </div>
     </template>
+
     <template v-else>
       <TupleField
         v-if="param.type === 'tuple' && Array.isArray(current)"
@@ -192,7 +163,6 @@ function commitMaterialRef(event: Event): void {
         :value="current"
         :label="name"
         :inline-label="displayLabel"
-        :title="description"
         @change="commitTuple"
       />
       <label v-else-if="param.type === 'color'" class="blender-color-bar editable" @mousedown.prevent.stop>
@@ -217,7 +187,6 @@ function commitMaterialRef(event: Event): void {
         :soft-range="Boolean(param.softRange)"
         :show-fill="!param.softRange"
         :aria-label="name"
-        :title="description"
         @change="commitNumber"
         @finish="emit('finish')"
       />
@@ -252,22 +221,26 @@ function commitMaterialRef(event: Event): void {
 }
 .blender-driven-bar {
   padding: 0 7px;
-  border: 1px solid #2c3834;
-  background: #27302d;
-  color: #cde8da;
+  border: 1px solid rgba(56, 232, 255, 0.24);
+  background: rgba(16, 30, 46, 0.78);
+  color: #ccf3ff;
   cursor: default;
 }
 .blender-driven-bar.filled {
-  background: linear-gradient(to right, #315c4e 0 var(--fill), #27302d var(--fill) 100%);
+  background: linear-gradient(
+    to right,
+    rgba(34, 211, 238, 0.3) 0 var(--fill),
+    rgba(16, 30, 46, 0.78) var(--fill) 100%
+  );
 }
 .blender-driven-bar.spatial .bar-value {
-  color: #9cb8c7;
+  color: #8cbbe8;
 }
 .blender-color-bar {
   padding: 0 2px 0 7px;
-  border: 1px solid #2b2f30;
-  background: #363b3c;
-  box-shadow: inset 0 1px 0 #ffffff0a;
+  border: 1px solid rgba(148, 174, 214, 0.16);
+  background: #162032;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
   transition:
     background-color 0.1s ease,
     border-color 0.1s ease;
@@ -276,16 +249,16 @@ function commitMaterialRef(event: Event): void {
   cursor: pointer;
 }
 .blender-color-bar.editable:hover {
-  background: #404647;
-  border-color: #4e5658;
+  background: #1c2940;
+  border-color: rgba(148, 174, 214, 0.32);
 }
 .blender-color-bar.driven {
-  border-color: #2c3834;
-  background: #27302d;
+  border-color: rgba(56, 232, 255, 0.24);
+  background: rgba(16, 30, 46, 0.78);
   cursor: default;
 }
 .blender-color-bar .bar-left {
-  color: #dce3df;
+  color: #cbd8eb;
 }
 .blender-color-bar input[type='color'],
 .color-swatch-readonly {
@@ -293,9 +266,9 @@ function commitMaterialRef(event: Event): void {
   flex: 0 0 54%;
   min-width: 56px;
   height: 16px;
-  border: 1px solid #232728;
+  border: 1px solid rgba(148, 174, 214, 0.2);
   border-radius: 3px;
-  background: #232728;
+  background: #0a0f18;
 }
 .blender-color-bar input[type='color'] {
   padding: 0;
@@ -303,8 +276,8 @@ function commitMaterialRef(event: Event): void {
   cursor: pointer;
 }
 .blender-color-bar input[type='color']:focus-visible {
-  outline: 1px solid #9be5cb;
-  border-color: #9be5cb;
+  outline: 1px solid #38e8ff;
+  border-color: #38e8ff;
 }
 .blender-color-bar input[type='color']::-webkit-color-swatch-wrapper {
   padding: 0;
@@ -320,8 +293,8 @@ function commitMaterialRef(event: Event): void {
 .color-swatch-readonly {
   display: flex;
   padding: 0;
-  border-color: #25302c;
-  background: #25302c;
+  border-color: rgba(148, 174, 214, 0.22);
+  background: #0d1524;
 }
 .color-swatch-readonly i {
   display: block;
@@ -335,8 +308,8 @@ function commitMaterialRef(event: Event): void {
   gap: 4px;
   min-width: 0;
   line-height: 1.4;
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
-  color: #d6dfd9;
+  font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  color: #cbd8eb;
 }
 .bar-left span {
   line-height: 1.4;
@@ -350,37 +323,13 @@ function commitMaterialRef(event: Event): void {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
-  color: #dff4e8;
+  color: #e6f7ff;
 }
 .node-param-field :deep(.tuple-open) {
   height: 100%;
   padding: 0 7px;
   font-size: 11px;
   line-height: 1.4;
-}
-.inline-def-empty-btn {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: 100%;
-  padding: 0 8px;
-  border-radius: 4px;
-  border: 1px dashed #4a6358;
-  background: #1d2a25;
-  color: #bce4d0;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.inline-def-empty-btn:hover {
-  background: #253830;
-  border-color: #669781;
-  color: #e6fff3;
-}
-.inline-def-empty-btn i {
-  font-style: normal;
-  color: #8ad4b2;
 }
 .inline-def-select-wrap {
   position: relative;
@@ -397,7 +346,7 @@ function commitMaterialRef(event: Event): void {
   border-radius: 50%;
   pointer-events: none;
 }
-.inline-def-select {
+.inline-def-select-wrap :deep(.inline-def-select) {
   box-sizing: border-box;
   appearance: none;
   -webkit-appearance: none;
@@ -405,36 +354,36 @@ function commitMaterialRef(event: Event): void {
   height: 100%;
   padding: 0 20px 0 19px;
   border-radius: 4px;
-  border: 1px solid #2e3637;
-  background: #303637;
-  color: #e4eee9;
+  border: 1px solid rgba(148, 174, 214, 0.18);
+  background: #162032;
+  color: #eaf3fd;
   font: 11px/20px var(--canvas-mono, monospace);
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.inline-def-select:hover {
-  background: #384041;
-  border-color: #465253;
+.inline-def-select-wrap :deep(.inline-def-select:hover) {
+  background: #1c2940;
+  border-color: rgba(148, 174, 214, 0.32);
 }
-.inline-def-select:focus-visible {
-  outline: 1px solid #8ed9bf;
-  border-color: #8ed9bf;
+.inline-def-select-wrap :deep(.inline-def-select:focus-visible) {
+  outline: 1px solid #38e8ff;
+  border-color: #38e8ff;
 }
-.inline-def-select-wrap.unbound .inline-def-select {
-  border-color: #554328;
-  color: #ebd0a0;
+.inline-def-select-wrap.unbound :deep(.inline-def-select) {
+  border-color: rgba(246, 189, 75, 0.42);
+  color: #fad88e;
 }
-.inline-def-select option {
-  background: #1b2021;
-  color: #e4eee9;
+.inline-def-select-wrap :deep(.inline-def-select option) {
+  background: #0e1420;
+  color: #eaf3fd;
 }
 .inline-def-caret {
   position: absolute;
   right: 7px;
   font-size: 10px;
-  color: #9ba7a2;
+  color: #8ca1bc;
   pointer-events: none;
 }
 </style>

@@ -1,0 +1,395 @@
+/**
+ * 繁星（Starry）全量 167 节点统一分类体系（单一事实源）。
+ *
+ * 将全部着色器与材质节点划分为 5 大管线领域（`接口` / `空间` / `运算` / `纹理` / `材质`）与 20 个职责正交的子分类，
+ * 同步驱动左侧节点库侧边栏、右侧节点属性检查器分类标签与 WGSL 运算库分类筛选。
+ */
+
+import type { Kind } from './GraphTypes'
+
+/** 顶层着色器功能领域标识。 */
+export type NodeDomainId = 'io' | 'space' | 'math' | 'surface' | 'shader'
+
+/** 顶层着色器功能领域描述。 */
+export interface NodeDomainSpec {
+  readonly id: NodeDomainId
+  /** 侧边栏紧凑导航短标签（2 字）。 */
+  readonly shortLabel: string
+  /** 领域完整中文说明。 */
+  readonly label: string
+  /** 领域标识强调色。 */
+  readonly accent: string
+}
+
+/** 节点子分类描述。 */
+export interface NodeCategorySpec {
+  readonly id: string
+  readonly domain: NodeDomainId
+  readonly name: string
+  /** 侧边栏排布形态：短名称运算符采用双列紧凑网格 `grid`，长名称节点采用单列 `list`。 */
+  readonly layout: 'list' | 'grid'
+  /** 在「全部」领域总览下是否默认折叠（低频底层位运算/三角双曲/打包节点默认折叠以保持首屏清爽）。 */
+  readonly defaultFoldedInAll: boolean
+  readonly kinds: readonly Kind[]
+}
+
+/** 五大顶层功能领域定义。 */
+export const NODE_DOMAINS: readonly NodeDomainSpec[] = [
+  { id: 'io', shortLabel: '接口', label: '数据输入与管线输出', accent: '#38e8ff' },
+  { id: 'space', shortLabel: '空间', label: '空间变换与向量代数', accent: '#818cf8' },
+  { id: 'math', shortLabel: '运算', label: '数学函数与位级逻辑', accent: '#a78bfa' },
+  { id: 'surface', shortLabel: '纹理', label: '噪声采样与色彩处理', accent: '#34d399' },
+  { id: 'shader', shortLabel: '材质', label: '光照与表面着色模型', accent: '#f59e0b' },
+] as const
+
+export const NODE_DOMAIN_BY_ID: Readonly<Record<NodeDomainId, NodeDomainSpec>> = Object.freeze(
+  Object.fromEntries(NODE_DOMAINS.map(d => [d.id, d])) as Record<NodeDomainId, NodeDomainSpec>,
+)
+
+/** 全量 167 节点在 20 个正交子分类中的权威归属表。 */
+export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
+  // ── 1. 接口（数据输入、几何流与管线终点，16 节点） ──
+  {
+    id: 'io-input',
+    domain: 'io',
+    name: '参数输入',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['uv', 'time', 'value', 'wgsl.value', 'uniform'],
+  },
+  {
+    id: 'io-geometry',
+    domain: 'io',
+    name: '几何流与插值',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['position', 'normal', 'tangent', 'vertexColor', 'vertexIndex', 'attribute', 'varying'],
+  },
+  {
+    id: 'io-output',
+    domain: 'io',
+    name: '管线输出',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['output', 'materialOutput', 'mrtOutput', 'vertexOutput'],
+  },
+
+  // ── 2. 空间（视角朝向、空间矩阵变换、向量线性代数与构造拆分，29 节点） ──
+  {
+    id: 'space-view',
+    domain: 'space',
+    name: '视角与表面',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['cameraInfo', 'frontFacing', 'fresnel'],
+  },
+  {
+    id: 'space-transform',
+    domain: 'space',
+    name: '空间坐标变换',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: [
+      'transform',
+      'transformMatrix',
+      'localToWorld',
+      'worldToLocal',
+      'localToView',
+      'worldToView',
+      'viewToWorld',
+      'toClipSpace',
+      'tangentTransform',
+    ],
+  },
+  {
+    id: 'space-vector',
+    domain: 'space',
+    name: '向量与矩阵',
+    layout: 'grid',
+    defaultFoldedInAll: false,
+    kinds: [
+      'wgsl.dot',
+      'wgsl.cross',
+      'wgsl.normalize',
+      'wgsl.length',
+      'wgsl.distance',
+      'wgsl.reflect',
+      'wgsl.refract',
+      'wgsl.faceForward',
+      'wgsl.transpose',
+      'wgsl.determinant',
+      'wgsl.element',
+      'wgsl.column',
+    ],
+  },
+  {
+    id: 'space-construct',
+    domain: 'space',
+    name: '构造与拆分',
+    layout: 'grid',
+    defaultFoldedInAll: false,
+    kinds: ['combine', 'split', 'wgsl.splat', 'combineMatrix', 'splitMatrix'],
+  },
+
+  // ── 3. 运算（四则代数、范围插值、指数三角、取整逻辑、类型转换与位级打包，101 节点） ──
+  {
+    id: 'math-arithmetic',
+    domain: 'math',
+    name: '四则与代数',
+    layout: 'grid',
+    defaultFoldedInAll: false,
+    kinds: ['add', 'subtract', 'product', 'divide', 'wgsl.remainder', 'wgsl.fma', 'wgsl.negate', 'abs', 'wgsl.sign'],
+  },
+  {
+    id: 'math-interp',
+    domain: 'math',
+    name: '范围与插值',
+    layout: 'grid',
+    defaultFoldedInAll: false,
+    kinds: ['mapRange', 'wgsl.clamp', 'wgsl.saturate', 'wgsl.mix', 'wgsl.step', 'wgsl.smoothstep', 'min', 'max'],
+  },
+  {
+    id: 'math-exp',
+    domain: 'math',
+    name: '指数与对数',
+    layout: 'grid',
+    defaultFoldedInAll: true,
+    kinds: ['wgsl.pow', 'wgsl.sqrt', 'wgsl.inverseSqrt', 'wgsl.exp', 'wgsl.exp2', 'wgsl.log', 'wgsl.log2'],
+  },
+  {
+    id: 'math-trig',
+    domain: 'math',
+    name: '三角与双曲',
+    layout: 'grid',
+    defaultFoldedInAll: true,
+    kinds: [
+      'sin',
+      'cos',
+      'wgsl.tan',
+      'wgsl.atan2',
+      'wgsl.asin',
+      'wgsl.acos',
+      'wgsl.atan',
+      'wgsl.radians',
+      'wgsl.degrees',
+      'wgsl.sinh',
+      'wgsl.cosh',
+      'wgsl.tanh',
+      'wgsl.asinh',
+      'wgsl.acosh',
+      'wgsl.atanh',
+    ],
+  },
+  {
+    id: 'math-round',
+    domain: 'math',
+    name: '取整与分解',
+    layout: 'grid',
+    defaultFoldedInAll: true,
+    kinds: [
+      'fract',
+      'wgsl.floor',
+      'wgsl.ceil',
+      'wgsl.round',
+      'wgsl.trunc',
+      'wgsl.modfWhole',
+      'wgsl.modfFract',
+      'wgsl.frexpFract',
+      'wgsl.frexpExp',
+      'wgsl.ldexp',
+      'wgsl.quantizeToF16',
+    ],
+  },
+  {
+    id: 'math-logic',
+    domain: 'math',
+    name: '比较与逻辑',
+    layout: 'grid',
+    defaultFoldedInAll: true,
+    kinds: [
+      'wgsl.select',
+      'wgsl.eq',
+      'wgsl.notEqual',
+      'wgsl.lessThan',
+      'wgsl.lessEqual',
+      'wgsl.greaterThan',
+      'wgsl.greaterEqual',
+      'wgsl.logicalAnd',
+      'wgsl.logicalOr',
+      'wgsl.logicalNot',
+      'wgsl.all',
+      'wgsl.any',
+    ],
+  },
+  {
+    id: 'math-cast',
+    domain: 'math',
+    name: '类型转换',
+    layout: 'list',
+    defaultFoldedInAll: true,
+    kinds: [
+      'wgsl.castF32',
+      'wgsl.castI32',
+      'wgsl.castU32',
+      'wgsl.castBool',
+      'wgsl.bitcastF32',
+      'wgsl.bitcastI32',
+      'wgsl.bitcastU32',
+    ],
+  },
+  {
+    id: 'math-bitwise',
+    domain: 'math',
+    name: '整数位运算',
+    layout: 'grid',
+    defaultFoldedInAll: true,
+    kinds: [
+      'wgsl.bitAnd',
+      'wgsl.bitOr',
+      'wgsl.bitXor',
+      'wgsl.bitNot',
+      'wgsl.shiftLeft',
+      'wgsl.shiftRight',
+      'wgsl.extractBits',
+      'wgsl.insertBits',
+      'wgsl.reverseBits',
+      'wgsl.countOneBits',
+      'wgsl.countLeadingZeros',
+      'wgsl.countTrailingZeros',
+      'wgsl.firstLeadingBit',
+      'wgsl.firstTrailingBit',
+      'wgsl.dot4I8Packed',
+      'wgsl.dot4U8Packed',
+    ],
+  },
+  {
+    id: 'math-pack',
+    domain: 'math',
+    name: '打包与解包',
+    layout: 'list',
+    defaultFoldedInAll: true,
+    kinds: [
+      'wgsl.pack4x8unorm',
+      'wgsl.pack4x8snorm',
+      'wgsl.pack2x16unorm',
+      'wgsl.pack2x16snorm',
+      'wgsl.pack2x16float',
+      'wgsl.pack4xI8',
+      'wgsl.pack4xU8',
+      'wgsl.pack4xI8Clamp',
+      'wgsl.pack4xU8Clamp',
+      'wgsl.unpack4x8unorm',
+      'wgsl.unpack4x8snorm',
+      'wgsl.unpack2x16unorm',
+      'wgsl.unpack2x16snorm',
+      'wgsl.unpack2x16float',
+      'wgsl.unpack4xI8',
+      'wgsl.unpack4xU8',
+    ],
+  },
+
+  // ── 4. 纹理（程序噪声、贴图/法线采样与色彩处理，15 节点） ──
+  {
+    id: 'surface-noise',
+    domain: 'surface',
+    name: '程序噪声',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['perlinNoise', 'simplexNoise', 'voronoiNoise', 'valueNoise', 'whiteNoise'],
+  },
+  {
+    id: 'surface-texture',
+    domain: 'surface',
+    name: '纹理与法线',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['imageTexture', 'parallaxUV', 'triplanarCoord', 'triplanarBlend', 'heightToNormal', 'normalBlend'],
+  },
+  {
+    id: 'surface-color',
+    domain: 'surface',
+    name: '色彩处理',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['ramp', 'hsv', 'mix', 'multiply'],
+  },
+
+  // ── 5. 材质（光照与表面着色模型，6 节点） ──
+  {
+    id: 'shader-material',
+    domain: 'shader',
+    name: '材质着色器',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: [
+      'standardMaterial',
+      'physicalMaterial',
+      'toonMaterial',
+      'phongMaterial',
+      'lambertMaterial',
+      'basicMaterial',
+    ],
+  },
+] as const
+
+const CATEGORY_BY_KIND = new Map<string, NodeCategorySpec>()
+for (const cat of NODE_CATEGORIES) {
+  for (const k of cat.kinds) {
+    CATEGORY_BY_KIND.set(k, cat)
+  }
+}
+
+const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['uv', 'time', 'value', 'uniform'])
+const OUTPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['output', 'materialOutput', 'mrtOutput', 'vertexOutput'])
+const NOISE_KINDS: ReadonlySet<string> = new Set([
+  'perlinNoise',
+  'simplexNoise',
+  'voronoiNoise',
+  'valueNoise',
+  'whiteNoise',
+])
+const MATRIX_TRANSFORM_KINDS: ReadonlySet<string> = new Set(['transform', 'transformMatrix'])
+const WIDE_CARD_CATEGORIES: ReadonlySet<string> = new Set(['space-transform', 'surface-noise', 'surface-texture'])
+const WIDE_CARD_EXTRA_KINDS: ReadonlySet<string> = new Set(['mapRange', 'hsv', 'ramp'])
+
+/** 查询节点所属权威子分类名称（未命中时回退至原始 `fallback`）。 */
+export function canonicalNodeGroup(kind: string, fallback: string): string {
+  return CATEGORY_BY_KIND.get(kind)?.name ?? fallback
+}
+
+/** 查询节点所属子分类规格。 */
+export function nodeCategoryOf(kind: string): NodeCategorySpec | undefined {
+  return CATEGORY_BY_KIND.get(kind)
+}
+
+/** 查询节点所属顶层功能领域标识。 */
+export function nodeDomainOf(kind: string): NodeDomainId {
+  return CATEGORY_BY_KIND.get(kind)?.domain ?? 'math'
+}
+
+/** 判断节点是否为星河宏观视图中的输入源锚点星（UV / 时间 / 数值 / Uniform）。 */
+export function isInputAnchorKind(kind: string): boolean {
+  return INPUT_ANCHOR_KINDS.has(kind)
+}
+
+/** 判断节点是否为管线输出终点锚点星。 */
+export function isOutputAnchorKind(kind: string): boolean {
+  return OUTPUT_ANCHOR_KINDS.has(kind)
+}
+
+/** 判断节点是否为 2D/3D 程序噪声生成节点。 */
+export function isNoiseKind(kind: string): boolean {
+  return NOISE_KINDS.has(kind)
+}
+
+/** 判断节点是否为支持二维/三维空间下拉切换的矩阵变换节点（`transform` / `transformMatrix`）。 */
+export function isMatrixTransformKind(kind: string): boolean {
+  return MATRIX_TRANSFORM_KINDS.has(kind)
+}
+
+/** 判断节点是否需要更宽的 `212px` 画布卡片宽度以容纳较长参数标签。 */
+export function isWideCardKind(kind: string): boolean {
+  if (WIDE_CARD_EXTRA_KINDS.has(kind)) return true
+  const cat = CATEGORY_BY_KIND.get(kind)
+  return cat ? WIDE_CARD_CATEGORIES.has(cat.id) : false
+}

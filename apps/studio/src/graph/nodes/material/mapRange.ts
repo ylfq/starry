@@ -27,6 +27,7 @@ export const mapRangeNode: NodeDefinition = defineNode({
   signatureSelectable: true,
   readout: true,
   wrapOutput: true,
+  outputLabel: '映射值',
   monomorph({ clause, bindings }) {
     const dim = (bindingDim(bindings, clause, 'N') ?? 1) as GenWidth
     const type = makeMathType(dim === 1 ? 'scalar' : 'vec', dim, 'scalar')

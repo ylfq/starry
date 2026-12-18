@@ -156,7 +156,15 @@ export function generateTslModuleCode(
   const colorEdge = index.incoming.get(target.id)?.get('color')
   const directMatNode = colorEdge ? index.nodes.get(colorEdge.from) : undefined
   const matAncestors = ancestors(index, target.id).filter(id => isMaterialShaderKind(index.nodes.get(id)?.kind))
-  const hasVertexNormalOverride = Boolean(vertexTarget && index.incoming.get(vertexTarget.id)?.has('normal'))
+  const vIncoming = vertexTarget ? index.incoming.get(vertexTarget.id) : undefined
+  const vNormalMode = String(vertexTarget?.params.normalMode ?? 'smooth')
+  const hasClipForGate = Boolean(vIncoming?.has('clipPosition'))
+  const hasFragDispForGate =
+    !hasClipForGate &&
+    isMaterialOutputKind(target.kind) &&
+    Boolean(index.incoming.get(target.id)?.has('displacement'))
+  const hasAnyVertDeformForGate = hasClipForGate || hasFragDispForGate
+  const hasVertexNormalOverride = Boolean(hasAnyVertDeformForGate && vNormalMode !== 'keep')
   const directMatHasFragNormal = Boolean(
     directMatNode &&
       (index.incoming.get(directMatNode.id)?.has('normal') || index.incoming.get(directMatNode.id)?.has('height')),
@@ -330,12 +338,18 @@ export function generateTslModuleCode(
     return props
   }
 
-  function createStagePrinter(stage: 'fragment' | 'vertex') {
+  let vertVarSeq = 0
+  let fragVarSeq = 0
+
+  function createStagePrinter(
+    stage: 'fragment' | 'vertex',
+    posOverrideExpr?: string,
+    isDerivativeProbe = false,
+  ) {
     const statements: string[] = []
-    let varSeq = 0
 
     const emitVar = (expr: string): string => {
-      const name = `${stage === 'vertex' ? 'vv' : 'v'}_${++varSeq}`
+      const name = stage === 'vertex' ? `vv_${++vertVarSeq}` : `v_${++fragVarSeq}`
       statements.push(`  const ${name} = (${expr}).toVar()`)
       return name
     }
@@ -387,7 +401,27 @@ export function generateTslModuleCode(
     const resolveBuiltinCode = (kind: ShaderBuiltin): string => {
       switch (kind) {
         case 'positionLocal':
+          if (posOverrideExpr) return posOverrideExpr
+          if (stage === 'vertex') {
+            tslImports.add('positionGeometry')
+            return 'positionGeometry'
+          }
+          tslImports.add('positionLocal')
+          return 'positionLocal'
         case 'positionWorld':
+          if (posOverrideExpr) {
+            tslImports.add('modelWorldMatrix')
+            tslImports.add('vec4')
+            return `modelWorldMatrix.mul(vec4(${posOverrideExpr}, 1.0)).xyz`
+          }
+          if (stage === 'vertex') {
+            tslImports.add('modelWorldMatrix')
+            tslImports.add('positionGeometry')
+            tslImports.add('vec4')
+            return 'modelWorldMatrix.mul(vec4(positionGeometry, 1.0)).xyz'
+          }
+          tslImports.add('positionWorld')
+          return 'positionWorld'
         case 'vertexIndex':
         case 'instanceIndex':
           tslImports.add(kind)
@@ -588,6 +622,7 @@ export function generateTslModuleCode(
         return acquireMaterialUniform(def.id, def.name, type, uniformValueToLanes(def.value, type))
       },
       varying: (value, type, rawName, interpolation: VaryingInterpolation, sampling: VaryingSampling) => {
+        if (isDerivativeProbe) return value
         tslImports.add('varying')
         const trimmed = rawName.trim()
         const safeName = trimmed ? sanitizeShaderIdent(trimmed, 'v_custom') : ''
@@ -611,6 +646,9 @@ export function generateTslModuleCode(
         if (!def || def.type !== type) return zeroValue(type)
         const safeName = sanitizeShaderIdent(def.name, '')
         if (!safeName) return zeroValue(type)
+        if (posOverrideExpr && safeName === 'position' && type === 'color') {
+          return posOverrideExpr
+        }
         tslImports.add('attribute')
         return `attribute('${safeName}', '${tslTypeOf(type)}')`
       },
@@ -703,69 +741,130 @@ export function generateTslModuleCode(
   }
 
   function appendVertexStageCode(fragTarget: GNode, assignLines: string[]): void {
+    const vIn = vertexTarget ? index.incoming.get(vertexTarget.id) : undefined
+    const hasClipPort = Boolean(vertexTarget && vIn?.has('clipPosition'))
     const hasFragDisp =
-      isMaterialOutputKind(fragTarget.kind) && Boolean(index.incoming.get(fragTarget.id)?.has('displacement'))
-    const hasVertexEdges = Boolean(vertexTarget && (index.incoming.get(vertexTarget.id)?.size ?? 0) > 0)
-    if (!hasFragDisp && !hasVertexEdges) return
+      !hasClipPort &&
+      isMaterialOutputKind(fragTarget.kind) &&
+      Boolean(index.incoming.get(fragTarget.id)?.has('displacement'))
+    if (!hasClipPort && !hasFragDisp) return
 
-    const vert = createStagePrinter('vertex')
-    const vertSession = createCompileSession(index, vert.ops, 'uv()', 'uniforms.seconds')
-    let posExpr: string | null = null
-    let customNormalExpr: string | null = null
+    const normalMode = String(vertexTarget?.params.normalMode ?? 'smooth')
 
-    if (vertexTarget && hasVertexEdges) {
-      const vInputs = vertSession.createNodeInputs(vertexTarget.id)!
-      if (vInputs.connected('normal')) {
-        tslImports.add('normalLocal')
-        customNormalExpr = `(${vInputs.color('normal', 'normalLocal')}).normalize()`
+    tslImports.add('positionGeometry')
+    materialAssignments.push(`  const vv_p0 = positionGeometry.toVar()`)
+
+    if (hasClipPort && vertexTarget) {
+      tslImports.add('vec4')
+      const evalClipSample = (posSampleExpr: string, isProbe: boolean): string => {
+        const vert = createStagePrinter('vertex', posSampleExpr, isProbe)
+        const vertSession = createCompileSession(index, vert.ops, 'uv()', 'uniforms.seconds')
+        const vInputs = vertSession.createNodeInputs(vertexTarget.id)!
+        const clipPosExpr = vInputs.input('clipPosition', 'vec4(0.0, 0.0, 0.0, 1.0)')
+        materialAssignments.push(...vert.statements)
+        const cVar = `vv_${++vertVarSeq}`
+        materialAssignments.push(`  const ${cVar} = (${clipPosExpr}).toVar()`)
+        return cVar
       }
-      if (vInputs.connected('position')) {
-        const rawPos = vInputs.color('position', 'vec3(0.0)')
-        if (vertexTarget.params.positionMode === 'replace') {
-          posExpr = rawPos
-        } else {
-          tslImports.add('positionLocal')
-          posExpr = `positionLocal.add(${rawPos})`
-        }
+
+      const baseClipExpr = evalClipSample('vv_p0', false)
+      assignLines.push(`  material.vertexNode = ${baseClipExpr}`)
+
+      if (normalMode === 'keep') return
+      if (normalMode === 'flat') {
+        tslImports.add('normalFlat')
+        assignLines.push(`  material.normalNode = normalFlat.normalize()`)
+        return
       }
-      if (vInputs.connected('displacement')) {
-        tslImports.add('positionLocal')
-        const hExpr = vInputs.scalar('displacement')
-        const midExpr = vInputs.scalar('displacementMidlevel')
-        const scExpr = vInputs.scalar('displacementScale')
-        const nBase = customNormalExpr ?? (tslImports.add('normalLocal'), 'normalLocal.normalize()')
-        const basePos = posExpr ?? 'positionLocal'
-        posExpr = `(${basePos}).add((${nBase}).mul((${hExpr}).sub(${midExpr}).mul(${scExpr})))`
+
+      for (const sym of [
+        'abs',
+        'cameraProjectionMatrixInverse',
+        'faceDirection',
+        'length',
+        'max',
+        'normalLocal',
+        'select',
+        'transformNormalToView',
+        'varying',
+      ]) {
+        tslImports.add(sym)
       }
-      if (vInputs.connected('clipPosition')) {
-        tslImports.add('vec4')
-        const clipExpr = vInputs.input('clipPosition', 'vec4(0.0, 0.0, 0.0, 1.0)')
-        assignLines.push(`  material.vertexNode = ${clipExpr}`)
-      }
+      webgpuImports.add('type Node')
+      materialAssignments.push(
+        `  const vv_n0 = normalLocal.normalize().toVar()`,
+        `  const vv_sel3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>`,
+        `  const vv_refUp = vv_sel3(abs(vv_n0.y).lessThan(0.92), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0))`,
+        `  const vv_t0 = vv_refUp.cross(vv_n0).normalize().toVar()`,
+        `  const vv_b0 = vv_n0.cross(vv_t0).normalize().toVar()`,
+      )
+      const clipTExpr = evalClipSample('vv_p0.add(vv_t0.mul(0.0015))', true)
+      const clipBExpr = evalClipSample('vv_p0.add(vv_b0.mul(0.0015))', true)
+      materialAssignments.push(
+        `  const vv_selF = select as unknown as (c: Node, t: Node, f: Node) => Node<'float'>`,
+        `  const unprojView = (c4: Node) => {`,
+        `    const v4 = cameraProjectionMatrixInverse.mul(c4).toVar()`,
+        `    const safeW = vv_selF(abs(v4.w).lessThan(1e-6), vv_selF(v4.w.lessThan(0.0), float(-1e-6), float(1e-6)), v4.w)`,
+        `    return v4.xyz.div(safeW)`,
+        `  }`,
+        `  const vv_v0 = unprojView(${baseClipExpr}).toVar()`,
+        `  const vv_nCross = unprojView(${clipTExpr}).sub(vv_v0).cross(unprojView(${clipBExpr}).sub(vv_v0)).toVar()`,
+        `  const vv_nLen = length(vv_nCross).toVar()`,
+        `  const vv_viewNrm = vv_sel3(vv_nLen.greaterThan(1e-7), vv_nCross.div(max(vv_nLen, 1e-7)), transformNormalToView(vv_n0))`,
+      )
+      assignLines.push(
+        `  material.normalNode = varying(vv_viewNrm, 'v_starryVertexNormal').normalize().mul(faceDirection)`,
+      )
+      return
     }
 
-    if (hasFragDisp) {
-      tslImports.add('positionLocal')
+    tslImports.add('normalLocal')
+    materialAssignments.push(`  const vv_n0 = normalLocal.normalize().toVar()`)
+
+    const evalDispSample = (posSampleExpr: string, isProbe: boolean): string => {
+      const vert = createStagePrinter('vertex', posSampleExpr, isProbe)
+      const vertSession = createCompileSession(index, vert.ops, 'uv()', 'uniforms.seconds')
       const fVertInputs = vertSession.createNodeInputs(fragTarget.id)!
       const hExpr = fVertInputs.scalar('displacement')
       const midExpr = fVertInputs.scalar('displacementMidlevel')
       const scExpr = fVertInputs.scalar('displacementScale')
-      const nBase = customNormalExpr ?? (tslImports.add('normalLocal'), 'normalLocal.normalize()')
-      const basePos = posExpr ?? 'positionLocal'
-      posExpr = `(${basePos}).add((${nBase}).mul((${hExpr}).sub(${midExpr}).mul(${scExpr})))`
+      const curPosExpr = `(${posSampleExpr}).add(vv_n0.mul((${hExpr}).sub(${midExpr}).mul(${scExpr})))`
+      materialAssignments.push(...vert.statements)
+      const pVar = `vv_${++vertVarSeq}`
+      materialAssignments.push(`  const ${pVar} = (${curPosExpr}).toVar()`)
+      return pVar
     }
 
-    materialAssignments.push(...vert.statements)
-    if (posExpr) {
-      assignLines.push(`  material.positionNode = ${posExpr}`)
+    const basePosExpr = evalDispSample('vv_p0', false)
+    assignLines.push(`  material.positionNode = ${basePosExpr}`)
+
+    if (normalMode === 'keep') return
+    if (normalMode === 'flat') {
+      tslImports.add('normalFlat')
+      assignLines.push(`  material.normalNode = normalFlat.normalize()`)
+      return
     }
-    if (customNormalExpr) {
-      tslImports.add('transformNormalToView')
-      tslImports.add('varying')
-      assignLines.push(
-        `  material.normalNode = varying(transformNormalToView(${customNormalExpr}), 'v_starryVertexNormal').normalize()`,
-      )
+
+    for (const sym of ['abs', 'faceDirection', 'length', 'max', 'select', 'transformNormalToView', 'varying']) {
+      tslImports.add(sym)
     }
+    webgpuImports.add('type Node')
+    materialAssignments.push(
+      `  const vv_sel3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>`,
+      `  const vv_refUp = vv_sel3(abs(vv_n0.y).lessThan(0.92), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0))`,
+      `  const vv_t0 = vv_refUp.cross(vv_n0).normalize().toVar()`,
+      `  const vv_b0 = vv_n0.cross(vv_t0).normalize().toVar()`,
+    )
+    const posTExpr = evalDispSample('vv_p0.add(vv_t0.mul(0.0015))', true)
+    const posBExpr = evalDispSample('vv_p0.add(vv_b0.mul(0.0015))', true)
+    materialAssignments.push(
+      `  const vv_nCross = (${posTExpr}).sub(${basePosExpr}).cross((${posBExpr}).sub(${basePosExpr})).toVar()`,
+      `  const vv_nLen = length(vv_nCross).toVar()`,
+      `  const vv_localNrm = vv_sel3(vv_nLen.greaterThan(1e-7), vv_nCross.div(max(vv_nLen, 1e-7)), vv_n0)`,
+    )
+    assignLines.push(
+      `  material.normalNode = varying(transformNormalToView(vv_localNrm), 'v_starryVertexNormal').normalize().mul(faceDirection)`,
+    )
   }
 
   const materialAssignments: string[] = []
@@ -1110,21 +1209,26 @@ function buildExportedShadeHelperLines(
   webgpuImports.add('type Node')
   webgpuImports.add('type Texture')
   for (const sym of [
+    'abs',
+    'bitangentView',
     'BRDF_Lambert',
     'cameraViewMatrix',
     'cameraWorldMatrix',
     'clamp',
     'float',
+    'length',
     'max',
     'mix',
     'normalFlat',
-    'normalMap',
     'normalView',
     'pmremTexture',
-    'positionViewDirection',
+    'positionView',
     'reflect',
+    'select',
     'smoothstep',
     'sRGBTransferEOTF',
+    'tangentView',
+    'unpackRGBToNormal',
     'vec2',
     'vec3',
   ]) {
@@ -1135,6 +1239,25 @@ function buildExportedShadeHelperLines(
     `const STARRY_PI = Math.PI`,
     `const STARRY_INV_PI = 1 / Math.PI`,
     `const STARRY_EPS = 1e-6`,
+    ``,
+    `function buildOrthoTangentFrameView(baseN: Node<'vec3'>): { t: Node<'vec3'>; b: Node<'vec3'> } {`,
+    `  const selF = select as unknown as (c: Node, t: Node, f: Node) => Node<'float'>`,
+    `  const selV3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>`,
+    `  const rawT = tangentView as unknown as Node<'vec3'>`,
+    `  const rawB = bitangentView as unknown as Node<'vec3'>`,
+    `  const projT = rawT.sub(baseN.mul(baseN.dot(rawT)))`,
+    `  const projLen = length(projT)`,
+    `  const refUp = selV3(abs(baseN.y).lessThan(0.92), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0))`,
+    `  const t = selV3(projLen.greaterThan(1e-4), projT.div(max(projLen, 1e-4)), refUp.cross(baseN).normalize())`,
+    `  const sign = selF(baseN.cross(rawT).dot(rawB).lessThan(0.0), float(-1.0), float(1.0))`,
+    `  const b = baseN.cross(t).mul(sign).normalize()`,
+    `  return { t, b }`,
+    `}`,
+    `function applyOrthoTangentNormal(rawNormal: Node, scale: Node<'float'>, baseN: Node<'vec3'>): Node<'vec3'> {`,
+    `  const mapN = unpackRGBToNormal(rawNormal as Node<'vec3'>)`,
+    `  const { t, b } = buildOrthoTangentFrameView(baseN)`,
+    `  return t.mul(mapN.x.mul(scale)).add(b.mul(mapN.y.mul(scale))).add(baseN.mul(mapN.z)).normalize()`,
+    `}`,
   ]
 
   if (flags.hasPbr || flags.hasPhong || flags.hasClearcoat || flags.hasIridescence) {
@@ -1227,8 +1350,9 @@ function buildExportedShadeHelperLines(
       `  if (!preDfg) return EnvironmentBRDF({ dotNV, specularColor: specColor, specularF90: specF90, roughness }) as unknown as Node<'vec3'>`,
       `  return specColor.mul(preDfg.x).add(vec3(specF90).mul(preDfg.y))`,
       `}`,
-      `function getThreeRoughness(roughnessInput: Node<'float'>): Node<'float'> {`,
-      `  const dxy = max(abs(dFdx(normalViewGeometry)), abs(dFdy(normalViewGeometry)))`,
+      `function getThreeRoughness(roughnessInput: Node<'float'>, geomNormalView?: Node<'vec3'>): Node<'float'> {`,
+      `  const refN = geomNormalView ?? normalViewGeometry`,
+      `  const dxy = max(abs(dFdx(refN)), abs(dFdy(refN)))`,
       `  const geoRough = max(max(dxy.x, dxy.y), dxy.z)`,
       `  return min(roughnessInput.max(0.045).add(geoRough), 1.0)`,
       `}`,
@@ -1261,8 +1385,7 @@ function buildExportedShadeHelperLines(
         `function buildAnisotropyFrame(anisoStrength: Node<'float'>, anisoRot: Node<'float'>, roughness: Node<'float'>, nView: Node<'vec3'>, vView: Node<'vec3'>): AnisotropyFrame {`,
         `  const selVec2 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec2'>`,
         `  const selVec3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>`,
-        `  const tBase = tangentView.normalize() as Node<'vec3'>`,
-        `  const bBase = (bitangentView as unknown as Node<'vec3'>).normalize()`,
+        `  const { t: tBase, b: bBase } = buildOrthoTangentFrameView(nView)`,
         `  const rawVec = vec2(cos(anisoRot), sin(anisoRot)).mul(anisoStrength)`,
         `  const len = length(rawVec)`,
         `  const dir = selVec2(len.equal(0.0), vec2(1.0, 0.0), rawVec.div(max(len, STARRY_EPS)))`,
@@ -1461,20 +1584,21 @@ function buildExportedShadeHelperLines(
     ...(flags.hasEnvCombine
       ? [
           `    if (!spec.reflectivity) return baseOut`,
-          `    const nVB = normalView.normalize(), vVB = positionViewDirection.normalize()`,
+          `    const nVB = normalView.normalize(), vVB = positionView.negate().normalize()`,
           `    const bEnvInt = spec.envMapIntensity ? max(float(spec.envMapIntensity), 0.0) : float(1.0)`,
           `    const envC = sampleEnv(toWorldDir(reflect(vVB.negate(), nVB)), float(0.045)).mul(bEnvInt)`,
           `    return applyBasicEnvCombine(baseOut, envC, float(spec.reflectivity), spec.envCombine ?? 'multiply')`,
         ]
       : [`    return baseOut`]),
     `  }`,
-    `  let nView: Node<'vec3'> = spec.flatShading ? normalFlat.normalize() : normalView.normalize()`,
+    `  const geomNormalView: Node<'vec3'> = (spec.flatShading ? normalFlat.normalize() : normalView.normalize()).toVar()`,
+    `  let nView: Node<'vec3'> = geomNormalView`,
     `  const nScale = spec.normalScale ? float(spec.normalScale) : float(1.0)`,
-    `  if (spec.normal) nView = (normalMap(spec.normal, vec2(nScale, nScale)) as unknown as Node<'vec3'>).normalize()`,
+    `  if (spec.normal) nView = applyOrthoTangentNormal(spec.normal, nScale, geomNormalView)`,
     ...(flags.hasHeightBump
       ? [`  if (spec.height) nView = perturbProceduralBump(spec.height, spec.bumpScale ?? float(0.25), nView)`]
       : []),
-    `  const vView = positionViewDirection.normalize()`,
+    `  const vView = positionView.negate().normalize()`,
     `  const dotNV = clamp(nView.dot(vView), 0.0, 1.0)`,
     `  const nWorld = toWorldDir(nView)`,
     `  const diffuseColor = toLinear(spec.baseColor)`,
@@ -1550,7 +1674,7 @@ function buildExportedShadeHelperLines(
       `  }`,
       `  const isPhys = spec.model === 'physical'`,
       `  const metalness = clamp(float(spec.metallic ?? float(0.0)), 0.0, 1.0)`,
-      `  const roughness = getThreeRoughness(clamp(float(spec.roughness ?? float(0.4)), 0.0, 1.0))`,
+      `  const roughness = getThreeRoughness(clamp(float(spec.roughness ?? float(0.4)), 0.0, 1.0), geomNormalView)`,
       `  const diffuseContribution = diffuseColor.mul(metalness.oneMinus())`,
       `  let specularColor: Node<'vec3'> = vec3(0.04), specularF90: Node<'float'> = float(1.0), iorVal: Node<'float'> = float(1.5)`,
       `  if (isPhys) {`,
@@ -1594,10 +1718,10 @@ function buildExportedShadeHelperLines(
             `  let ccWeight: Node<'float'> | null = null, ccRough: Node<'float'> = float(0.045), ccNormal: Node<'vec3'> = nView`,
             `  if (isPhys && spec.clearcoat) {`,
             `    ccWeight = clamp(float(spec.clearcoat), 0.0, 1.0)`,
-            `    ccRough = getThreeRoughness(spec.clearcoatRoughness ? clamp(float(spec.clearcoatRoughness), 0.0, 1.0) : float(0.0))`,
+            `    ccRough = getThreeRoughness(spec.clearcoatRoughness ? clamp(float(spec.clearcoatRoughness), 0.0, 1.0) : float(0.0), geomNormalView)`,
             `    if (spec.clearcoatNormal) {`,
             `      const cSc = spec.clearcoatNormalScale ? float(spec.clearcoatNormalScale) : float(1.0)`,
-            `      ccNormal = (normalMap(spec.clearcoatNormal, vec2(cSc, cSc)) as unknown as Node<'vec3'>).normalize()`,
+            `      ccNormal = applyOrthoTangentNormal(spec.clearcoatNormal, cSc, geomNormalView)`,
             `    }`,
             `  }`,
           ]
