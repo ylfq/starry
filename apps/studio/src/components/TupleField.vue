@@ -4,7 +4,7 @@
  * 行内以紧凑摘要按钮呈现，点击后在 `Teleport` 模态框中按列主序展开所有分量，提交时一次性写回文档。
  */
 
-import { vPortTip } from '@starry/node-canvas'
+import { suppressHoverUntilMove, vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import { laneType, matrixSize, typeName, validLane, type MatrixType, type VectorType } from '../math'
 import { formatTupleLane } from '../editor/DrivenValues'
@@ -39,7 +39,12 @@ const displayValues = computed(() => (props.readonly ? props.value : draft.value
 /** 打开分量编辑或只读查看弹窗；取消时丢弃草稿。 */
 function open(): void {
   if (!props.readonly) draft.value = props.value.slice()
+  suppressHoverUntilMove()
   dialog.value?.showModal()
+}
+
+function onDialogClose(): void {
+  suppressHoverUntilMove()
 }
 
 function editBoolLane(index: number, event: Event): void {
@@ -96,7 +101,15 @@ function laneLabel(index: number): string {
     <span class="tuple-summary">{{ summary }}</span>
   </button>
   <Teleport to="body">
-    <dialog ref="dialog" class="studio-dialog tuple-dialog" :aria-label="label + '分量'" @keydown.stop @click.stop @pointerdown.stop>
+    <dialog
+      ref="dialog"
+      class="studio-dialog tuple-dialog"
+      :aria-label="label + '分量'"
+      @close="onDialogClose"
+      @keydown.stop
+      @click.stop
+      @pointerdown.stop
+    >
       <form @submit.prevent="save">
         <header>
           <span class="tuple-type-tag">{{ typeName(type) }}{{ readonly ? ' · 连线驱动' : '' }}</span>

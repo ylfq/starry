@@ -23,6 +23,7 @@ import { portTypes } from '../editor/PortTypes'
 import { isScalarType, laneType, matrixSize, type MathType, type MatrixType, type VectorType } from '../math'
 import Icon from './Icon.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
+import StudioSelect, { type StudioSelectGroup } from './StudioSelect.vue'
 import TupleField from './TupleField.vue'
 
 const props = defineProps<{
@@ -101,10 +102,20 @@ function uniformDefaultTip(u: MaterialUniformDef, laneIndex?: number) {
   })
 }
 
-function typeOptionLabel(type: MathType): string {
-  const style = portTypes[type]
-  return `${style.shader} · ${style.name}`
+function toTypeSelectGroups(groups: readonly TypeGroup[]): readonly StudioSelectGroup[] {
+  return groups.map(grp => ({
+    label: grp.label,
+    options: grp.types.map(t => ({
+      value: t,
+      label: portTypes[t].name,
+      badge: portTypes[t].shader,
+      dotColor: portTypes[t].color,
+    })),
+  }))
 }
+
+const UNIFORM_TYPE_SELECT_GROUPS = toTypeSelectGroups(UNIFORM_TYPE_GROUPS)
+const ATTRIBUTE_TYPE_SELECT_GROUPS = toTypeSelectGroups(ATTRIBUTE_TYPE_GROUPS)
 
 function commitUniformName(def: MaterialUniformDef, event: Event): void {
   const input = event.currentTarget
@@ -118,10 +129,8 @@ function commitUniformName(def: MaterialUniformDef, event: Event): void {
   emit('finish')
 }
 
-function changeUniformType(def: MaterialUniformDef, event: Event): void {
-  const select = event.currentTarget
-  if (!(select instanceof HTMLSelectElement)) return
-  emit('update-uniform', def.id, { type: select.value as MathType })
+function changeUniformType(def: MaterialUniformDef, nextType: string): void {
+  emit('update-uniform', def.id, { type: nextType as MathType })
   emit('finish')
 }
 
@@ -183,10 +192,8 @@ function commitAttributeName(def: MaterialAttributeDef, event: Event): void {
   emit('finish')
 }
 
-function changeAttributeType(def: MaterialAttributeDef, event: Event): void {
-  const select = event.currentTarget
-  if (!(select instanceof HTMLSelectElement)) return
-  emit('update-attribute', def.id, { type: select.value as MathType })
+function changeAttributeType(def: MaterialAttributeDef, nextType: string): void {
+  emit('update-attribute', def.id, { type: nextType as MathType })
   emit('finish')
 }
 
@@ -266,14 +273,20 @@ function blurOnEnter(event: KeyboardEvent): void {
             </button>
           </div>
 
-          <label class="def-field-row">
+          <div class="def-field-row">
             <span>类型</span>
-            <select :value="u.type" aria-label="Uniform 类型" @change="changeUniformType(u, $event)">
-              <optgroup v-for="grp in UNIFORM_TYPE_GROUPS" :key="grp.label" :label="grp.label">
-                <option v-for="t in grp.types" :key="t" :value="t">{{ typeOptionLabel(t) }}</option>
-              </optgroup>
-            </select>
-          </label>
+            <StudioSelect
+              class="def-type-select"
+              :model-value="u.type"
+              :groups="UNIFORM_TYPE_SELECT_GROUPS"
+              aria-label="Uniform 类型"
+              align="right"
+              :menu-min-width="236"
+              searchable
+              search-placeholder="搜索 WGSL 类型…"
+              @change="changeUniformType(u, $event)"
+            />
+          </div>
 
           <div class="def-value-area">
             <template v-if="u.type === 'bool'">
@@ -476,14 +489,20 @@ function blurOnEnter(event: KeyboardEvent): void {
             </button>
           </div>
 
-          <label class="def-field-row">
+          <div class="def-field-row">
             <span>类型</span>
-            <select :value="a.type" aria-label="Attribute 类型" @change="changeAttributeType(a, $event)">
-              <optgroup v-for="grp in ATTRIBUTE_TYPE_GROUPS" :key="grp.label" :label="grp.label">
-                <option v-for="t in grp.types" :key="t" :value="t">{{ typeOptionLabel(t) }}</option>
-              </optgroup>
-            </select>
-          </label>
+            <StudioSelect
+              class="def-type-select"
+              :model-value="a.type"
+              :groups="ATTRIBUTE_TYPE_SELECT_GROUPS"
+              aria-label="Attribute 类型"
+              align="right"
+              :menu-min-width="236"
+              searchable
+              search-placeholder="搜索顶点属性类型…"
+              @change="changeAttributeType(a, $event)"
+            />
+          </div>
         </div>
       </div>
 
@@ -687,20 +706,9 @@ function blurOnEnter(event: KeyboardEvent): void {
   color: var(--text-2);
   flex-shrink: 0;
 }
-.def-field-row select {
+.def-type-select {
   flex: 1;
   min-width: 0;
-  height: 25px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: #080c14;
-  color: var(--text-1);
-  font-size: 11px;
-}
-.def-field-row select option {
-  background: #0e1420;
-  color: var(--text-1);
 }
 .def-value-area {
   display: flex;

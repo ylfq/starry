@@ -41,6 +41,7 @@ import { buildSelectableSignatures, buildVectorControls } from '../editor/Vector
 import Icon from './Icon.vue'
 import InspectorParamItem from './InspectorParamItem.vue'
 import MaterialDefSelect from './MaterialDefSelect.vue'
+import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
 
 const props = defineProps<{
   current: GNode | undefined
@@ -174,6 +175,14 @@ const selectableSignatures = computed(() =>
   buildSelectableSignatures(props.current, vectorControls.value !== null, props.compatibleSignatures),
 )
 
+const overloadSelectOptions = computed<readonly StudioSelectOption[]>(() =>
+  selectableSignatures.value.map(sig => ({
+    value: sig.id,
+    label: sig.label,
+    disabled: sig.disabled,
+  })),
+)
+
 const description = computed(() => {
   const node = props.current
   if (!node) return ''
@@ -187,10 +196,9 @@ function toggleSection(name: string): void {
   foldedSections.value = next
 }
 
-function changeSignature(event: Event): void {
-  const select = event.currentTarget
-  if (props.current && select instanceof HTMLSelectElement) {
-    emit('change-signature', props.current.id, select.value)
+function changeSignature(signatureId: string): void {
+  if (props.current) {
+    emit('change-signature', props.current.id, signatureId)
   }
 }
 
@@ -272,10 +280,19 @@ function onMaterialDefChange(refId: string): void {
   emit('finish')
 }
 
-function onAggregateInputChange(event: Event): void {
-  const select = event.currentTarget
-  if (!props.current || !(select instanceof HTMLSelectElement)) return
-  emit('bind-aggregate-input', props.current.id, select.value)
+const aggregateInputSelectOptions = computed<readonly StudioSelectOption[]>(() =>
+  aggregateInputOptions.value.map(p => ({
+    value: p.key,
+    label: p.label,
+    badge: portTypes[p.type].shader,
+    description: p.description?.trim() ? `${p.key} · ${p.description.trim()}` : p.key,
+    dotColor: portTypes[p.type].color,
+  })),
+)
+
+function onAggregateInputChange(portKey: string): void {
+  if (!props.current) return
+  emit('bind-aggregate-input', props.current.id, portKey)
   emit('finish')
 }
 
@@ -383,14 +400,21 @@ function selectVectorScalar(scalar: ScalarType): void {
           </div>
         </div>
       </div>
-      <label v-else-if="selectableSignatures.length" v-port-tip="overloadSelectTip" class="signature-line">
+      <div v-else-if="selectableSignatures.length" v-port-tip="overloadSelectTip" class="signature-line">
         <span>目标重载</span>
-        <select :value="activeSig?.id" aria-label="目标类型" @change="changeSignature">
-          <option v-for="sig in selectableSignatures" :key="sig.id" :value="sig.id" :disabled="sig.disabled">
-            {{ sig.label }}
-          </option>
-        </select>
-      </label>
+        <StudioSelect
+          class="signature-select-control"
+          :model-value="activeSig?.id ?? ''"
+          :options="overloadSelectOptions"
+          aria-label="目标类型"
+          align="right"
+          :menu-min-width="220"
+          :searchable="overloadSelectOptions.length > 8"
+          search-placeholder="筛选签名重载…"
+          mono
+          @change="changeSignature"
+        />
+      </div>
 
       <!-- MRT 多目标与顶点着色器连接状态（未连颜色告警统一由上方视窗提示，不在此重复） -->
       <div
@@ -421,9 +445,10 @@ function selectVectorScalar(scalar: ScalarType): void {
           <span class="readonly-hint">自动推断</span>
         </div>
 
-        <label v-port-tip="materialRefSelectTip" class="signature-line material-ref-select">
+        <div v-port-tip="materialRefSelectTip" class="signature-line material-ref-select">
           <span>{{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
           <MaterialDefSelect
+            class="signature-select-control"
             :kind="current.kind === 'uniform' ? 'uniform' : 'attribute'"
             :model-value="boundMaterialDef ? boundMaterialDef.id : ''"
             :custom-uniforms="customUniforms"
@@ -431,7 +456,7 @@ function selectVectorScalar(scalar: ScalarType): void {
             :aria-label="current.kind === 'uniform' ? '选择预定义 Uniform' : '选择预定义 Attribute'"
             @change="onMaterialDefChange"
           />
-        </label>
+        </div>
 
         <div v-if="boundMaterialDef && boundMaterialDef.builtin" class="builtin-desc-note">
           <span class="builtin-tag">内置</span>
@@ -463,19 +488,22 @@ function selectVectorScalar(scalar: ScalarType): void {
           <span class="readonly-hint">自动推断</span>
         </div>
 
-        <label v-port-tip="aggregateInputRefTip" class="signature-line material-ref-select">
+        <div v-port-tip="aggregateInputRefTip" class="signature-line material-ref-select">
           <span>输入端口</span>
-          <select
-            :value="boundAggregateInput ? boundAggregateInput.key : ''"
+          <StudioSelect
+            class="signature-select-control"
+            :model-value="boundAggregateInput ? boundAggregateInput.key : ''"
+            :options="aggregateInputSelectOptions"
+            placeholder="请选择输入端口…"
             aria-label="选择自定义输入端口"
+            :warning="!boundAggregateInput"
+            align="right"
+            :menu-min-width="236"
+            :searchable="aggregateInputSelectOptions.length > 6"
+            search-placeholder="搜索输入端口…"
             @change="onAggregateInputChange"
-          >
-            <option value="">— 选择输入端口 —</option>
-            <option v-for="p in aggregateInputOptions" :key="p.key" :value="p.key">
-              {{ p.label }} ({{ p.key }}) · {{ portTypes[p.type].shader }}
-            </option>
-          </select>
-        </label>
+          />
+        </div>
 
         <div v-if="boundAggregateInput?.description?.trim()" class="builtin-desc-note">
           <span class="builtin-tag">说明</span>
@@ -747,9 +775,9 @@ function selectVectorScalar(scalar: ScalarType): void {
   color: var(--accent);
   font: 10px var(--mono);
 }
-.material-ref-select select:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
+.signature-select-control {
+  flex: 0 1 68%;
+  min-width: 132px;
 }
 .builtin-desc-note {
   display: flex;

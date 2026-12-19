@@ -127,8 +127,8 @@ const visibleLabels = computed<readonly AnchorLabelItem[]>(() => {
 // ── WebGPU 按需节流 rAF 调度与同帧 DOM 文字零延迟锁步同步 ──
 const GALAXY_IDLE_INTERVAL_MS = 1000 / 30 - 1
 const GALAXY_ACTIVE_INTERVAL_MS = 1000 / 60 - 1
-/** WebGPURenderer 已启用硬件 4x MSAA，控制总物理像素预算在 1.3M 以内，避免高分屏/高刷屏 GPU 满载。 */
-const GALAXY_MAX_PIXELS = 1_300_000
+/** WebGPURenderer 已启用硬件 4x MSAA，在高分屏上保留至多 2x DPR 并将总物理像素预算控制在 2.2M 以内。 */
+const GALAXY_MAX_PIXELS = 2_200_000
 
 let rafId = 0
 let reducedMotion = false
@@ -155,9 +155,11 @@ function drawFrame(nowMs: number): void {
   lastDrawnW = w
   lastDrawnH = h
 
-  // 星河全为解析抗锯齿光晕且已启用硬件 4x MSAA，按 1.0 DPR 与 1.3M 像素预算自适应缩放即可保持锐利且显著降耗
+  // 在 2.2M 物理像素预算内尽量保持原生 HiDPI（至多 2x），并把真实 dpr 传入着色器用于物理像素核预滤波
   const area = w * h
-  const dpr = area > GALAXY_MAX_PIXELS ? Math.max(0.5, Math.sqrt(GALAXY_MAX_PIXELS / area)) : 1
+  const nativeDpr = Math.min(2, window.devicePixelRatio || 1)
+  const maxDprForBudget = Math.sqrt(GALAXY_MAX_PIXELS / Math.max(1, area))
+  const dpr = Math.max(0.75, Math.min(nativeDpr, maxDprForBudget))
   gpuRenderer.setCanvas(canvasEl.value)
   gpuRenderer.render(
     {
@@ -394,27 +396,23 @@ onBeforeUnmount(() => {
       v-if="hoveredStar && isInteractive"
       class="star-tooltip"
       :style="{
-        transform: `translate3d(${Math.min(bounds.width - 200, Math.max(12, hoveredScreen.x + 18))}px, ${Math.max(12, hoveredScreen.y - 46)}px, 0)`,
+        transform: `translate3d(${Math.min(Math.max(12, bounds.width - 224), Math.max(12, hoveredScreen.x + 18))}px, ${Math.max(12, hoveredScreen.y - 52)}px, 0)`,
         '--star-color': hoveredStar.colorHex,
       }"
     >
-      <div class="star-tooltip-head">
-        <i />
-        <strong>{{ hoveredStar.title }}</strong>
-        <span>{{ hoveredStar.subtitle }}</span>
+      <div class="star-tooltip-card">
+        <span class="star-tooltip-accent" aria-hidden="true" />
+        <div class="star-tooltip-body">
+          <div class="star-tooltip-top">
+            <strong class="star-tooltip-title">{{ hoveredStar.title }}</strong>
+            <span class="star-tooltip-orbit">
+              <b>{{ hoveredStar.degree }}</b>
+              <span>条星轨</span>
+            </span>
+          </div>
+          <span v-if="hoveredStar.subtitle" class="star-tooltip-sub">{{ hoveredStar.subtitle }}</span>
+        </div>
       </div>
-      <small>{{ hoveredStar.degree }} 条星轨 · 双击跃迁聚焦</small>
-    </div>
-
-    <div
-      v-if="field"
-      class="galaxy-banner"
-      :style="{ pointerEvents: active ? 'auto' : 'none' }"
-      @pointerdown.stop
-    >
-      <span class="galaxy-spark">✦</span>
-      <span class="galaxy-title">繁星 · 星河</span>
-      <button type="button" class="galaxy-return" @click="emit('exit-galaxy')">返回节点图</button>
     </div>
   </div>
 </template>
@@ -462,87 +460,91 @@ onBeforeUnmount(() => {
   top: 0;
   will-change: transform;
   pointer-events: none;
-  display: grid;
-  gap: 2px;
-  padding: 7px 11px;
-  border-radius: 7px;
-  background: rgba(7, 12, 24, 0.95);
-  border: 1px solid color-mix(in srgb, var(--star-color) 52%, #2a3d58);
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.6),
-    0 0 16px color-mix(in srgb, var(--star-color) 22%, transparent);
-  color: #ecf4ff;
   white-space: nowrap;
 }
-.star-tooltip-head {
+.star-tooltip-card {
+  display: flex;
+  align-items: stretch;
+  gap: 9px;
+  min-width: 152px;
+  padding: 8px 11px 8px 9px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(13, 20, 34, 0.97) 0%, rgba(8, 13, 23, 0.97) 100%);
+  border: 1px solid color-mix(in srgb, var(--star-color) 32%, rgba(148, 174, 214, 0.22));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--star-color) 38%, rgba(255, 255, 255, 0.08)),
+    0 12px 28px rgba(0, 0, 0, 0.62),
+    0 0 20px color-mix(in srgb, var(--star-color) 14%, transparent);
+  color: #edf5ff;
+  animation: star-tip-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.star-tooltip-accent {
+  flex-shrink: 0;
+  width: 2.5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--star-color) 92%, #ffffff) 0%,
+    color-mix(in srgb, var(--star-color) 48%, transparent) 100%
+  );
+  box-shadow: 0 0 8px color-mix(in srgb, var(--star-color) 62%, transparent);
+}
+.star-tooltip-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.star-tooltip-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 12px;
 }
-.star-tooltip-head i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--star-color);
-  box-shadow: 0 0 10px var(--star-color);
-}
-.star-tooltip-head strong {
+.star-tooltip-title {
   font-size: 12px;
   font-weight: 620;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: #f2f7ff;
 }
-.star-tooltip-head span {
-  font: 10px var(--canvas-mono, monospace);
-  color: #8fa7c4;
-}
-.star-tooltip small {
-  font-size: 10px;
-  color: #7ee7ff;
-}
-.galaxy-banner {
-  position: absolute;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: auto;
+.star-tooltip-orbit {
+  flex-shrink: 0;
   display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 5px 8px 5px 14px;
-  border-radius: 999px;
-  background: rgba(7, 12, 24, 0.94);
-  border: 1px solid rgba(56, 232, 255, 0.36);
-  box-shadow:
-    0 10px 30px rgba(0, 0, 0, 0.6),
-    0 0 18px rgba(56, 232, 255, 0.16);
-  color: #e4f3ff;
-  font-size: 12px;
-  white-space: nowrap;
+  align-items: baseline;
+  gap: 2.5px;
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.25;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--star-color) 62%, #d8f1ff);
+  background: color-mix(in srgb, var(--star-color) 12%, rgba(12, 19, 34, 0.9));
+  border: 1px solid color-mix(in srgb, var(--star-color) 28%, rgba(148, 174, 214, 0.14));
 }
-.galaxy-spark {
-  color: #38e8ff;
-  font-size: 13px;
-  text-shadow: 0 0 8px #38e8ff;
+.star-tooltip-orbit b {
+  font: 600 10.5px/1 var(--canvas-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--star-color) 36%, #ffffff);
 }
-.galaxy-title {
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  color: #f4f9ff;
+.star-tooltip-sub {
+  font: 10.5px/1.35 var(--canvas-mono, monospace);
+  letter-spacing: 0.01em;
+  color: #8ca4c2;
 }
-.galaxy-return {
-  border: 1px solid rgba(56, 232, 255, 0.42);
-  background: rgba(56, 232, 255, 0.15);
-  color: #dcfcff;
-  border-radius: 999px;
-  padding: 3px 11px;
-  font-size: 11px;
-  cursor: pointer;
-  transition:
-    background-color 0.14s ease,
-    border-color 0.14s ease;
+@keyframes star-tip-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
-.galaxy-return:hover {
-  background: rgba(56, 232, 255, 0.28);
-  border-color: rgba(56, 232, 255, 0.78);
-  color: #fff;
+@media (prefers-reduced-motion: reduce) {
+  .star-tooltip-card {
+    animation: none;
+  }
 }
 </style>

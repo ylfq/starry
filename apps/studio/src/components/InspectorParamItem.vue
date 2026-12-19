@@ -13,6 +13,7 @@ import { drivenRangeFill, drivenRangeText, formatTupleLane, type DrivenParamStat
 import { buildParamPortTip } from '../editor/PortDescriptions'
 import Icon from './Icon.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
+import StudioSelect, { type StudioSelectGroup, type StudioSelectOption } from './StudioSelect.vue'
 import TupleField from './TupleField.vue'
 
 const props = defineProps<{
@@ -47,12 +48,36 @@ const drivenColorHex = computed<string | null>(() =>
   props.drivenState?.kind === 'color' ? props.drivenState.hex : null,
 )
 
-const customAssetOptions = computed(() =>
-  Object.entries(props.assets ?? {}).map(([id, rec]) => ({
-    id,
-    label: `已导入 · ${rec.name}`,
-  })),
+const enumSelectOptions = computed<readonly StudioSelectOption[]>(() =>
+  props.param.type === 'enum'
+    ? props.param.options.map(opt => ({
+        value: opt.value,
+        label: opt.label,
+      }))
+    : [],
 )
+
+const assetSelectGroups = computed<readonly StudioSelectGroup[]>(() => {
+  const groups: StudioSelectGroup[] = []
+  const imported = Object.entries(props.assets ?? {}).map(([id, rec]) => ({
+    value: id,
+    label: rec.name,
+    badge: `${rec.width}×${rec.height}`,
+    dotColor: '#38e8ff',
+  }))
+  if (imported.length > 0) {
+    groups.push({ label: '项目已导入贴图', options: imported })
+  }
+  groups.push({
+    label: '内置程序化测试纹理',
+    options: BUILTIN_TEXTURE_ASSETS.map(opt => ({
+      value: opt.id,
+      label: opt.label,
+      dotColor: '#d4956a',
+    })),
+  })
+  return groups
+})
 
 function tupleValue(): number[] {
   if (!Array.isArray(props.value)) throw new Error('向量或矩阵缺少分量')
@@ -101,24 +126,15 @@ function selectEnum(nextVal: string): void {
   emit('finish')
 }
 
-function onEnumSelectChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    selectEnum(select.value)
-  }
-}
-
 function toggleBoolean(): void {
   emit('edit', !Boolean(props.value))
   emit('finish')
 }
 
-function onAssetSelectChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    emit('edit', select.value)
-    emit('finish')
-  }
+function selectAsset(nextId: string): void {
+  if (props.value === nextId) return
+  emit('edit', nextId)
+  emit('finish')
 }
 
 function normalizeTextParam(raw: string, identifier?: boolean, maxLength = 48): string {
@@ -248,12 +264,18 @@ async function onAssetFileChosen(event: Event): Promise<void> {
           </button>
         </div>
       </div>
-      <label v-else class="enum-select-row">
+      <div v-else class="enum-select-row">
         <span class="enum-label">{{ param.label }}</span>
-        <select :value="String(value ?? '')" :aria-label="param.label" @change="onEnumSelectChange">
-          <option v-for="opt in param.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-        </select>
-      </label>
+        <StudioSelect
+          class="enum-select-control"
+          :model-value="String(value ?? '')"
+          :options="enumSelectOptions"
+          :aria-label="param.label"
+          align="right"
+          :menu-min-width="160"
+          @change="selectEnum"
+        />
+      </div>
     </template>
 
     <template v-else-if="param.type === 'boolean'">
@@ -302,19 +324,14 @@ async function onAssetFileChosen(event: Event): Promise<void> {
             上传图片
           </button>
         </div>
-        <select
+        <StudioSelect
           class="asset-select"
-          :value="String(value ?? 'builtin:checker')"
+          :model-value="String(value ?? 'builtin:checker')"
+          :groups="assetSelectGroups"
           :aria-label="param.label"
-          @change="onAssetSelectChange"
-        >
-          <optgroup v-if="customAssetOptions.length" label="项目已导入贴图">
-            <option v-for="opt in customAssetOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
-          </optgroup>
-          <optgroup label="内置程序化测试纹理">
-            <option v-for="opt in BUILTIN_TEXTURE_ASSETS" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
-          </optgroup>
-        </select>
+          :menu-min-width="220"
+          @change="selectAsset"
+        />
         <input
           ref="assetFileInput"
           hidden
@@ -497,20 +514,9 @@ async function onAssetFileChosen(event: Event): Promise<void> {
   font-weight: 560;
   box-shadow: inset 0 0 0 1px var(--accent-border);
 }
-.enum-select-row select,
-.asset-select {
-  background: #141c2c;
-  border: 1px solid var(--border);
-  color: var(--text-1);
-  border-radius: 4px;
-  height: 26px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
-.enum-select-row select option,
-.asset-select option {
-  background: #0e1420;
-  color: var(--text-1);
+.enum-select-control {
+  flex: 0 1 62%;
+  min-width: 112px;
 }
 .config-bool {
   display: flex;

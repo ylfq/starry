@@ -7,6 +7,8 @@
 .starry-tip,
 .graph-port-tip {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 80;
   pointer-events: none;
   box-sizing: border-box;
@@ -25,12 +27,74 @@
     'PingFang SC',
     'Microsoft YaHei UI',
     sans-serif;
-  animation: starry-tip-in 0.11s cubic-bezier(0.16, 1, 0.3, 1);
+  --tip-enter-x: 0px;
+  --tip-enter-y: 0px;
+  opacity: 0;
+  transform: translate3d(
+    calc(var(--tip-x, 0px) + var(--tip-enter-x)),
+    calc(var(--tip-y, 0px) + var(--tip-enter-y)),
+    0
+  );
+  will-change: transform, opacity;
+  transition:
+    opacity 0.1s ease-out,
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 四向精准指示箭头（跟随 `--tip-arrow-x` / `--tip-arrow-y` 精确指向锚点中心） */
-.starry-tip::before,
-.graph-port-tip::before {
+/* 仅在首次显现前按弹出方位施加 3px 微偏移，不缩放文字，杜绝 Windows ClearType 锐度闪烁 */
+.starry-tip[data-placement='top']:not(.is-visible):not(.is-leaving),
+.graph-port-tip[data-placement='top']:not(.is-visible):not(.is-leaving) {
+  --tip-enter-y: 3px;
+}
+
+.starry-tip[data-placement='bottom']:not(.is-visible):not(.is-leaving),
+.graph-port-tip[data-placement='bottom']:not(.is-visible):not(.is-leaving) {
+  --tip-enter-y: -3px;
+}
+
+.starry-tip[data-placement='left']:not(.is-visible):not(.is-leaving),
+.graph-port-tip[data-placement='left']:not(.is-visible):not(.is-leaving) {
+  --tip-enter-x: 3px;
+}
+
+.starry-tip[data-placement='right']:not(.is-visible):not(.is-leaving),
+.graph-port-tip[data-placement='right']:not(.is-visible):not(.is-leaving) {
+  --tip-enter-x: -3px;
+}
+
+/* 初次挂载落位与滚动跟随期禁用过渡，杜绝从左上角飞入或拖影滞后 */
+.starry-tip.is-positioning,
+.graph-port-tip.is-positioning {
+  transition: none !important;
+}
+
+.starry-tip.is-visible,
+.graph-port-tip.is-visible {
+  opacity: 1;
+  transition:
+    opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 相邻元素热切换时保持可见态直接滑移，消除先闪灭再闪现的跳动感 */
+.starry-tip.is-visible.is-gliding,
+.graph-port-tip.is-visible.is-gliding {
+  transition:
+    opacity 0.1s ease-out,
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 离开元素后原地柔和淡出，不做反向位移跳动 */
+.starry-tip.is-leaving,
+.graph-port-tip.is-leaving {
+  --tip-enter-x: 0px;
+  --tip-enter-y: 0px;
+  opacity: 0;
+  transition: opacity 0.1s ease-out;
+}
+
+/* 通用 UI 浮层四向精准指示箭头（属性/端口浮层 `.graph-port-tip` 不展示指示箭头） */
+.starry-tip::before {
   content: '';
   position: absolute;
   width: 7px;
@@ -40,8 +104,7 @@
   pointer-events: none;
 }
 
-.starry-tip[data-placement='top']::before,
-.graph-port-tip[data-placement='top']::before {
+.starry-tip[data-placement='top']::before {
   left: var(--tip-arrow-x, 50%);
   bottom: -4.5px;
   transform: translateX(-50%) rotate(45deg);
@@ -49,8 +112,7 @@
   border-left: 0;
 }
 
-.starry-tip[data-placement='bottom']::before,
-.graph-port-tip[data-placement='bottom']::before {
+.starry-tip[data-placement='bottom']::before {
   left: var(--tip-arrow-x, 50%);
   top: -4.5px;
   transform: translateX(-50%) rotate(45deg);
@@ -58,8 +120,7 @@
   border-bottom: 0;
 }
 
-.starry-tip[data-placement='right']::before,
-.graph-port-tip[data-placement='right']::before {
+.starry-tip[data-placement='right']::before {
   left: -4.5px;
   top: var(--tip-arrow-y, 50%);
   transform: translateY(-50%) rotate(45deg);
@@ -67,8 +128,7 @@
   border-right: 0;
 }
 
-.starry-tip[data-placement='left']::before,
-.graph-port-tip[data-placement='left']::before {
+.starry-tip[data-placement='left']::before {
   right: -4.5px;
   top: var(--tip-arrow-y, 50%);
   transform: translateY(-50%) rotate(45deg);
@@ -207,20 +267,11 @@
   overflow-wrap: anywhere;
 }
 
-@keyframes starry-tip-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 2px, 0) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .starry-tip,
   .graph-port-tip {
-    animation: none;
+    --tip-enter-x: 0px !important;
+    --tip-enter-y: 0px !important;
+    transition: none !important;
   }
 }

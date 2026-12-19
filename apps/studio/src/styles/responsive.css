@@ -17,13 +17,16 @@
 /* 中等桌面端（≤1140px）：收紧左右侧栏宽度 */
 @media (max-width: 1140px) {
   .workbench {
-    grid-template-columns: 208px minmax(0, 1fr) 280px;
+    grid-template-columns: 244px minmax(0, 1fr) 280px;
   }
   .workbench.left-collapsed {
     grid-template-columns: 0px minmax(0, 1fr) 280px;
   }
   .workbench.right-collapsed {
-    grid-template-columns: 208px minmax(0, 1fr) 0px;
+    grid-template-columns: 244px minmax(0, 1fr) 0px;
+  }
+  .domain-rail {
+    width: 48px;
   }
   .saved {
     display: none;
@@ -31,7 +34,7 @@
 }
 
 /* 窄屏侧栏双列网格退化为单列，保证节点中文名完整可读 */
-@media (min-width: 731px) and (max-width: 960px) {
+@media (min-width: 731px) and (max-width: 1140px) {
   .group-items.is-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -40,13 +43,19 @@
 /* 紧凑平板端（≤880px）：隐藏次要计数与模式胶囊 */
 @media (max-width: 880px) {
   .workbench {
-    grid-template-columns: 184px minmax(0, 1fr) 244px;
+    grid-template-columns: 222px minmax(0, 1fr) 244px;
   }
   .workbench.left-collapsed {
     grid-template-columns: 0px minmax(0, 1fr) 244px;
   }
   .workbench.right-collapsed {
-    grid-template-columns: 184px minmax(0, 1fr) 0px;
+    grid-template-columns: 222px minmax(0, 1fr) 0px;
+  }
+  .domain-rail {
+    width: 46px;
+  }
+  .domain-section-desc {
+    display: none;
   }
   .preview-section,
   .properties {

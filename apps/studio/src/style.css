@@ -4,6 +4,7 @@
 @import './styles/library.css';
 @import './styles/inspector.css';
 @import './styles/playback.css';
+@import './styles/select.css';
 @import './styles/tooltips.css';
 @import './styles/dialogs.css';
 @import './styles/showcase.css';

@@ -35,7 +35,12 @@ export { useCanvasWiring, type CanvasWiringOptions, type PortVisualStates } from
 export { useCanvasDrop, type DropPreview } from './composables/useCanvasDrop'
 export { vPortTip } from './directives/vPortTip'
 export { vTip, type UiTipPlacement, type UiTipSpec, type UiTipValue } from './directives/vTip'
-export { dismissActiveTooltip, type TooltipPlacement } from './directives/tooltipCoordinator'
+export {
+  dismissActiveTooltip,
+  suppressHoverUntilMove,
+  suspendTooltips,
+  type TooltipPlacement,
+} from './directives/tooltipCoordinator'
 
 export { default as CanvasIcon, type CanvasIconName } from './components/CanvasIcon.vue'
 export { default as CanvasToolbar } from './components/CanvasToolbar.vue'

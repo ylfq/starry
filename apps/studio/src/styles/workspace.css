@@ -5,7 +5,7 @@
   min-height: 0;
   flex: 1;
   display: grid;
-  grid-template-columns: clamp(236px, 18vw, 268px) minmax(0, 1fr) clamp(300px, 24vw, 384px);
+  grid-template-columns: clamp(268px, 20.5vw, 312px) minmax(0, 1fr) clamp(300px, 24vw, 384px);
 }
 
 .workbench.left-collapsed {
@@ -13,7 +13,7 @@
 }
 
 .workbench.right-collapsed {
-  grid-template-columns: clamp(236px, 18vw, 268px) minmax(0, 1fr) 0px;
+  grid-template-columns: clamp(268px, 20.5vw, 312px) minmax(0, 1fr) 0px;
 }
 
 .workbench.left-collapsed.right-collapsed {
@@ -170,10 +170,6 @@ h2 {
   padding: 8px 8px 14px;
 }
 
-.library-group + .library-group {
-  margin-top: 8px;
-}
-
 .group-head {
   gap: 6px;
   width: 100%;
@@ -182,8 +178,8 @@ h2 {
   color: var(--text-2);
   padding: 0 5px;
   font-size: 11px;
-  font-weight: 640;
-  border-radius: var(--radius-xs);
+  font-weight: 620;
+  border-radius: 5px;
   transition:
     color 0.12s ease,
     background-color 0.12s ease;
@@ -196,7 +192,10 @@ h2 {
 
 .group-title {
   letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .group-count {
@@ -225,12 +224,12 @@ h2 {
 .library-item {
   width: 100%;
   text-align: left;
-  height: 29px;
-  gap: 8px;
+  height: 28px;
+  gap: 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0 7px;
-  font-size: 12px;
+  border-radius: 5px;
+  padding: 0 6px;
+  font-size: 11.5px;
   color: #d6e2f1;
   cursor: grab;
   min-width: 0;
@@ -246,8 +245,8 @@ h2 {
 
 .library-item:hover,
 .library-item:focus-visible {
-  background: rgba(20, 29, 46, 0.88);
-  border-color: rgba(148, 174, 214, 0.24);
+  background: rgba(20, 29, 46, 0.92);
+  border-color: color-mix(in srgb, var(--node-color, var(--accent)) 36%, rgba(148, 174, 214, 0.24));
   color: #ffffff;
 }
 

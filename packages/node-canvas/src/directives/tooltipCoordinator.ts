@@ -25,10 +25,138 @@ export interface TooltipPositionResult {
 const VIEWPORT_MARGIN = 8
 const ARROW_EDGE_INSET = 14
 const WARM_WINDOW_MS = 280
+const TAB_NAV_WINDOW_MS = 120
 const CLIP_CONTAINER_SELECTOR = '.graph-surface, .properties, .node-list, .showcase-page'
 
 let activeCloser: (() => void) | null = null
 let lastClosedAt = 0
+let suppressDepth = 0
+let inputTrackersInstalled = false
+let lastTabKeyAt = 0
+let hasPointerPos = false
+let lastPointerX = 0
+let lastPointerY = 0
+let pointerHoverSuppressed = false
+let hasSuppressOrigin = false
+let suppressOriginX = 0
+let suppressOriginY = 0
+
+/** 注册一次性的全局键盘导航与指针位移跟踪，避免弹窗/点击焦点回流误触悬停提示。 */
+export function ensureTooltipInputTrackers(): void {
+  if (inputTrackersInstalled || typeof window === 'undefined') return
+  inputTrackersInstalled = true
+
+  window.addEventListener(
+    'keydown',
+    event => {
+      if (event.key === 'Tab') {
+        lastTabKeyAt = performance.now()
+        pointerHoverSuppressed = false
+        hasSuppressOrigin = false
+      } else if (event.key === 'Escape' || event.key === 'Enter' || event.key === ' ') {
+        lastTabKeyAt = 0
+      }
+    },
+    true,
+  )
+
+  window.addEventListener(
+    'pointerdown',
+    event => {
+      lastTabKeyAt = 0
+      hasPointerPos = true
+      lastPointerX = event.clientX
+      lastPointerY = event.clientY
+    },
+    { capture: true, passive: true },
+  )
+
+  window.addEventListener(
+    'pointermove',
+    event => {
+      const x = event.clientX
+      const y = event.clientY
+      hasPointerPos = true
+      lastPointerX = x
+      lastPointerY = y
+      if (!pointerHoverSuppressed) return
+      if (!hasSuppressOrigin) {
+        hasSuppressOrigin = true
+        suppressOriginX = x
+        suppressOriginY = y
+        return
+      }
+      if (Math.hypot(x - suppressOriginX, y - suppressOriginY) >= 2) {
+        pointerHoverSuppressed = false
+        hasSuppressOrigin = false
+      }
+    },
+    { capture: true, passive: true },
+  )
+}
+
+/** 当前焦点变化是否由真实的键盘 Tab 导航触发（排除点击、弹窗自动聚焦与关闭后焦点还原）。 */
+export function isKeyboardFocusNavigation(): boolean {
+  return performance.now() - lastTabKeyAt <= TAB_NAV_WINDOW_MS
+}
+
+/**
+ * 当前是否处于弹窗切换后的合成 pointerenter 抑制期（直到用户真实移动指针）。
+ * 若事件自带坐标已相对抑制原点位移 >= 2px，立即解除抑制，避免快速单步移入时因 pointerenter 先于 pointermove 而漏触发。
+ */
+export function isPointerHoverSuppressed(event?: Event): boolean {
+  if (!pointerHoverSuppressed) return false
+  if (event instanceof PointerEvent) {
+    const x = event.clientX
+    const y = event.clientY
+    hasPointerPos = true
+    lastPointerX = x
+    lastPointerY = y
+    if (hasSuppressOrigin && Math.hypot(x - suppressOriginX, y - suppressOriginY) >= 2) {
+      pointerHoverSuppressed = false
+      hasSuppressOrigin = false
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * 在模态弹窗打开或关闭瞬间关闭现有浮层，并抑制未移动指针时由浏览器重命中合成的悬停触发。
+ */
+export function suppressHoverUntilMove(): void {
+  ensureTooltipInputTrackers()
+  dismissActiveTooltip()
+  lastTabKeyAt = 0
+  pointerHoverSuppressed = true
+  if (hasPointerPos) {
+    hasSuppressOrigin = true
+    suppressOriginX = lastPointerX
+    suppressOriginY = lastPointerY
+  } else {
+    hasSuppressOrigin = false
+  }
+}
+
+/**
+ * 临时挂起全局悬停提示（如自定义下拉菜单展开期间），并立即关闭当前活动提示。
+ * 返回一次性恢复函数，采用引用计数以安全兼容嵌套或并发切换场景。
+ */
+export function suspendTooltips(): () => void {
+  suppressDepth += 1
+  dismissActiveTooltip()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    suppressDepth = Math.max(0, suppressDepth - 1)
+  }
+}
+
+/** 查询当前是否处于全局悬停提示挂起态（例如下拉菜单展开中）。 */
+export function isTooltipsSuspended(): boolean {
+  return suppressDepth > 0
+}
 
 /**
  * 激活一枚新的全局浮层前，先互斥关闭已存在的任意其他浮层（跨 `v-tip` 与 `v-port-tip`）。
@@ -60,9 +188,14 @@ export function dismissActiveTooltip(): void {
   prev()
 }
 
+/** 查询当前是否已有处于展示态或退场桥接期的全局浮层。 */
+export function isAnyTooltipActive(): boolean {
+  return activeCloser !== null
+}
+
 /** 判断当前是否处于连续浏览浮层的预热窗口内（用于缩短相邻按钮切换延迟）。 */
 export function isTooltipWarm(): boolean {
-  return performance.now() - lastClosedAt <= WARM_WINDOW_MS
+  return activeCloser !== null || performance.now() - lastClosedAt <= WARM_WINDOW_MS
 }
 
 /** 解析浮层挂载宿主：处于原生 `<dialog open>` 顶层时挂入该对话框内部，避免被浏览器的 Top Layer 遮挡。 */
@@ -146,11 +279,11 @@ export function computeTooltipPlacement(
   }
 }
 
-/** 将定位结果写入浮层 DOM 样式与方位属性，驱动方向指示箭头精准对齐锚点中心。 */
+/** 将定位结果写入浮层 DOM 的 GPU 合成变量与方位属性，驱动无闪烁定位与方向指示箭头对齐。 */
 export function applyTooltipPosition(tip: HTMLElement, pos: TooltipPositionResult): void {
   tip.dataset.placement = pos.placement
-  tip.style.left = `${pos.left}px`
-  tip.style.top = `${pos.top}px`
+  tip.style.setProperty('--tip-x', `${pos.left}px`)
+  tip.style.setProperty('--tip-y', `${pos.top}px`)
   if (pos.placement === 'top' || pos.placement === 'bottom') {
     tip.style.setProperty('--tip-arrow-x', `${pos.arrowOffset}px`)
     tip.style.removeProperty('--tip-arrow-y')

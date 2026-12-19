@@ -120,39 +120,9 @@
 
 .select-wrap {
   position: relative;
-}
-
-.select-wrap select,
-.dialog-resolution select {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-1);
-  border-radius: var(--radius-xs);
-  height: 26px;
-  padding: 0 22px 0 8px;
-  appearance: none;
-  font: 10.5px var(--mono);
-  cursor: pointer;
-  transition: border-color 0.14s ease;
-}
-
-.select-wrap select:hover,
-.dialog-resolution select:hover {
-  border-color: var(--border-strong);
-}
-
-.select-wrap select option,
-.dialog-resolution select option {
-  background: #0e1420;
-  color: var(--text-1);
-}
-
-.select-wrap svg {
-  position: absolute;
-  right: 6px;
-  top: 7px;
-  pointer-events: none;
-  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
 }
 
 /* 材质预览大图展开浮层 */
@@ -264,21 +234,6 @@
   margin: 0 0 10px;
   font-size: 11px;
   color: var(--text-2);
-}
-
-.signature-line select {
-  background: #080c13;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  color: var(--text-1);
-  font: 10.5px var(--mono);
-  padding: 4px 8px;
-  max-width: 68%;
-}
-
-.signature-line select option {
-  background: #0e1420;
-  color: var(--text-1);
 }
 
 .nt-controls {

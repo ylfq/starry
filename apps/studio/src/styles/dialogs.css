@@ -92,9 +92,8 @@
   border: 1px solid var(--border);
 }
 
-.dialog-resolution select {
-  appearance: auto;
-  padding-right: 8px;
+.dialog-resolution-select {
+  min-width: 126px;
 }
 
 .dialog-choice {

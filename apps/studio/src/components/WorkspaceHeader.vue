@@ -2,7 +2,7 @@
 /**
  * 画布工作区顶部精简工具条。
  * 负责左右侧栏折叠开关、聚合节点子图钻取面包屑导航、按需显示的编译/管线阶段提示、
- * 节点与连线计数、星河视界切换以及撤销/重做控制。
+ * 节点与连线计数以及撤销/重做控制。
  */
 
 import type { EditBreadcrumbItem } from '../editor/useGraphEditor'
@@ -20,7 +20,6 @@ defineProps<{
   nodeCount: number
   edgeCount: number
   selectedCount: number
-  galaxyActive: boolean
   canUndo: boolean
   canRedo: boolean
 }>()
@@ -29,7 +28,6 @@ const emit = defineEmits<{
   'toggle-left': []
   'toggle-right': []
   'focus-library': []
-  'toggle-galaxy': []
   'exit-aggregate': [toDepth?: number]
   undo: []
   redo: []
@@ -116,18 +114,6 @@ const emit = defineEmits<{
     </div>
 
     <div class="workspace-tools">
-      <button
-        v-tip="{ text: galaxyActive ? '退出星座星河宏观视界' : '进入星座星河宏观视界', shortcut: 'G', placement: 'bottom' }"
-        type="button"
-        class="hud-action-btn"
-        :class="{ active: galaxyActive }"
-        :aria-pressed="galaxyActive"
-        @click="emit('toggle-galaxy')"
-      >
-        <Icon name="galaxy" :size="13" />
-        <span>星河</span>
-      </button>
-      <span class="separator" />
       <button
         v-tip="{ text: '撤销', shortcut: 'Ctrl+Z', placement: 'bottom' }"
         type="button"

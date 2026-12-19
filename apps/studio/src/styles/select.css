@@ -1,0 +1,376 @@
+/* ============================================================================
+ * 统一自定义下拉选择控件（StudioSelect）
+ * - 深空黑曜石表面 + 精密微边框 + 青色微光选中态，彻底替代 OS 原生 `<select>`；
+ * - 零 `backdrop-filter`，搭配纯合成器入场动画与自适应上下翻转。
+ * ============================================================================ */
+
+.studio-select-trigger {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 174, 214, 0.16);
+  background: linear-gradient(180deg, #151e30 0%, #111826 100%);
+  color: var(--text-1);
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    color 0.14s ease;
+}
+
+.studio-select-trigger.is-xs {
+  height: 22px;
+  padding: 0 6px 0 7px;
+  border-radius: 4px;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.studio-select-trigger.is-md {
+  height: 30px;
+  padding: 0 9px 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.studio-select-trigger.is-mono .studio-select-value {
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.studio-select-trigger.is-xs.is-mono .studio-select-value {
+  font-size: 10.5px;
+}
+
+.studio-select-trigger:hover:enabled {
+  background: linear-gradient(180deg, #1b273d 0%, #162033 100%);
+  border-color: rgba(148, 174, 214, 0.32);
+  color: #f7fbff;
+}
+
+.studio-select-trigger:active:enabled {
+  transform: none;
+}
+
+.studio-select-trigger.is-open {
+  background: #101b2d;
+  border-color: var(--accent-border);
+  box-shadow:
+    0 0 0 2px rgba(56, 232, 255, 0.12),
+    inset 0 1px 0 rgba(56, 232, 255, 0.12);
+  color: #f4fbff;
+}
+
+.studio-select-trigger.is-placeholder .studio-select-value {
+  color: var(--text-3);
+}
+
+.studio-select-trigger.is-warning {
+  border-color: rgba(246, 189, 75, 0.42);
+  color: #fad88e;
+}
+
+.studio-select-trigger.is-warning.is-placeholder .studio-select-value {
+  color: #fad88e;
+}
+
+.studio-select-trigger:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.studio-select-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.studio-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-select-trigger-badge {
+  flex-shrink: 0;
+  padding: 0.5px 4.5px;
+  border-radius: 3px;
+  font: 10px/1.3 var(--mono);
+  color: color-mix(in srgb, var(--opt-accent, var(--accent)) 72%, #e6f2ff);
+  background: color-mix(in srgb, var(--opt-accent, var(--accent)) 12%, #0a101c);
+  border: 1px solid color-mix(in srgb, var(--opt-accent, var(--accent)) 28%, rgba(148, 174, 214, 0.14));
+  white-space: nowrap;
+}
+
+.studio-select-trigger.is-xs .studio-select-trigger-badge {
+  padding: 0 3.5px;
+  font-size: 9.5px;
+}
+
+.studio-select-caret {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition:
+    transform 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    color 0.14s ease;
+}
+
+.studio-select-trigger:hover:enabled .studio-select-caret {
+  color: var(--text-2);
+}
+
+.studio-select-trigger.is-open .studio-select-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+/* ── 弹出浮层菜单（Teleport 至 body 或 dialog[open] 顶层） ── */
+.studio-select-menu {
+  position: fixed;
+  z-index: 95;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: rgba(10, 15, 25, 0.98);
+  border: 1px solid rgba(148, 174, 214, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(56, 232, 255, 0.16),
+    0 16px 40px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(56, 232, 255, 0.06);
+  color: var(--text-1);
+  animation: studio-select-pop-down 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.studio-select-menu[data-placement='top'] {
+  animation-name: studio-select-pop-up;
+}
+
+.studio-select-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  margin-bottom: 4px;
+  border-radius: 5px;
+  background: #060910;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.studio-select-search:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgba(56, 232, 255, 0.1);
+  color: var(--accent);
+}
+
+.studio-select-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 11.5px;
+}
+
+.studio-select-search input::placeholder {
+  color: var(--text-3);
+}
+
+.studio-select-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  color: var(--text-3);
+}
+
+.studio-select-search-clear:hover {
+  color: var(--text-1);
+  background: rgba(148, 174, 214, 0.12);
+}
+
+.studio-select-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+}
+
+.studio-select-group.has-divider {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 174, 214, 0.1);
+}
+
+.studio-select-group-label {
+  padding: 2px 8px 4px;
+  font-size: 10px;
+  font-weight: 640;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  user-select: none;
+}
+
+.studio-select-option {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 5.5px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #d6e3f3;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.1s ease,
+    border-color 0.1s ease,
+    color 0.1s ease;
+}
+
+.studio-select-option:active:enabled {
+  transform: none;
+}
+
+.studio-select-option.is-highlighted {
+  background: rgba(148, 174, 214, 0.1);
+  color: #ffffff;
+}
+
+.studio-select-option.is-selected {
+  background: rgba(56, 232, 255, 0.13);
+  border-color: rgba(56, 232, 255, 0.34);
+  color: #ecfcff;
+}
+
+.studio-select-option.is-selected.is-highlighted {
+  background: rgba(56, 232, 255, 0.19);
+  border-color: rgba(56, 232, 255, 0.44);
+}
+
+.studio-select-option.is-disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.studio-select-opt-main {
+  display: flex;
+  align-items: center;
+  gap: 6.5px;
+  min-width: 0;
+}
+
+.studio-select-opt-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.studio-select-option.is-mono .studio-select-opt-label {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.studio-select-option.is-selected .studio-select-opt-label {
+  font-weight: 600;
+}
+
+.studio-select-opt-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font: 10px/1.25 var(--mono);
+  color: color-mix(in srgb, var(--opt-accent, var(--accent)) 76%, #eaf4ff);
+  background: color-mix(in srgb, var(--opt-accent, var(--accent)) 13%, #0b1220);
+  border: 1px solid color-mix(in srgb, var(--opt-accent, var(--accent)) 30%, rgba(148, 174, 214, 0.15));
+  white-space: nowrap;
+}
+
+.studio-select-opt-check {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.studio-select-opt-desc {
+  padding-left: 13px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.studio-select-option.is-selected .studio-select-opt-desc,
+.studio-select-option.is-highlighted .studio-select-opt-desc {
+  color: var(--text-2);
+}
+
+.studio-select-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+@keyframes studio-select-pop-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes studio-select-pop-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-select-menu {
+    animation: none;
+  }
+}

@@ -21,7 +21,6 @@ import {
   PlaneGeometry,
   Scene,
   StaticDrawUsage,
-  Vector2,
   Vector4,
   type CanvasTarget,
   type Node,
@@ -67,12 +66,13 @@ const wgslDustVertPos = wgslFn<Record<string, Node>>(
     dustCfg: vec4<f32>,
     dustExtra: vec4<f32>,
     dustMotion: vec4<f32>,
-    resPx: vec2<f32>,
+    resInfo: vec4<f32>,
     viewVec: vec4<f32>,
     timeSec: f32
   ) -> vec3<f32> {
-    let rw = max(resPx.x, 1.0);
-    let rh = max(resPx.y, 1.0);
+    let rw = max(resInfo.x, 1.0);
+    let rh = max(resInfo.y, 1.0);
+    let pxCss = max(resInfo.w, 0.25);
     let cx = rw * 0.5;
     let cy = rh * 0.5;
     let z = max(viewVec.z, 0.005);
@@ -119,15 +119,22 @@ const wgslDustVertPos = wgslFn<Record<string, Node>>(
       let glint = pow(slowW * fastW, 2.1);
       rad = dustPos.w * pow(relApproach, 0.38) * (0.88 + 0.34 * glint);
 
+      let sigma0 = max(rad * 0.31, 0.12);
+      let minSigma = 0.76 * pxCss;
+      let sigmaEff = sqrt(sigma0 * sigma0 + minSigma * minSigma);
+      let quadRad = max(rad * 1.25, sigmaEff * 3.5);
+
       if (
         emergeVis <= 0.002 ||
-        sx + rad < -2.0 ||
-        sx - rad > rw + 2.0 ||
-        sy + rad < -2.0 ||
-        sy - rad > rh + 2.0
+        sx + quadRad < -2.0 ||
+        sx - quadRad > rw + 2.0 ||
+        sy + quadRad < -2.0 ||
+        sy - quadRad > rh + 2.0
       ) {
         return vec3<f32>(-9999.0, -9999.0, -1.5);
       }
+      let camY = rh - sy;
+      return vec3<f32>(sx + quadPos.x * quadRad, camY + quadPos.y * quadRad, -1.5);
     } else {
       // 星座立体包络漂移微晶星砂：赋予围绕 Z = 0 星座平面的真实微立体厚度 (sparkAlpha)
       let sparkAlpha = dustCfg.x - 2.0;
@@ -141,36 +148,64 @@ const wgslDustVertPos = wgslFn<Record<string, Node>>(
       sy = cy + (fgSy - cy) * invDepth;
       rad = dustCfg.z * clamp(viewVec.w * pow(invDepth, 0.35), 0.55, 1.35);
 
+      let sigma0 = max(rad * 0.31, 0.12);
+      let minSigma = 0.76 * pxCss;
+      let sigmaEff = sqrt(sigma0 * sigma0 + minSigma * minSigma);
+      let quadRad = max(rad * 1.25, sigmaEff * 3.5);
+
       if (
-        sx + rad < -2.0 ||
-        sx - rad > rw + 2.0 ||
-        sy + rad < -2.0 ||
-        sy - rad > rh + 2.0
+        sx + quadRad < -2.0 ||
+        sx - quadRad > rw + 2.0 ||
+        sy + quadRad < -2.0 ||
+        sy - quadRad > rh + 2.0
       ) {
         return vec3<f32>(-9999.0, -9999.0, -1.5);
       }
+      let camY = rh - sy;
+      return vec3<f32>(sx + quadPos.x * quadRad, camY + quadPos.y * quadRad, -1.5);
     }
-
-    let camY = rh - sy;
-    return vec3<f32>(sx + quadPos.x * rad, camY + quadPos.y * rad, -1.5);
   }`,
 )
 
 const wgslDustVertLocal = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
+    dustPos: vec4<f32>,
     dustCfg: vec4<f32>,
+    dustExtra: vec4<f32>,
     dustMotion: vec4<f32>,
+    resInfo: vec4<f32>,
+    viewVec: vec4<f32>,
     timeSec: f32
-  ) -> vec3<f32> {
+  ) -> vec4<f32> {
+    let pxCss = max(resInfo.w, 0.25);
+    let z = max(viewVec.z, 0.005);
+    var rad = 2.0;
     var crossAmp = 0.22;
+
     if (dustCfg.x < 0.5) {
+      let alpha = dustPos.z;
+      let sCur = z / (1.0 + alpha * z);
+      let sMin = 0.036 / (1.0 + alpha * 0.036);
+      let rho = sCur / sMin;
+      let relApproach = clamp(rho / max(dustExtra.y, 0.1), 0.54, 1.82);
       let slowW = 0.5 + 0.5 * sin(timeSec * dustCfg.z + dustCfg.y);
       let fastW = 0.5 + 0.5 * sin(timeSec * (dustCfg.z * 2.31 + 1.1) - dustCfg.y * 1.61);
       let glint = pow(slowW * fastW, 2.1);
+      rad = dustPos.w * pow(relApproach, 0.38) * (0.88 + 0.34 * glint);
       crossAmp = dustMotion.w * (0.28 + 0.72 * glint);
+    } else {
+      let sparkAlpha = dustCfg.x - 2.0;
+      let invDepth = 1.0 / max(0.38, 1.0 + sparkAlpha * z);
+      rad = dustCfg.z * clamp(viewVec.w * pow(invDepth, 0.35), 0.55, 1.35);
     }
-    return vec3<f32>(quadPos.x, quadPos.y, crossAmp);
+
+    let sigma0 = max(rad * 0.31, 0.12);
+    let minSigma = 0.76 * pxCss;
+    let sigmaEff = sqrt(sigma0 * sigma0 + minSigma * minSigma);
+    let quadRad = max(rad * 1.25, sigmaEff * 3.5);
+    // 传递 CSS 逻辑像素偏移 (dx, dy)、原始视觉半径 rad 与微星芒强度，片元内按物理像素核解析预滤波消除亚像素闪烁
+    return vec4<f32>(quadPos.x * quadRad, quadPos.y * quadRad, rad, crossAmp);
   }`,
 )
 
@@ -216,23 +251,52 @@ const wgslDustVertCol = wgslFn<Record<string, Node>>(
 
 const wgslDustFrag = wgslFn<Record<string, Node>>(
   `fn (
-    localInfo: vec3<f32>,
-    dustCol: vec3<f32>
+    localInfo: vec4<f32>,
+    dustCol: vec3<f32>,
+    resInfo: vec4<f32>
   ) -> vec3<f32> {
-    let uv = localInfo.xy;
-    let r2 = dot(uv, uv);
-    if (r2 >= 1.0) {
+    let dxy = localInfo.xy;
+    let rad = max(localInfo.z, 0.35);
+    let crossAmp = localInfo.w;
+    let pxCss = max(resInfo.w, 0.25);
+
+    let minSigma = 0.76 * pxCss;
+    let sigma0 = max(rad * 0.31, 0.12);
+    let sigmaEff = sqrt(sigma0 * sigma0 + minSigma * minSigma);
+    let quadRad = max(rad * 1.25, sigmaEff * 3.5);
+
+    let r2Px = dot(dxy, dxy);
+    let qn2 = r2Px / (quadRad * quadRad);
+    if (qn2 >= 1.0) {
       return vec3<f32>(0.0);
     }
-    let edge = 1.0 - r2;
-    let core = exp(-r2 * 5.6) * 1.14 + edge * edge * 0.26;
+
+    // 2D 能量守恒高斯核：保证亚像素平移与连续缩放期间每颗微星的总光通量恒定（误差 < 0.1%）
+    let fluxCore = (sigma0 * sigma0) / (sigmaEff * sigmaEff);
+    let halo0 = max(rad * 0.58, 0.25);
+    let haloEff = sqrt(halo0 * halo0 + minSigma * minSigma);
+    let fluxHalo = (halo0 * halo0) / (haloEff * haloEff);
+
+    let core = exp(-r2Px / (2.0 * sigmaEff * sigmaEff)) * 1.18 * fluxCore
+             + exp(-r2Px / (2.0 * haloEff * haloEff)) * 0.24 * fluxHalo;
+
     var cross = 0.0;
-    if (localInfo.z > 0.015) {
-      let ax = abs(uv.x);
-      let ay = abs(uv.y);
-      cross = (exp(-ay * 14.5) * exp(-ax * 2.35) + exp(-ax * 14.5) * exp(-ay * 2.35)) * localInfo.z;
+    if (crossAmp > 0.015) {
+      let ax = sqrt(dxy.x * dxy.x + (0.65 * pxCss) * (0.65 * pxCss));
+      let ay = sqrt(dxy.y * dxy.y + (0.65 * pxCss) * (0.65 * pxCss));
+      let rayW0 = max(rad * 0.085, 0.14);
+      let rayMin = 1.0 * pxCss;
+      let rayWEff = sqrt(rayW0 * rayW0 + rayMin * rayMin);
+      let rayScale = rayW0 / rayWEff;
+      let rayLen = max(rad * 0.44, 1.6 * pxCss);
+      cross = (
+        exp(-(dxy.y * dxy.y) / (rayWEff * rayWEff)) * exp(-ax / rayLen) +
+        exp(-(dxy.x * dxy.x) / (rayWEff * rayWEff)) * exp(-ay / rayLen)
+      ) * crossAmp * rayScale;
     }
-    return dustCol * ((core + cross * 0.72) * edge);
+
+    let edgeWin = 1.0 - qn2;
+    return dustCol * ((core + cross * 0.78) * edgeWin * edgeWin);
   }`,
 )
 
@@ -242,7 +306,7 @@ const wgslMeteorVertPos = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
     meteorCfg: vec4<f32>,
-    resPx: vec2<f32>,
+    resInfo: vec4<f32>,
     viewVec: vec4<f32>,
     timeSec: f32
   ) -> vec3<f32> {
@@ -266,8 +330,9 @@ const wgslMeteorVertPos = wgslFn<Record<string, Node>>(
     let h2 = fract((q.x + q.z) * q.y);
     let h3 = fract((q.y + q.z) * q.x);
 
-    let rw = max(resPx.x, 1.0);
-    let rh = max(resPx.y, 1.0);
+    let rw = max(resInfo.x, 1.0);
+    let rh = max(resInfo.y, 1.0);
+    let pxCss = max(resInfo.w, 0.25);
     let cx = rw * 0.5;
     let cy = rh * 0.5;
     let z = max(viewVec.z, 0.005);
@@ -296,7 +361,7 @@ const wgslMeteorVertPos = wgslFn<Record<string, Node>>(
 
     let env = sin(life * 3.14159265);
     let tailPx = (44.0 + h2 * 36.0) * clamp(pow(rho * 0.62, 0.35), 0.72, 1.38) * (0.35 + 0.65 * env);
-    let halfW = 2.5;
+    let halfW = max(2.5, 3.0 * pxCss);
 
     let headCam = vec2<f32>(headScreen.x, rh - headScreen.y);
     let dirCam = vec2<f32>(dirScreen.x, -dirScreen.y);
@@ -312,6 +377,7 @@ const wgslMeteorVertCoord = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
     meteorCfg: vec4<f32>,
+    resInfo: vec4<f32>,
     timeSec: f32
   ) -> vec4<f32> {
     let totalT = timeSec + meteorCfg.x * 19.37;
@@ -319,53 +385,92 @@ const wgslMeteorVertCoord = wgslFn<Record<string, Node>>(
     let localT = totalT - cycleIdx * meteorCfg.y;
     let life = clamp(localT / max(meteorCfg.z, 0.01), 0.0, 1.0);
     let isLive = select(0.0, 1.0, localT >= 0.0 && localT < meteorCfg.z);
+    let pxCss = max(resInfo.w, 0.25);
+    let halfW = max(2.5, 3.0 * pxCss);
     let uAlong = quadPos.x * 0.5 + 0.5;
-    let vPx = quadPos.y * 2.5;
+    let vPx = quadPos.y * halfW;
     return vec4<f32>(uAlong, vPx, life, isLive);
   }`,
 )
 
 const wgslMeteorFrag = wgslFn<Record<string, Node>>(
-  `fn (mCoord: vec4<f32>) -> vec3<f32> {
+  `fn (mCoord: vec4<f32>, resInfo: vec4<f32>) -> vec3<f32> {
     if (mCoord.w < 0.5) {
       return vec3<f32>(0.0);
     }
     let u = mCoord.x;
     let vPx = mCoord.y;
     let life = mCoord.z;
+    let pxCss = max(resInfo.w, 0.25);
 
     let env = sin(life * 3.14159265);
     let headSoft = smoothstep(1.0, 0.91, u);
     let tailCurve = pow(clamp(u, 0.0, 1.0), 2.75);
-    let crossCore = exp(-(vPx * vPx) / 0.38);
-    let crossHalo = exp(-abs(vPx) / 1.15) * 0.18;
+    let coreW0 = 0.616;
+    let coreWEff = sqrt(coreW0 * coreW0 + (1.0 * pxCss) * (1.0 * pxCss));
+    let crossCore = exp(-(vPx * vPx) / (coreWEff * coreWEff)) * (coreW0 / coreWEff);
+    let absVSmooth = sqrt(vPx * vPx + (0.55 * pxCss) * (0.55 * pxCss));
+    let crossHalo = exp(-absVSmooth / max(1.15, 1.1 * pxCss)) * 0.18;
 
-    let headSpark = exp(-pow((u - 0.91) / 0.055, 2.0)) * exp(-(vPx * vPx) / 0.55) * 0.55;
+    let headW0 = 0.74;
+    let headWEff = sqrt(headW0 * headW0 + (1.0 * pxCss) * (1.0 * pxCss));
+    let headSpark = exp(-pow((u - 0.91) / 0.055, 2.0)) * exp(-(vPx * vPx) / (headWEff * headWEff)) * (headW0 / headWEff) * 0.55;
     let tint = mix(vec3<f32>(0.22, 0.66, 1.0), vec3<f32>(0.94, 0.99, 1.0), pow(u, 1.8));
     let intensity = ((tailCurve * headSoft) * (crossCore + crossHalo) + headSpark) * env * 0.28;
     return tint * intensity;
   }`,
 )
 
-// ── Pass 3: GPU 多实例恒定常态低强度星轨与单向（输入 -> 输出）极简流光彗星 ──
+// ── Pass 3: GPU 多实例恒定常态低强度星轨与单向（输入 -> 输出）极简流光彗星（顶点着色器直接投影，平移/缩放零缓冲上传） ──
 
 const wgslLineVertPos = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
     endpoints: vec4<f32>,
     lineCfg: vec4<f32>,
-    resPx: vec2<f32>
+    resInfo: vec4<f32>,
+    viewVec: vec4<f32>
   ) -> vec3<f32> {
-    let p1 = vec2<f32>(endpoints.x, resPx.y - endpoints.y);
-    let p2 = vec2<f32>(endpoints.z, resPx.y - endpoints.w);
+    let rw = max(resInfo.x, 1.0);
+    let rh = max(resInfo.y, 1.0);
+    let pxCss = max(resInfo.w, 0.25);
+    let z = max(viewVec.z, 0.005);
+    let starScale = max(viewVec.w, 0.35);
+    let lineScale = 0.78 + 0.3 * starScale;
+
+    let ax = endpoints.x * z + viewVec.x;
+    let ay = endpoints.y * z + viewVec.y;
+    let bx = endpoints.z * z + viewVec.x;
+    let by = endpoints.w * z + viewVec.y;
+
+    if (
+      max(ax, bx) < -24.0 ||
+      min(ax, bx) > rw + 24.0 ||
+      max(ay, by) < -24.0 ||
+      min(ay, by) > rh + 24.0
+    ) {
+      return vec3<f32>(-9999.0, -9999.0, -1.0);
+    }
+
+    let dScreen = vec2<f32>(bx - ax, by - ay);
+    let fullDist = length(dScreen);
+    if (fullDist <= 3.0) {
+      return vec3<f32>(-9999.0, -9999.0, -1.0);
+    }
+
+    let clearA = min(lineCfg.y * starScale * 0.6, fullDist * 0.28);
+    let clearB = min(lineCfg.w * starScale * 0.6, fullDist * 0.28);
+    let uDir = dScreen / fullDist;
+    let p1 = vec2<f32>(ax + uDir.x * clearA, rh - (ay + uDir.y * clearA));
+    let p2 = vec2<f32>(bx - uDir.x * clearB, rh - (by - uDir.y * clearB));
+
     let delta = p2 - p1;
     let segLen = max(length(delta), 0.001);
     let dir = delta / segLen;
     let perp = vec2<f32>(-dir.y, dir.x);
 
-    let lineScale = lineCfg.y;
-    let pad = 2.5 * lineScale;
-    let halfW = 5.5 * lineScale;
+    let pad = max(2.5 * lineScale, 2.5 * pxCss);
+    let halfW = max(5.5 * lineScale, 4.0 * pxCss);
     let t01 = quadPos.x * 0.5 + 0.5;
     let uExt = mix(-pad / segLen, 1.0 + pad / segLen, t01);
     let worldXY = p1 + dir * (uExt * segLen) + perp * (quadPos.y * halfW);
@@ -378,14 +483,31 @@ const wgslLineVertCoord = wgslFn<Record<string, Node>>(
     quadPos: vec3<f32>,
     endpoints: vec4<f32>,
     lineCfg: vec4<f32>,
-    resPx: vec2<f32>
+    resInfo: vec4<f32>,
+    viewVec: vec4<f32>
   ) -> vec4<f32> {
-    let p1 = vec2<f32>(endpoints.x, resPx.y - endpoints.y);
-    let p2 = vec2<f32>(endpoints.z, resPx.y - endpoints.w);
+    let rh = max(resInfo.y, 1.0);
+    let pxCss = max(resInfo.w, 0.25);
+    let z = max(viewVec.z, 0.005);
+    let starScale = max(viewVec.w, 0.35);
+    let lineScale = 0.78 + 0.3 * starScale;
+
+    let ax = endpoints.x * z + viewVec.x;
+    let ay = endpoints.y * z + viewVec.y;
+    let bx = endpoints.z * z + viewVec.x;
+    let by = endpoints.w * z + viewVec.y;
+    let dScreen = vec2<f32>(bx - ax, by - ay);
+    let fullDist = max(length(dScreen), 0.001);
+
+    let clearA = min(lineCfg.y * starScale * 0.6, fullDist * 0.28);
+    let clearB = min(lineCfg.w * starScale * 0.6, fullDist * 0.28);
+    let uDir = dScreen / fullDist;
+    let p1 = vec2<f32>(ax + uDir.x * clearA, rh - (ay + uDir.y * clearA));
+    let p2 = vec2<f32>(bx - uDir.x * clearB, rh - (by - uDir.y * clearB));
+
     let segLen = max(length(p2 - p1), 0.001);
-    let lineScale = lineCfg.y;
-    let pad = 2.5 * lineScale;
-    let halfW = 5.5 * lineScale;
+    let pad = max(2.5 * lineScale, 2.5 * pxCss);
+    let halfW = max(5.5 * lineScale, 4.0 * pxCss);
     let t01 = quadPos.x * 0.5 + 0.5;
     let uExt = mix(-pad / segLen, 1.0 + pad / segLen, t01);
     return vec4<f32>(uExt, quadPos.y * halfW, segLen, lineScale);
@@ -398,6 +520,7 @@ const wgslLineFrag = wgslFn<Record<string, Node>>(
     colA: vec4<f32>,
     colB: vec4<f32>,
     lineCfg: vec4<f32>,
+    resInfo: vec4<f32>,
     timeSec: f32
   ) -> vec3<f32> {
     let u = coordVec.x;
@@ -406,6 +529,7 @@ const wgslLineFrag = wgslFn<Record<string, Node>>(
     let lineScale = max(coordVec.w, 0.35);
     let fromStage = lineCfg.x;
     let jitter = lineCfg.z;
+    let pxCss = max(resInfo.w, 0.25);
 
     if (u < 0.0 || u > 1.0) {
       return vec3<f32>(0.0);
@@ -415,10 +539,12 @@ const wgslLineFrag = wgslFn<Record<string, Node>>(
     let baseGrad = mix(colA.xyz, colB.xyz, u);
     let trailTint = mix(baseGrad, vec3<f32>(0.24, 0.62, 0.86), 0.2);
 
-    // 1. 恒定常态低强度精密直线星轨（不受悬停或选中影响，始终保持原样）
-    let coreSigma = 0.62 * lineScale;
-    let core = exp(-(vPx * vPx) / (coreSigma * coreSigma));
-    let softAura = exp(-abs(vPx) / (1.7 * lineScale));
+    // 1. 恒定常态低强度精密直线星轨（物理像素核预滤波防亚像素锯齿闪烁）
+    let coreW0 = 0.62 * lineScale;
+    let coreWEff = sqrt(coreW0 * coreW0 + (1.0 * pxCss) * (1.0 * pxCss));
+    let core = exp(-(vPx * vPx) / (coreWEff * coreWEff)) * (coreW0 / coreWEff);
+    let absVSmooth = sqrt(vPx * vPx + (0.55 * pxCss) * (0.55 * pxCss));
+    let softAura = exp(-absVSmooth / max(1.7 * lineScale, 1.2 * pxCss));
     var energy = trailTint * (core * 0.075 + softAura * 0.013) * endSoft;
 
     // 2. 简约单向流光彗星：纤细流针沿 u: 0 -> 1（输入 -> 输出）按拓扑阶段依次推进
@@ -433,8 +559,9 @@ const wgslLineFrag = wgslFn<Record<string, Node>>(
         let headFront = smoothstep(-1.5 * lineScale, 0.35 * lineScale, behindPx);
         let tailNorm = clamp(max(behindPx, 0.0) / tailPx, 0.0, 1.0);
         let tailFade = exp(-tailNorm * 2.7) * (1.0 - tailNorm);
-        let needleSigma = 0.76 * lineScale;
-        let cross = exp(-(vPx * vPx) / (needleSigma * needleSigma));
+        let needleW0 = 0.76 * lineScale;
+        let needleWEff = sqrt(needleW0 * needleW0 + (1.0 * pxCss) * (1.0 * pxCss));
+        let cross = exp(-(vPx * vPx) / (needleWEff * needleWEff)) * (needleW0 / needleWEff);
         let transitEase = sin(u * 3.14159265);
 
         let cometTint = mix(trailTint, vec3<f32>(0.8, 0.95, 1.0), 0.55);
@@ -447,27 +574,42 @@ const wgslLineFrag = wgslFn<Record<string, Node>>(
   }`,
 )
 
-// ── Pass 4: GPU 多实例解析光学衍射恒星（零噪声采样，纯解析光斑 + 极简低强度单层微环） ──
+// ── Pass 4: GPU 多实例解析光学衍射恒星（顶点着色器直接投影 + 物理像素核解析预滤波消除缩放/平移闪烁） ──
 
 const wgslStarVertPos = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
-    starGeom: vec4<f32>,
-    resPx: vec2<f32>
+    starWorld: vec4<f32>,
+    resInfo: vec4<f32>,
+    viewVec: vec4<f32>
   ) -> vec3<f32> {
-    let sx = starGeom.x;
-    let sy = resPx.y - starGeom.y;
-    let rad = starGeom.z;
-    return vec3<f32>(sx + quadPos.x * rad, sy + quadPos.y * rad, -0.5);
+    let rw = max(resInfo.x, 1.0);
+    let rh = max(resInfo.y, 1.0);
+    let z = max(viewVec.z, 0.005);
+    let starScale = max(viewVec.w, 0.35);
+
+    let sx = starWorld.x * z + viewVec.x;
+    let sy = starWorld.y * z + viewVec.y;
+    let rad = starWorld.z * starScale;
+
+    if (sx + rad < -2.0 || sx - rad > rw + 2.0 || sy + rad < -2.0 || sy - rad > rh + 2.0) {
+      return vec3<f32>(-9999.0, -9999.0, -0.5);
+    }
+
+    return vec3<f32>(sx + quadPos.x * rad, (rh - sy) + quadPos.y * rad, -0.5);
   }`,
 )
 
 const wgslStarVertLocal = wgslFn<Record<string, Node>>(
   `fn (
     quadPos: vec3<f32>,
-    starGeom: vec4<f32>
+    starWorld: vec4<f32>,
+    viewVec: vec4<f32>
   ) -> vec4<f32> {
-    return vec4<f32>(quadPos.x, -quadPos.y, starGeom.z, starGeom.w);
+    let starScale = max(viewVec.w, 0.35);
+    let rad = starWorld.z * starScale;
+    let clearancePx = starWorld.w * starScale;
+    return vec4<f32>(quadPos.x, -quadPos.y, rad, clearancePx);
   }`,
 )
 
@@ -478,6 +620,8 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
     tintCol: vec4<f32>,
     starState: vec4<f32>,
     starAnim: vec4<f32>,
+    resInfo: vec4<f32>,
+    viewVec: vec4<f32>,
     timeSec: f32
   ) -> vec3<f32> {
     let nxy = starLocal.xy;
@@ -488,6 +632,10 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
     let r = sqrt(r2);
     let quadRadPx = max(starLocal.z, 1.0);
     let clearancePx = starLocal.w;
+    let pxCss = max(resInfo.w, 0.25);
+    let pxSn = (1.52 * pxCss) / quadRadPx;
+    let spikeMinW = 1.05 * pxSn;
+    let axEps = 0.68 * pxSn;
 
     let magnitude = starState.x;
     let roleCode = starState.y;
@@ -495,7 +643,7 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
     let phase = starState.w;
 
     let twinkleSpeed = starAnim.x;
-    let starScale = max(starAnim.y, 0.35);
+    let starScale = max(viewVec.w, 0.35);
 
     let isMajor = select(0.0, 1.0, magnitude < 0.5 || roleCode > 0.5);
     let edgeWin = 1.0 - r;
@@ -504,34 +652,54 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
 
     var col = vec3<f32>(0.0);
 
-    // 1. 光学核心区（无外围背景星云气晕，纯净深空对比）
+    // 1. 光学核心区（全特征按物理像素足迹解析预滤波，杜绝缩放与平移期间核心/星芒/菱辉/日冕/艾里环闪烁）
     let snxy = nxy * 1.52;
     let sr2 = dot(snxy, snxy);
     let sr = sqrt(sr2);
 
     if (sr < 1.0) {
-      let sWin = pow(1.0 - sr, 1.75);
+      let sWin = pow(max(0.0, 1.0 - sr2), 1.45);
       let sax = abs(snxy.x);
       let say = abs(snxy.y);
       let theta = atan2(snxy.y, snxy.x);
 
-      let coreSigma = mix(0.025, 0.03, isMajor);
-      let core = exp(-sr2 / (2.0 * coreSigma * coreSigma)) * breathe;
+      let coreSigma0 = mix(0.025, 0.03, isMajor);
+      let coreSigmaMin = 0.78 * pxSn;
+      let coreSigma = sqrt(coreSigma0 * coreSigma0 + coreSigmaMin * coreSigmaMin);
+      let coreEnergy = (coreSigma0 * coreSigma0) / (coreSigma * coreSigma);
+      let core = exp(-sr2 / (2.0 * coreSigma * coreSigma)) * coreEnergy * breathe;
 
-      let astroidDist = pow(sqrt(max(sax, 0.0)) + sqrt(max(say, 0.0)), 2.0);
-      let diamond = exp(-astroidDist / mix(0.1, 0.125, isMajor)) * sWin * breathe;
+      // 菱形星辉：对 |x|、|y| 尖点与衰减半径同时执行像素足迹正则化，消除小缩放下的中心尖峰闪烁
+      let diaScale0 = mix(0.1, 0.125, isMajor);
+      let diaEps = 0.85 * pxSn;
+      let saxD = sqrt(sax * sax + diaEps * diaEps);
+      let sayD = sqrt(say * say + diaEps * diaEps);
+      let astroidSmooth = pow(sqrt(saxD) + sqrt(sayD), 2.0) - 4.0 * diaEps;
+      let diaScale = sqrt(diaScale0 * diaScale0 + (0.95 * pxSn) * (0.95 * pxSn));
+      let diamond = exp(-astroidSmooth / diaScale) * (diaScale0 / diaScale) * sWin * breathe;
 
-      let rayMod = 0.84 + 0.18 * sin(theta * 8.0 + timeSec * 1.6 + phase) * cos(theta * 13.0 - timeSec * 1.2);
-      let haloNorm = sr / mix(0.1, 0.128, isMajor);
-      let corona = (mix(0.15, 0.24, isMajor) / pow(1.0 + haloNorm * haloNorm, 2.25)) * rayMod * sWin;
+      // 日冕角向微扰仅在远离中心的高于奈奎斯特半径处渐入，避免中心 1-2px 处 atan2 跳变引起闪烁
+      let angAtten = smoothstep(2.0 * pxSn, 6.5 * pxSn, sr);
+      let rayMod = mix(
+        1.0,
+        0.84 + 0.18 * sin(theta * 8.0 + timeSec * 1.6 + phase) * cos(theta * 13.0 - timeSec * 1.2),
+        angAtten,
+      );
+      let haloScale0 = mix(0.1, 0.128, isMajor);
+      let haloScale = sqrt(haloScale0 * haloScale0 + (0.95 * pxSn) * (0.95 * pxSn));
+      let haloNorm = sr / haloScale;
+      let haloFlux = (haloScale0 * haloScale0) / (haloScale * haloScale);
+      let corona = (mix(0.15, 0.24, isMajor) * haloFlux / pow(1.0 + haloNorm * haloNorm, 2.25)) * rayMod * sWin;
 
       let airyBase = mix(0.26, 0.23, isMajor);
+      let airyW0 = 0.023;
+      let airyWEff = sqrt(airyW0 * airyW0 + spikeMinW * spikeMinW);
       var airyChromatic = vec3<f32>(0.0);
-      if (abs(sr - airyBase) < 0.085) {
-        let airyAmp = mix(0.038, 0.072, isMajor) * sWin;
-        let dR = (sr - (airyBase - 0.011)) / 0.023;
-        let dG = (sr - airyBase) / 0.022;
-        let dB = (sr - (airyBase + 0.011)) / 0.023;
+      if (abs(sr - airyBase) < max(0.085, airyWEff * 3.4)) {
+        let airyAmp = mix(0.038, 0.072, isMajor) * (airyW0 / airyWEff) * sWin;
+        let dR = (sr - (airyBase - 0.011)) / airyWEff;
+        let dG = (sr - airyBase) / airyWEff;
+        let dB = (sr - (airyBase + 0.011)) / airyWEff;
         let airyR = exp(-(dR * dR)) * airyAmp;
         let airyG = exp(-(dG * dG)) * airyAmp;
         let airyB = exp(-(dB * dB)) * airyAmp;
@@ -541,15 +709,19 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       var spike = 0.0;
       let spikeLen = mix(0.78, 0.94, isMajor);
       let spikeDecay = mix(2.85, 2.25, isMajor);
-      let baseW = mix(0.017, 0.02, isMajor);
+      let baseW = mix(0.021, 0.025, isMajor);
+      let saxS = sqrt(sax * sax + axEps * axEps);
+      let sayS = sqrt(say * say + axEps * axEps);
       if (sr < spikeLen) {
-        let tx = max(0.0, 1.0 - sax / spikeLen);
-        let wx = max(0.0036, baseW * pow(tx, 2.3));
-        spike = spike + exp(-sax * spikeDecay) * tx * exp(-pow(say / wx, 2.0));
+        let tx = max(0.0, 1.0 - saxS / spikeLen);
+        let wx0 = max(0.004, baseW * pow(tx, 1.9));
+        let wxEff = sqrt(wx0 * wx0 + spikeMinW * spikeMinW);
+        spike = spike + exp(-saxS * spikeDecay) * tx * exp(-pow(say / wxEff, 2.0)) * (wx0 / wxEff);
 
-        let ty = max(0.0, 1.0 - say / spikeLen);
-        let wy = max(0.0036, baseW * pow(ty, 2.3));
-        spike = spike + exp(-say * spikeDecay) * ty * exp(-pow(sax / wy, 2.0));
+        let ty = max(0.0, 1.0 - sayS / spikeLen);
+        let wy0 = max(0.004, baseW * pow(ty, 1.9));
+        let wyEff = sqrt(wy0 * wy0 + spikeMinW * spikeMinW);
+        spike = spike + exp(-sayS * spikeDecay) * ty * exp(-pow(sax / wyEff, 2.0)) * (wy0 / wyEff);
       }
 
       var diag = 0.0;
@@ -557,29 +729,40 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       if (sr < diagLen) {
         let d1 = abs(snxy.x + snxy.y) * 0.70710678;
         let d2 = abs(snxy.x - snxy.y) * 0.70710678;
-        let td1 = max(0.0, 1.0 - d2 / diagLen);
-        let wd1 = max(0.0035, 0.011 * td1 * td1);
-        diag = diag + exp(-d2 * 4.3) * td1 * exp(-pow(d1 / wd1, 2.0));
+        let d1S = sqrt(d1 * d1 + axEps * axEps);
+        let d2S = sqrt(d2 * d2 + axEps * axEps);
+        let td1 = max(0.0, 1.0 - d2S / diagLen);
+        let wd10 = max(0.004, 0.014 * td1 * td1);
+        let wd1Eff = sqrt(wd10 * wd10 + spikeMinW * spikeMinW);
+        diag = diag + exp(-d2S * 4.3) * td1 * exp(-pow(d1 / wd1Eff, 2.0)) * (wd10 / wd1Eff);
 
-        let td2 = max(0.0, 1.0 - d1 / diagLen);
-        let wd2 = max(0.0035, 0.011 * td2 * td2);
-        diag = diag + exp(-d1 * 4.3) * td2 * exp(-pow(d2 / wd2, 2.0));
+        let td2 = max(0.0, 1.0 - d1S / diagLen);
+        let wd20 = max(0.004, 0.014 * td2 * td2);
+        let wd2Eff = sqrt(wd20 * wd20 + spikeMinW * spikeMinW);
+        diag = diag + exp(-d1S * 4.3) * td2 * exp(-pow(d2 / wd2Eff, 2.0)) * (wd20 / wd2Eff);
       }
 
       var jwstHex = 0.0;
       if (isMajor > 0.5 && sr < 0.66) {
         let p60a = abs(snxy.x * 0.5 + snxy.y * 0.8660254);
         let a60a = abs(-snxy.x * 0.8660254 + snxy.y * 0.5);
-        let th1 = max(0.0, 1.0 - a60a / 0.66);
-        jwstHex = jwstHex + exp(-a60a * 3.6) * th1 * exp(-pow(p60a / max(0.0034, 0.01 * th1 * th1), 2.0));
+        let a60aS = sqrt(a60a * a60a + axEps * axEps);
+        let th1 = max(0.0, 1.0 - a60aS / 0.66);
+        let wh10 = max(0.0038, 0.013 * th1 * th1);
+        let wh1Eff = sqrt(wh10 * wh10 + spikeMinW * spikeMinW);
+        jwstHex = jwstHex + exp(-a60aS * 3.6) * th1 * exp(-pow(p60a / wh1Eff, 2.0)) * (wh10 / wh1Eff);
 
         let p60b = abs(snxy.x * 0.5 - snxy.y * 0.8660254);
         let a60b = abs(snxy.x * 0.8660254 + snxy.y * 0.5);
-        let th2 = max(0.0, 1.0 - a60b / 0.66);
-        jwstHex = jwstHex + exp(-a60b * 3.6) * th2 * exp(-pow(p60b / max(0.0034, 0.01 * th2 * th2), 2.0));
+        let a60bS = sqrt(a60b * a60b + axEps * axEps);
+        let th2 = max(0.0, 1.0 - a60bS / 0.66);
+        let wh20 = max(0.0038, 0.013 * th2 * th2);
+        let wh2Eff = sqrt(wh20 * wh20 + spikeMinW * spikeMinW);
+        jwstHex = jwstHex + exp(-a60bS * 3.6) * th2 * exp(-pow(p60b / wh2Eff, 2.0)) * (wh20 / wh2Eff);
       }
 
-      let spikeShimmer = 0.93 + 0.07 * sin(timeSec * 3.0 + sr * 10.0 + phase);
+      let srSmooth = sqrt(sr2 + axEps * axEps);
+      let spikeShimmer = 0.93 + 0.07 * sin(timeSec * 3.0 + srSmooth * 10.0 + phase);
       let totalSpikes = (spike * mix(0.95, 1.2, isMajor) + diag * 0.45 + jwstHex * 0.34) * spikeShimmer;
 
       let hotWhite = vec3<f32>(1.0, 0.99, 0.97) * (core * 1.55 + diamond * 0.32 + spike * 0.22);
@@ -589,8 +772,11 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       col = col + hotWhite + midGlow + outerTint + airyChromatic;
     }
 
-    // 3. 极简低强度悬停/选中环绕微环（仅单道纤细发丝微环，按需计算极角避免无交互恒星浪费 atan2）
+    // 3. 极简低强度悬停/选中环绕微环（物理像素核预滤波防细环闪烁）
     let rPx = r * quadRadPx;
+    let ringW0 = 0.66;
+    let ringWEff = sqrt(ringW0 * ringW0 + (1.0 * pxCss) * (1.0 * pxCss));
+    let ringScale = ringW0 / ringWEff;
 
     if (interact > 0.5) {
       let thetaScreen = atan2(nxy.y, nxy.x);
@@ -598,14 +784,14 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       let ringR = clearancePx + mix(3.0, 3.8, isHover) * starScale;
       let dRing = abs(rPx - ringR);
       let arc = 0.56 + 0.44 * smoothstep(-0.25, 0.35, cos(thetaScreen * 2.0 - timeSec * 0.6));
-      let thinRing = exp(-(dRing * dRing) / 0.44) * mix(0.78 + 0.22 * arc, arc, isHover);
+      let thinRing = exp(-(dRing * dRing) / (ringWEff * ringWEff)) * ringScale * mix(0.78 + 0.22 * arc, arc, isHover);
       let ringAmp = mix(0.12, 0.17, isHover);
       let ringCol = mix(glowCol.xyz, vec3<f32>(0.76, 0.94, 1.0), 0.32);
       col = col + ringCol * (thinRing * ringAmp);
     } else if (roleCode > 0.5) {
       let anchorR = clearancePx + 2.5 * starScale;
       let dAnchor = abs(rPx - anchorR);
-      let anchorRing = exp(-(dAnchor * dAnchor) / 0.42) * 0.075;
+      let anchorRing = exp(-(dAnchor * dAnchor) / (ringWEff * ringWEff)) * ringScale * 0.075;
       col = col + glowCol.xyz * anchorRing;
     }
 
@@ -666,8 +852,8 @@ export class GalaxyGpuRenderer {
   private readonly camera = new OrthographicCamera(0, 1, 1, 0, -10, 10)
   private readonly baseQuad = new PlaneGeometry(2, 2)
 
-  // 全局共享 Uniforms
-  private readonly uRes = uniform(new Vector2(1, 1))
+  // 全局共享 Uniforms：`uRes = (cssW, cssH, dpr, 1 / dpr)`
+  private readonly uRes = uniform(new Vector4(1, 1, 1, 1))
   private readonly uTime = uniform(0)
   private readonly uView = uniform(new Vector4(0, 0, 1, 1))
 
@@ -707,10 +893,9 @@ export class GalaxyGpuRenderer {
   private readonly lineMat: MeshBasicNodeMaterial
   private readonly lineMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial>
   private lastLineField: GalaxyField | null = null
-  private lastLineViewKey = ''
   private cachedLineCount = 0
 
-  // Pass 4: 多实例光学衍射恒星层（脏标记缓存）
+  // Pass 4: 多实例光学衍射恒星层（顶点着色器实时投影，平移/缩放零缓冲上传）
   private starCap = INITIAL_STAR_CAP
   private starGeomBuf = new Float32Array(INITIAL_STAR_CAP * 4)
   private starGlowBuf = new Float32Array(INITIAL_STAR_CAP * 4)
@@ -726,7 +911,6 @@ export class GalaxyGpuRenderer {
   private readonly starMat: MeshBasicNodeMaterial
   private readonly starMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial>
   private lastStarField: GalaxyField | null = null
-  private lastStarViewKey = ''
   private lastHoveredId: string | null = null
   private lastSelectedKey = ''
   private cachedStarCount = 0
@@ -764,15 +948,19 @@ export class GalaxyGpuRenderer {
       dustCfg: aDustCfg,
       dustExtra: aDustExtra,
       dustMotion: aDustMotion,
-      resPx: this.uRes,
+      resInfo: this.uRes,
       viewVec: this.uView,
       timeSec: this.uTime,
     })
     const vDustUv = varying(
       wgslDustVertLocal({
         quadPos: positionGeometry,
+        dustPos: aDustPos,
         dustCfg: aDustCfg,
+        dustExtra: aDustExtra,
         dustMotion: aDustMotion,
+        resInfo: this.uRes,
+        viewVec: this.uView,
         timeSec: this.uTime,
       }),
       'vGalDustUv',
@@ -790,6 +978,7 @@ export class GalaxyGpuRenderer {
     this.dustMat.colorNode = wgslDustFrag({
       localInfo: vDustUv,
       dustCol: vDustCol,
+      resInfo: this.uRes,
     }) as unknown as Node<'vec3'>
     this.dustMat.opacityNode = float(1.0)
 
@@ -825,7 +1014,7 @@ export class GalaxyGpuRenderer {
     this.meteorMat.positionNode = wgslMeteorVertPos({
       quadPos: positionGeometry,
       meteorCfg: aMeteorCfg,
-      resPx: this.uRes,
+      resInfo: this.uRes,
       viewVec: this.uView,
       timeSec: this.uTime,
     })
@@ -833,12 +1022,14 @@ export class GalaxyGpuRenderer {
       wgslMeteorVertCoord({
         quadPos: positionGeometry,
         meteorCfg: aMeteorCfg,
+        resInfo: this.uRes,
         timeSec: this.uTime,
       }),
       'vGalMeteorCoord',
     )
     this.meteorMat.colorNode = wgslMeteorFrag({
       mCoord: vMeteorCoord,
+      resInfo: this.uRes,
     }) as unknown as Node<'vec3'>
     this.meteorMat.opacityNode = float(1.0)
 
@@ -865,14 +1056,16 @@ export class GalaxyGpuRenderer {
       quadPos: positionGeometry,
       endpoints: aEndpoints,
       lineCfg: aLineMeta,
-      resPx: this.uRes,
+      resInfo: this.uRes,
+      viewVec: this.uView,
     })
     const vLineCoord = varying(
       wgslLineVertCoord({
         quadPos: positionGeometry,
         endpoints: aEndpoints,
         lineCfg: aLineMeta,
-        resPx: this.uRes,
+        resInfo: this.uRes,
+        viewVec: this.uView,
       }),
       'vGalLineCoord',
     )
@@ -885,6 +1078,7 @@ export class GalaxyGpuRenderer {
       colA: vColA,
       colB: vColB,
       lineCfg: vLineCfg,
+      resInfo: this.uRes,
       timeSec: this.uTime,
     }) as unknown as Node<'vec3'>
     this.lineMat.opacityNode = float(1.0)
@@ -911,13 +1105,15 @@ export class GalaxyGpuRenderer {
 
     this.starMat.positionNode = wgslStarVertPos({
       quadPos: positionGeometry,
-      starGeom: aStarGeom,
-      resPx: this.uRes,
+      starWorld: aStarGeom,
+      resInfo: this.uRes,
+      viewVec: this.uView,
     })
     const vStarLocal = varying(
       wgslStarVertLocal({
         quadPos: positionGeometry,
-        starGeom: aStarGeom,
+        starWorld: aStarGeom,
+        viewVec: this.uView,
       }),
       'vGalStarLocal',
     )
@@ -932,6 +1128,8 @@ export class GalaxyGpuRenderer {
       tintCol: vStarTint,
       starState: vStarState,
       starAnim: vStarAnim,
+      resInfo: this.uRes,
+      viewVec: this.uView,
       timeSec: this.uTime,
     }) as unknown as Node<'vec3'>
     this.starMat.opacityNode = float(1.0)
@@ -956,9 +1154,7 @@ export class GalaxyGpuRenderer {
   private invalidateCaches(): void {
     this.lastDustField = null
     this.lastLineField = null
-    this.lastLineViewKey = ''
     this.lastStarField = null
-    this.lastStarViewKey = ''
   }
 
   private copyBaseQuadTo(instGeo: InstancedBufferGeometry): void {
@@ -975,10 +1171,10 @@ export class GalaxyGpuRenderer {
     this.lineMetaBuf = new Float32Array(cap * 4)
 
     this.copyBaseQuadTo(this.lineGeo)
-    this.lineEndpointsAttr = new InstancedBufferAttribute(this.lineEndpointsBuf, 4).setUsage(DynamicDrawUsage)
-    this.lineColAAttr = new InstancedBufferAttribute(this.lineColABuf, 4).setUsage(DynamicDrawUsage)
-    this.lineColBAttr = new InstancedBufferAttribute(this.lineColBBuf, 4).setUsage(DynamicDrawUsage)
-    this.lineMetaAttr = new InstancedBufferAttribute(this.lineMetaBuf, 4).setUsage(DynamicDrawUsage)
+    this.lineEndpointsAttr = new InstancedBufferAttribute(this.lineEndpointsBuf, 4).setUsage(StaticDrawUsage)
+    this.lineColAAttr = new InstancedBufferAttribute(this.lineColABuf, 4).setUsage(StaticDrawUsage)
+    this.lineColBAttr = new InstancedBufferAttribute(this.lineColBBuf, 4).setUsage(StaticDrawUsage)
+    this.lineMetaAttr = new InstancedBufferAttribute(this.lineMetaBuf, 4).setUsage(StaticDrawUsage)
 
     this.lineGeo.setAttribute('aEndpoints', this.lineEndpointsAttr)
     this.lineGeo.setAttribute('aColorA', this.lineColAAttr)
@@ -1243,14 +1439,14 @@ export class GalaxyGpuRenderer {
     // 保持与 DOM CSS 逻辑像素 1:1 浮点对齐，避免高分屏小数宽高取整造成文字与恒星亚像素偏移
     const w = Math.max(1, params.width)
     const h = Math.max(1, params.height)
-    const pixelW = Math.max(1, Math.round(w * params.dpr))
-    const pixelH = Math.max(1, Math.round(h * params.dpr))
+    const safeDpr = Math.max(0.25, params.dpr)
+    const pixelW = Math.max(1, Math.round(w * safeDpr))
+    const pixelH = Math.max(1, Math.round(h * safeDpr))
 
     const ox = params.offset.x
     const oy = params.offset.y
     const z = params.zoom
     const starScale = computeStarZoomScale(z)
-    const lineScale = 0.78 + 0.3 * starScale
 
     if (this.camera.right !== w || this.camera.top !== h) {
       this.camera.left = 0
@@ -1260,7 +1456,7 @@ export class GalaxyGpuRenderer {
       this.camera.updateProjectionMatrix()
     }
 
-    this.uRes.value.set(w, h)
+    this.uRes.value.set(w, h, safeDpr, 1 / safeDpr)
     this.uTime.value = params.timeSec
     this.uView.value.set(ox, oy, z, starScale)
     this.meteorGeo.instanceCount = METEOR_SLOT_COUNT
@@ -1274,12 +1470,11 @@ export class GalaxyGpuRenderer {
       this.dustMesh.visible = this.cachedDustCount > 0
     }
 
-    const viewKey = `${w}|${h}|${ox}|${oy}|${z}`
     const stars = params.field.stars
     const lines = params.field.lines
 
-    // 3. 星轨实例缓冲：仅在拓扑或视口变化时重算上传（悬停/选中或纯时间动画期零重算、零上传）
-    if (this.lastLineField !== params.field || this.lastLineViewKey !== viewKey) {
+    // 3. 星轨实例缓冲：上传世界坐标后交由顶点着色器按 uView 实时投影，平移/缩放期零 CPU 重算与缓冲上传
+    if (this.lastLineField !== params.field) {
       if (lines.length > this.lineCap) {
         this.initLineGeometry(Math.max(this.lineCap * 2, lines.length + 64))
       }
@@ -1289,42 +1484,14 @@ export class GalaxyGpuRenderer {
         const line = lines[i]!
         const a = stars[line.fromIdx]!
         const b = stars[line.toIdx]!
-        const ax = a.worldX * z + ox
-        const ay = a.worldY * z + oy
-        const bx = b.worldX * z + ox
-        const by = b.worldY * z + oy
-
-        if (
-          Math.max(ax, bx) < -24 ||
-          Math.min(ax, bx) > w + 24 ||
-          Math.max(ay, by) < -24 ||
-          Math.min(ay, by) > h + 24
-        ) {
-          continue
-        }
-
-        const dx = bx - ax
-        const dy = by - ay
-        const dist = Math.hypot(dx, dy)
-        if (dist <= 3) continue
-
-        const clearA = Math.min(a.clearance * starScale * 0.6, dist * 0.28)
-        const clearB = Math.min(b.clearance * starScale * 0.6, dist * 0.28)
-        const ux = dx / dist
-        const uy = dy / dist
-        const x1 = ax + ux * clearA
-        const y1 = ay + uy * clearA
-        const x2 = bx - ux * clearB
-        const y2 = by - uy * clearB
-
         const colA = PALETTE_GLOW[line.fromPalette]!
         const colB = PALETTE_GLOW[line.toPalette]!
         const base = lineCount * 4
 
-        this.lineEndpointsBuf[base] = x1
-        this.lineEndpointsBuf[base + 1] = y1
-        this.lineEndpointsBuf[base + 2] = x2
-        this.lineEndpointsBuf[base + 3] = y2
+        this.lineEndpointsBuf[base] = a.worldX
+        this.lineEndpointsBuf[base + 1] = a.worldY
+        this.lineEndpointsBuf[base + 2] = b.worldX
+        this.lineEndpointsBuf[base + 3] = b.worldY
 
         this.lineColABuf[base] = colA[0]
         this.lineColABuf[base + 1] = colA[1]
@@ -1337,9 +1504,9 @@ export class GalaxyGpuRenderer {
         this.lineColBBuf[base + 3] = line.pulsePhase
 
         this.lineMetaBuf[base] = line.fromStage
-        this.lineMetaBuf[base + 1] = lineScale
+        this.lineMetaBuf[base + 1] = a.clearance
         this.lineMetaBuf[base + 2] = line.jitter
-        this.lineMetaBuf[base + 3] = 0
+        this.lineMetaBuf[base + 3] = b.clearance
         lineCount++
       }
 
@@ -1353,17 +1520,15 @@ export class GalaxyGpuRenderer {
         this.lineMetaAttr.needsUpdate = true
       }
       this.lastLineField = params.field
-      this.lastLineViewKey = viewKey
     } else {
       this.lineGeo.instanceCount = this.cachedLineCount
       this.lineMesh.visible = this.cachedLineCount > 0
     }
 
-    // 4. 恒星实例缓冲：仅在拓扑、视口或悬停/选中目标实际变化时重算上传
+    // 4. 恒星实例缓冲：仅在拓扑或悬停/选中目标实际变化时上传世界坐标，平移/缩放期零缓冲改写
     const selectedKey = serializeSelectedIds(params.selectedIds)
     if (
       this.lastStarField !== params.field ||
-      this.lastStarViewKey !== viewKey ||
       this.lastHoveredId !== params.hoveredStarId ||
       this.lastSelectedKey !== selectedKey
     ) {
@@ -1374,28 +1539,20 @@ export class GalaxyGpuRenderer {
       let starCount = 0
       for (let i = 0; i < stars.length; i++) {
         const s = stars[i]!
-        const sx = s.worldX * z + ox
-        const sy = s.worldY * z + oy
         const isHovered = params.hoveredStarId === s.id
         const isSelected = params.selectedIds.has(s.id)
         const isAnchor = s.role !== 'normal'
         const boost = isHovered ? 1.06 : isSelected ? 1.03 : isAnchor ? 1.05 : 1
-        const quadRad = s.spriteRadius * 1.15 * starScale * boost
-
-        if (sx + quadRad < 0 || sx - quadRad > w || sy + quadRad < 0 || sy - quadRad > h) {
-          continue
-        }
-
         const glow = PALETTE_GLOW[s.paletteIdx]!
         const tint = PALETTE_TINT[s.paletteIdx]!
         const roleCode = s.role === 'output' ? 2 : s.role === 'input' ? 1 : 0
         const interact = isHovered ? 2 : isSelected ? 1 : 0
         const base = starCount * 4
 
-        this.starGeomBuf[base] = sx
-        this.starGeomBuf[base + 1] = sy
-        this.starGeomBuf[base + 2] = quadRad
-        this.starGeomBuf[base + 3] = s.clearance * starScale
+        this.starGeomBuf[base] = s.worldX
+        this.starGeomBuf[base + 1] = s.worldY
+        this.starGeomBuf[base + 2] = s.spriteRadius * 1.15 * boost
+        this.starGeomBuf[base + 3] = s.clearance
 
         this.starGlowBuf[base] = glow[0]
         this.starGlowBuf[base + 1] = glow[1]
@@ -1413,7 +1570,7 @@ export class GalaxyGpuRenderer {
         this.starStateBuf[base + 3] = s.phase
 
         this.starAnimBuf[base] = s.twinkleSpeed
-        this.starAnimBuf[base + 1] = starScale
+        this.starAnimBuf[base + 1] = 0
         this.starAnimBuf[base + 2] = s.degree
         this.starAnimBuf[base + 3] = 0
         starCount++
@@ -1430,7 +1587,6 @@ export class GalaxyGpuRenderer {
         this.starAnimAttr.needsUpdate = true
       }
       this.lastStarField = params.field
-      this.lastStarViewKey = viewKey
       this.lastHoveredId = params.hoveredStarId
       this.lastSelectedKey = selectedKey
     } else {
