@@ -1,14 +1,14 @@
 /**
- * 繁星（Starry）全量 167 节点统一分类体系（单一事实源）。
+ * 繁星（Starry）全量节点统一分类体系与聚合节点纯运算白名单（单一事实源）。
  *
- * 将全部着色器与材质节点划分为 5 大管线领域（`接口` / `空间` / `运算` / `纹理` / `材质`）与 20 个职责正交的子分类，
- * 同步驱动左侧节点库侧边栏、右侧节点属性检查器分类标签与 WGSL 运算库分类筛选。
+ * 将全部着色器与聚合节点划分为 6 大领域（`接口` / `空间` / `运算` / `纹理` / `材质` / `聚合`）与正交子分类，
+ * 同步驱动左侧节点库侧边栏、右侧节点属性检查器分类标签与聚合模式节点过滤。
  */
 
 import type { Kind } from './GraphTypes'
 
-/** 顶层着色器功能领域标识。 */
-export type NodeDomainId = 'io' | 'space' | 'math' | 'surface' | 'shader'
+/** 顶层功能领域标识。 */
+export type NodeDomainId = 'io' | 'space' | 'math' | 'surface' | 'shader' | 'aggregate'
 
 /** 顶层着色器功能领域描述。 */
 export interface NodeDomainSpec {
@@ -33,13 +33,14 @@ export interface NodeCategorySpec {
   readonly kinds: readonly Kind[]
 }
 
-/** 五大顶层功能领域定义。 */
+/** 六大顶层功能领域定义。 */
 export const NODE_DOMAINS: readonly NodeDomainSpec[] = [
   { id: 'io', shortLabel: '接口', label: '数据输入与管线输出', accent: '#38e8ff' },
   { id: 'space', shortLabel: '空间', label: '空间变换与向量代数', accent: '#818cf8' },
   { id: 'math', shortLabel: '运算', label: '数学函数与位级逻辑', accent: '#a78bfa' },
-  { id: 'surface', shortLabel: '纹理', label: '噪声采样与色彩处理', accent: '#34d399' },
+  { id: 'surface', shortLabel: '纹理', label: '噪声计算与色彩处理', accent: '#34d399' },
   { id: 'shader', shortLabel: '材质', label: '光照与表面着色模型', accent: '#f59e0b' },
+  { id: 'aggregate', shortLabel: '自定义', label: '自定义纯运算节点', accent: '#38bdf8' },
 ] as const
 
 export const NODE_DOMAIN_BY_ID: Readonly<Record<NodeDomainId, NodeDomainSpec>> = Object.freeze(
@@ -71,7 +72,15 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     name: '管线输出',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: ['output', 'materialOutput', 'mrtOutput', 'vertexOutput'],
+    kinds: ['materialOutput', 'mrtOutput', 'vertexOutput'],
+  },
+  {
+    id: 'io-aggregate',
+    domain: 'io',
+    name: '节点接口',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['aggregateInput', 'aggregateOutput'],
   },
 
   // ── 2. 空间（视角朝向、空间矩阵变换、向量线性代数与构造拆分，29 节点） ──
@@ -339,8 +348,13 @@ for (const cat of NODE_CATEGORIES) {
   }
 }
 
-const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['uv', 'time', 'value', 'uniform'])
-const OUTPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['output', 'materialOutput', 'mrtOutput', 'vertexOutput'])
+const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['uv', 'time', 'value', 'uniform', 'aggregateInput'])
+const OUTPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set([
+  'materialOutput',
+  'mrtOutput',
+  'vertexOutput',
+  'aggregateOutput',
+])
 const NOISE_KINDS: ReadonlySet<string> = new Set([
   'perlinNoise',
   'simplexNoise',
@@ -351,6 +365,49 @@ const NOISE_KINDS: ReadonlySet<string> = new Set([
 const MATRIX_TRANSFORM_KINDS: ReadonlySet<string> = new Set(['transform', 'transformMatrix'])
 const WIDE_CARD_CATEGORIES: ReadonlySet<string> = new Set(['space-transform', 'surface-noise', 'surface-texture'])
 const WIDE_CARD_EXTRA_KINDS: ReadonlySet<string> = new Set(['mapRange', 'hsv', 'ramp'])
+
+/** 聚合节点内部严格允许使用的纯计算内建节点分类集合（全类别均无外部着色器依赖）。 */
+const PURE_AGGREGATE_CATEGORIES: ReadonlySet<string> = new Set([
+  'space-vector',
+  'space-construct',
+  'math-arithmetic',
+  'math-interp',
+  'math-exp',
+  'math-trig',
+  'math-round',
+  'math-logic',
+  'math-cast',
+  'math-bitwise',
+  'math-pack',
+  'surface-noise',
+  'surface-color',
+])
+
+/** 聚合节点内部严格允许使用的零散纯计算内建节点白名单（常量、仿射变换矩阵、纯数学法线/三平面混合）。 */
+const PURE_AGGREGATE_EXTRA_KINDS: ReadonlySet<string> = new Set([
+  'value',
+  'wgsl.value',
+  'transform',
+  'transformMatrix',
+  'normalBlend',
+  'triplanarBlend',
+])
+
+/** 全量预计算的聚合节点允许内建节点集合（严禁 UV/时间/Uniform/几何/Attribute/Varying/相机/空间矩阵/贴图/偏导/视差/材质/着色器输出）。 */
+export const ALLOWED_AGGREGATE_BUILTIN_KINDS: ReadonlySet<Kind> = (() => {
+  const set = new Set<Kind>(PURE_AGGREGATE_EXTRA_KINDS)
+  for (const cat of NODE_CATEGORIES) {
+    if (PURE_AGGREGATE_CATEGORIES.has(cat.id)) {
+      for (const k of cat.kinds) set.add(k)
+    }
+  }
+  return set
+})()
+
+/** 判断给定内建节点 `kind` 是否属于无外部着色器依赖的纯运算节点，可安全放入聚合节点子图。 */
+export function isBuiltinAllowedInAggregate(kind: Kind): boolean {
+  return ALLOWED_AGGREGATE_BUILTIN_KINDS.has(kind)
+}
 
 /** 查询节点所属权威子分类名称（未命中时回退至原始 `fallback`）。 */
 export function canonicalNodeGroup(kind: string, fallback: string): string {

@@ -21,8 +21,8 @@ export const rampNode: NodeDefinition = defineNode({
     colorParam('highlight', '高光', '#f3c47b', '输入系数接近 1 时映射的高光颜色'),
     rangeParam('contrast', '对比度', 1.08, 0.25, 2, 0.01, { description: '以 0.5 为中心拉伸或压缩输入系数的对比度' }),
   ],
-  compile({ uv, ops: { comp, let: v, add, sub, mul, clamp, mix }, inputs: { input, scalar, swatch } }) {
-    const source = input('factor', comp(uv, 'x')),
+  compile({ uv, pureContext, ops: { n, comp, let: v, add, sub, mul, clamp, mix }, inputs: { input, scalar, swatch } }) {
+    const source = input('factor', pureContext ? n(0.5) : comp(uv, 'x')),
       low = swatch('shadow'),
       mid = swatch('mid'),
       high = swatch('highlight'),

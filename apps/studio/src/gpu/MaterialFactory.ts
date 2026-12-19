@@ -1,10 +1,9 @@
 /**
- * 着色器预览材质、多渲染目标（MRT）视窗材质与硬件单遍多附件离屏烘焙材质工厂。
+ * 着色器预览材质、多渲染目标（MRT）视窗材质、聚合节点运算预览材质与硬件单遍多附件离屏烘焙材质工厂。
  * 同时支持：
- * 1. 任意程序化节点与六种独立材质着色节点的 2D 平面卡片缩略图材质；
- * 2. 经典独立 `output` 纹理输出节点的无光照材质；
- * 3. 专用 `mrtOutput` 多渲染目标材质输出节点（支持 Target 0..3 单目标检视、2×2 四宫格同屏检视及未连接主颜色时的静默门控）；
- * 4. 硬件级 WebGPU `mrt({ ... })` 单遍多渲染目标离屏烘焙材质。
+ * 1. 任意纯运算/聚合/材质节点的 2D 平面或解析球面卡片缩略图材质；
+ * 2. 独立编辑自定义聚合节点时的 `aggregateOutput` 多端口运算预览与离屏烘焙；
+ * 3. 常规 `materialOutput` 与 `mrtOutput` 多渲染目标三维材质输出（支持 Target 0..3 单目标检视、2×2 四宫格同屏检视及硬件 MRT 单遍烘焙）。
  */
 
 import {
@@ -47,9 +46,11 @@ import {
   type UniformNode,
 } from 'three/webgpu'
 import {
+  AGGREGATE_OUTPUT_KIND,
   definitionOf,
   isMaterialOutputKind,
   nodeSignature,
+  type AggregateNodeDef,
   type GNode,
   type Graph,
   type GraphIndex,
@@ -71,8 +72,8 @@ const floatOf = float as unknown as (value: Node) => Node<'float'>
 const vec2Of = vec2 as unknown as (...args: Node[]) => Node<'vec2'>
 const vec3Of = vec3 as unknown as (...args: Node[]) => Node<'vec3'>
 
-/** 支持单张 PNG 导出的纹理或 MRT 渲染目标通道标识。 */
-export type BakeChannel = 'surface' | 'target0' | 'mrt1' | 'mrt2' | 'mrt3'
+/** 支持单张 PNG 导出的 MRT 渲染目标或聚合节点输出通道标识。 */
+export type BakeChannel = 'target0' | 'mrt1' | 'mrt2' | 'mrt3' | 'aggregate'
 
 /** 硬件单遍 MRT 烘焙的单个渲染目标附件描述。 */
 export interface MrtBakeTargetSpec {
@@ -86,10 +87,11 @@ export interface MrtBakeTargetSpec {
 export function valueToRGB(
   value: Node,
   node: { kind: string; signature?: string | undefined } | undefined,
+  explicitType?: MathType | undefined,
 ): Node<'vec3'> {
   const sig = node ? nodeSignature(node) : undefined
   const def = node ? definitionOf(node.kind) : undefined
-  const previewType: MathType = sig?.previewType ?? def?.previewType ?? sig?.output ?? 'color'
+  const previewType: MathType = explicitType ?? sig?.previewType ?? def?.previewType ?? sig?.output ?? 'color'
   const mSize = matrixSize(previewType)
   if (mSize === 2) {
     const m = new VarNode(value, null, true)
@@ -437,7 +439,7 @@ function buildMrtSurfaceMaterial(
   return { material: mat, sphere: null, pbrScene: true }
 }
 
-/** 构造画布显示材质（自动分流平面/解析球面节点卡片缩略图、经典 `output` 纹理输出与材质输出）。 */
+/** 构造画布显示材质（自动分流平面/解析球面节点卡片缩略图、聚合节点运算预览与三维材质输出）。 */
 export function makeSurfaceMaterial(
   source: Graph | GraphIndex,
   target: GNode | undefined,
@@ -452,6 +454,8 @@ export function makeSurfaceMaterial(
     assets?: TextureAssetStore | undefined
     envSampler?: EnvPmremSampler | undefined
     materialDefs?: MaterialDefinitions | undefined
+    activeAggregate?: AggregateNodeDef | null | undefined
+    aggregateOutputPort?: string | undefined
   },
 ): SurfaceMaterialHandle {
   const isThumb = options?.thumbnail === true
@@ -473,6 +477,11 @@ export function makeSurfaceMaterial(
   const useSphereThumb = isThumb && options?.thumbShape === 'sphere'
   const stage: EvalStage = isThumb ? (useSphereThumb ? 'thumbnail-sphere' : 'thumbnail-plane') : 'fragment'
   const sphereFrame = useSphereThumb ? buildAnalyticThumbSphere(uv()) : undefined
+  const isAggOutput = Boolean(target && target.kind === AGGREGATE_OUTPUT_KIND && !isThumb)
+  const activeAgg = options?.activeAggregate ?? null
+  const aggOutPort = isAggOutput
+    ? (activeAgg?.outputs.find(p => p.key === options?.aggregateOutputPort) ?? activeAgg?.outputs[0])
+    : undefined
   const value = target
     ? buildExpression(
         source,
@@ -481,15 +490,16 @@ export function makeSurfaceMaterial(
         uv(),
         store.seconds,
         usedUniforms,
-        undefined,
+        aggOutPort?.key,
         stage,
         options?.assets,
         options?.envSampler,
         sphereFrame,
         options?.materialDefs,
+        activeAgg,
       )
     : null
-  const rgb = value ? valueToRGB(value, target) : vec3(0)
+  const rgb = value ? valueToRGB(value, target, aggOutPort?.type) : vec3(0)
   const sphere = options?.sphere ? uniform(0) : null
   const shaded = sphereFrame
     ? compositeAnalyticSphereThumb(rgb, sphereFrame, options?.shadedThumb !== true)
@@ -499,7 +509,7 @@ export function makeSurfaceMaterial(
   const material = new MeshBasicNodeMaterial()
   material.colorNode = sRGBTransferEOTF(shaded.clamp()) as Node<'vec3'>
   material.toneMapped = false
-  if (!isThumb) {
+  if (!isThumb && !isAggOutput) {
     applyVertexStageOutputs(
       source,
       target,
@@ -514,7 +524,7 @@ export function makeSurfaceMaterial(
   return { material, sphere, pbrScene: false }
 }
 
-/** 构造单张 PNG 离屏导出材质（兼容经典 `output` 与 `mrtOutput` 的任意指定 Target 通道）。 */
+/** 构造单张 PNG 离屏导出材质（兼容 `materialOutput`、`mrtOutput` 任意通道与 `aggregateOutput` 指定端口）。 */
 export function makeExportMaterial(
   source: Graph | GraphIndex,
   target: GNode | undefined,
@@ -527,6 +537,8 @@ export function makeExportMaterial(
     assets?: TextureAssetStore | undefined
     envSampler?: EnvPmremSampler | undefined
     materialDefs?: MaterialDefinitions | undefined
+    activeAggregate?: AggregateNodeDef | null | undefined
+    aggregateOutputPort?: string | undefined
   },
 ): MeshBasicNodeMaterial {
   const coord = coordOverride ? vec2(coordOverride.x, coordOverride.y) : uv()
@@ -538,8 +550,13 @@ export function makeExportMaterial(
     return material
   }
 
-  const channel = options?.channel ?? (isMaterialOutputKind(target.kind) ? 'target0' : 'surface')
-  if (!isMaterialOutputKind(target.kind) || channel === 'surface') {
+  const channel = options?.channel ?? (isMaterialOutputKind(target.kind) ? 'target0' : 'aggregate')
+  if (!isMaterialOutputKind(target.kind) || channel === 'aggregate') {
+    const activeAgg = options?.activeAggregate ?? null
+    const aggOutPort =
+      target.kind === AGGREGATE_OUTPUT_KIND
+        ? (activeAgg?.outputs.find(p => p.key === options?.aggregateOutputPort) ?? activeAgg?.outputs[0])
+        : undefined
     const value = buildExpression(
       source,
       target.id,
@@ -547,14 +564,15 @@ export function makeExportMaterial(
       coord,
       store.seconds,
       usedUniforms,
-      undefined,
+      aggOutPort?.key,
       'fragment',
       options?.assets,
       options?.envSampler,
       undefined,
       options?.materialDefs,
+      activeAgg,
     )
-    const rgb = valueToRGB(value, target)
+    const rgb = valueToRGB(value, target, aggOutPort?.type)
     material.colorNode = rgb.clamp() as Node<'vec3'>
     return material
   }

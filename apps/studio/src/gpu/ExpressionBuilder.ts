@@ -106,6 +106,7 @@ import {
   sanitizeShaderIdent,
   tslTypeOf,
   uniformValueToLanes,
+  type AggregateNodeDef,
   type CompileSession,
   type Graph,
   type GraphIndex,
@@ -573,6 +574,14 @@ export function createTslOps(
   const absOp = unary(abs as unknown as (a: Node) => Node)
   const ops: ShaderOps<Node> = {
     n: v => float(v),
+    scalar: (family, v) =>
+      family === 'bool'
+        ? bool(Boolean(v))
+        : family === 'int'
+          ? int(Math.trunc(v))
+          : family === 'uint'
+            ? uint(Math.max(0, Math.trunc(v)))
+            : float(v),
     zero: zeroValue,
     let: value => new VarNode(value, null, true),
     cast: castValue,
@@ -694,6 +703,57 @@ export function createTslOps(
   return ops
 }
 
+/** 为独立编辑的聚合节点预览测试台构建 `aggregateInput` 实参表（仅用于独立编辑预览，不进入外部着色器调用）。 */
+function buildAggregatePreviewInputs(
+  def: AggregateNodeDef,
+  store: UniformStore,
+  coord: Node<'vec2'>,
+  stage: EvalStage,
+  sphereFrame?: AnalyticThumbSphere,
+  usedUniforms?: Set<string>,
+): Map<string, Node> {
+  const map = new Map<string, Node>()
+  for (const port of def.inputs) {
+    if (port.previewSource === 'uv' && port.type === 'uv') {
+      map.set(port.key, sphereFrame ? sphereFrame.uv : coord)
+      continue
+    }
+    if (port.previewSource === 'position' && port.type === 'color') {
+      if (stage === 'compute') {
+        map.set(port.key, vec3(0.5, 0.5, 0))
+      } else if (sphereFrame) {
+        map.set(port.key, sphereFrame.position)
+      } else if (stage === 'fragment') {
+        map.set(port.key, positionLocal)
+      } else {
+        map.set(port.key, vec3(split(coord, 'x') as Node<'float'>, split(coord, 'y') as Node<'float'>, float(0)))
+      }
+      continue
+    }
+    if (port.previewSource === 'time' && port.type === 'scalar') {
+      map.set(port.key, store.seconds)
+      continue
+    }
+    const lanes = uniformValueToLanes(port.defaultValue, port.type)
+    if (isScalarType(port.type)) {
+      map.set(
+        port.key,
+        store.acquireAggregateInput(def.id, port.key, lanes[0] ?? 0, undefined, port.type, usedUniforms),
+      )
+    } else {
+      const channels = lanes.map((val, i) =>
+        store.acquireAggregateInput(def.id, port.key, val, i, port.type, usedUniforms),
+      )
+      if (matrixSize(port.type)) {
+        map.set(port.key, matrixCtors[port.type as MatrixType](...channels))
+      } else {
+        map.set(port.key, vectorCtors[port.type as VectorType](...channels))
+      }
+    }
+  }
+  return map
+}
+
 /** 创建多通道共享记忆化的 TSL 编译会话（供 `mrtOutput` 一次性求值所有渲染目标附件）。 */
 export function createTslSession(
   source: Graph | GraphIndex,
@@ -706,6 +766,7 @@ export function createTslSession(
   envSampler?: EnvPmremSampler,
   materialDefs?: MaterialDefinitions,
   vertexProbe?: VertexProbeContext,
+  activeAggregate?: AggregateNodeDef | null,
 ): CompileSession<Node> {
   const ops = createTslOps(
     store,
@@ -718,6 +779,13 @@ export function createTslSession(
     materialDefs,
     vertexProbe,
   )
+  if (activeAggregate) {
+    const previewInputs = buildAggregatePreviewInputs(activeAggregate, store, coord, stage, undefined, usedUniforms)
+    return createCompileSession(source, ops, vec2(0, 0), float(0), {
+      pureContext: true,
+      aggregateInputs: previewInputs,
+    })
+  }
   return createCompileSession(source, ops, coord, seconds)
 }
 
@@ -735,8 +803,23 @@ export function buildExpression(
   envSampler?: EnvPmremSampler,
   sphereFrame?: AnalyticThumbSphere,
   materialDefs?: MaterialDefinitions,
+  activeAggregate?: AggregateNodeDef | null,
 ): Node {
   const effectiveCoord = sphereFrame ? sphereFrame.uv : coord
   const ops = createTslOps(store, effectiveCoord, usedUniforms, stage, assets, envSampler, sphereFrame, materialDefs)
+  if (activeAggregate) {
+    const previewInputs = buildAggregatePreviewInputs(
+      activeAggregate,
+      store,
+      effectiveCoord,
+      stage,
+      sphereFrame,
+      usedUniforms,
+    )
+    return compileGraph(source, targetId, ops, vec2(0, 0), float(0), targetOutput, {
+      pureContext: true,
+      aggregateInputs: previewInputs,
+    })
+  }
   return compileGraph(source, targetId, ops, effectiveCoord, seconds, targetOutput)
 }

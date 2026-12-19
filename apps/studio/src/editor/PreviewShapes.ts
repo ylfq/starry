@@ -1,6 +1,6 @@
 /**
  * 预览视窗与导出弹窗共享的分辨率与三维几何体规格表。
- * 统一右侧材质视窗、案例沉浸预览弹窗与导出弹窗的可选项与中文命名，避免多处硬编码失步。
+ * 统一右侧材质视窗、聚合运算视窗、案例沉浸预览弹窗与导出弹窗的可选项与中文命名，避免多处硬编码失步。
  */
 
 import type { PreviewMode } from '../gpu'
@@ -21,7 +21,7 @@ export interface PreviewShapeChoice {
 /** 预览与离屏烘焙支持的方形像素分辨率档位。 */
 export const PREVIEW_RESOLUTIONS = [256, 512, 1024, 2048] as const
 
-/** 3D 材质模式下的全部预览几何体选项。 */
+/** 3D 材质着色器模式下的全部预览几何体选项。 */
 export const PBR_SHAPE_CHOICES: readonly PreviewShapeChoice[] = [
   { id: 'sphere', icon: 'sphere', shortLabel: '球', label: '球体', title: '光滑球体' },
   { id: 'crystal', icon: 'crystal', shortLabel: '晶', label: '水晶', title: '硬边多切面水晶' },
@@ -31,8 +31,8 @@ export const PBR_SHAPE_CHOICES: readonly PreviewShapeChoice[] = [
   { id: 'plane', icon: 'plane', shortLabel: 'UV', label: '平面', title: '2D UV 平面' },
 ] as const
 
-/** 2D 程序化纹理模式下的预览几何体选项。 */
-export const TEXTURE_SHAPE_CHOICES: readonly PreviewShapeChoice[] = [
-  { id: 'plane', icon: 'plane', shortLabel: '平面', label: '平面', title: '2D 平面纹理' },
-  { id: 'sphere', icon: 'sphere', shortLabel: '球体', label: '球体', title: '3D 球体映射' },
+/** 自定义聚合节点独立预览模式下的几何体选项。 */
+export const AGGREGATE_SHAPE_CHOICES: readonly PreviewShapeChoice[] = [
+  { id: 'plane', icon: 'plane', shortLabel: '平面', label: '平面', title: '2D 平面求值视窗' },
+  { id: 'sphere', icon: 'sphere', shortLabel: '球体', label: '球体', title: '3D 球体映射视窗' },
 ] as const

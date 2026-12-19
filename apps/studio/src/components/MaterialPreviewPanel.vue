@@ -1,16 +1,16 @@
 <script setup lang="ts">
 /**
- * 右侧栏顶部的实时材质与多渲染目标（MRT）预览视窗组件。
- * 同时兼容三种彼此独立的终点节点（2D 纹理、常规 3D PBR 材质、多目标 MRT 材质），
- * 提供视窗折叠/大图展开、三维几何体切换、环境光强度与全局动画时钟控制。
+ * 右侧栏顶部的实时着色器与自定义聚合节点预览视窗组件。
+ * 统一承载 3D 常规材质输出、MRT 多目标材质输出以及聚合节点纯运算独立预览，
+ * 提供视窗折叠/大图展开、几何体切换、聚合输出端口切换、环境光强度与全局动画时钟控制。
  */
 
 import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
-import { isMaterialOutputKind, type OutputKind } from '../graph'
+import { isMaterialOutputKind, type AggregatePortDef, type OutputKind } from '../graph'
 import { PREVIEW_CHANNELS, type PreviewChannel, type PreviewMode } from '../gpu'
 import { buildCustomPropertyTip } from '../editor/PortDescriptions'
-import { PBR_SHAPE_CHOICES, PREVIEW_RESOLUTIONS, TEXTURE_SHAPE_CHOICES } from '../editor/PreviewShapes'
+import { AGGREGATE_SHAPE_CHOICES, PBR_SHAPE_CHOICES, PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
 import EnvIntensityControl from './EnvIntensityControl.vue'
 import Icon from './Icon.vue'
 import TexturePreview from './TexturePreview.vue'
@@ -23,11 +23,13 @@ const props = defineProps<{
   playing: boolean
   seconds: number
   lastError: string
-  activeOutputKind: OutputKind
+  activeOutputKind: OutputKind | 'aggregateOutput'
   presentOutputs: readonly OutputKind[]
   materialColorConnected: boolean
   channel: PreviewChannel
   envIntensity: number
+  aggregateOutputs?: readonly AggregatePortDef[] | undefined
+  aggregateOutputPort?: string | undefined
 }>()
 
 const emit = defineEmits<{
@@ -36,6 +38,7 @@ const emit = defineEmits<{
   'update:expanded': [expanded: boolean]
   'update:channel': [channel: PreviewChannel]
   'update:envIntensity': [value: number]
+  'update:aggregateOutputPort': [portKey: string]
   'select-output': [kind: OutputKind]
   play: [playing: boolean]
   seek: [seconds: number]
@@ -43,18 +46,18 @@ const emit = defineEmits<{
 
 const collapsed = ref(false)
 const is3DMaterialOutput = computed(() => isMaterialOutputKind(props.activeOutputKind))
-const shapeChoices = computed(() => (is3DMaterialOutput.value ? PBR_SHAPE_CHOICES : TEXTURE_SHAPE_CHOICES))
+const isAggregatePreview = computed(() => props.activeOutputKind === 'aggregateOutput')
+const shapeChoices = computed(() => (is3DMaterialOutput.value ? PBR_SHAPE_CHOICES : AGGREGATE_SHAPE_CHOICES))
 
 const outputPillMeta: Record<OutputKind, { short: string; title: string }> = {
-  output: { short: '纹理', title: '预览独立「纹理输出」节点' },
-  materialOutput: { short: '材质', title: '预览独立常规「材质输出」节点' },
-  mrtOutput: { short: 'MRT', title: '预览独立「MRT 材质输出」节点' },
+  materialOutput: { short: '材质', title: '预览常规「材质输出」节点' },
+  mrtOutput: { short: 'MRT', title: '预览「MRT 材质输出」节点' },
 }
 
 const resolutionTip = buildCustomPropertyTip({
   label: '渲染与导出分辨率',
   typeId: 'uint',
-  description: '设置实时预览表面与 PNG 方形纹理离屏导出的像素尺寸',
+  description: '设置实时预览表面与 PNG 方形图像离屏导出的像素尺寸',
 })
 
 const mrtChannelTip = buildCustomPropertyTip({
@@ -65,10 +68,18 @@ const mrtChannelTip = buildCustomPropertyTip({
   description: '在主颜色（Target 0）、附加渲染目标（MRT 1 ~ 3）与 2×2 四宫格同屏对比模式之间切换实时视窗画面',
 })
 
+const aggregatePortTip = buildCustomPropertyTip({
+  label: '自定义输出预览端口',
+  typeId: 'enum',
+  codeLabel: 'Output',
+  color: '#38BDF8',
+  description: '选择要实时可视化预览的「自定义输出」端口',
+})
+
 const globalClockTip = buildCustomPropertyTip({
   label: '全局动画时钟',
   typeId: 'scalar',
-  description: '显示或直接输入当前播放秒数以定位到指定动画帧（驱动图中所有「时间」与内置 time Uniform 节点）',
+  description: '显示或直接输入当前播放秒数以定位到指定动画帧（驱动时间节点或已启用模拟时钟的自定义输入端口）',
 })
 
 function onResolutionChange(event: Event): void {
@@ -82,6 +93,13 @@ function onChannelChange(event: Event): void {
   const select = event.currentTarget
   if (select instanceof HTMLSelectElement) {
     emit('update:channel', select.value as PreviewChannel)
+  }
+}
+
+function onAggregatePortChange(event: Event): void {
+  const select = event.currentTarget
+  if (select instanceof HTMLSelectElement) {
+    emit('update:aggregateOutputPort', select.value)
   }
 }
 
@@ -114,16 +132,21 @@ function onTimeInputEnter(event: KeyboardEvent): void {
         </button>
         <h2>
           {{
-            activeOutputKind === 'mrtOutput'
-              ? 'MRT 材质视窗'
-              : activeOutputKind === 'materialOutput'
-                ? '3D 材质视窗'
-                : '实时纹理视窗'
+            isAggregatePreview
+              ? '自定义节点视窗'
+              : activeOutputKind === 'mrtOutput'
+                ? 'MRT 材质视窗'
+                : '3D 材质视窗'
           }}
         </h2>
       </div>
 
-      <div v-if="presentOutputs.length > 1" class="output-target-pills" role="group" aria-label="切换预览终点">
+      <div
+        v-if="!isAggregatePreview && presentOutputs.length > 1"
+        class="output-target-pills"
+        role="group"
+        aria-label="切换预览终点"
+      >
         <button
           v-for="kind in presentOutputs"
           :key="kind"
@@ -199,6 +222,21 @@ function onTimeInputEnter(event: KeyboardEvent): void {
         <label v-port-tip="resolutionTip" class="select-wrap">
           <select :value="resolution" aria-label="输出分辨率" @change="onResolutionChange">
             <option v-for="s in PREVIEW_RESOLUTIONS" :key="s" :value="s">{{ s }} px</option>
+          </select>
+          <Icon name="chevron" :size="11" />
+        </label>
+      </div>
+
+      <div v-if="isAggregatePreview && (aggregateOutputs?.length ?? 0) > 1" class="pbr-env-toolbar">
+        <label v-port-tip="aggregatePortTip" class="select-wrap pbr-select">
+          <select
+            :value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
+            aria-label="自定义输出预览端口"
+            @change="onAggregatePortChange"
+          >
+            <option v-for="port in aggregateOutputs" :key="port.key" :value="port.key">
+              输出 · {{ port.label }} ({{ port.key }})
+            </option>
           </select>
           <Icon name="chevron" :size="11" />
         </label>

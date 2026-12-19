@@ -263,9 +263,14 @@ export function migrateRawDocument(value: unknown): void {
   const legacyUvOutputMap = new Map<string, string>()
   const legacyViewDirOutputMap = new Map<string, string>()
   const legacyModelTransformNodes = new Map<string, { x: number; y: number }>()
+  const legacyTextureOutputIds = new Set<string>()
+  const legacyTextureOutputMap = new Map<string, { basicId: string; outId: string }>()
   const extraOutNodes: Record<string, unknown>[] = []
   const extraOutEdges: Record<string, unknown>[] = []
   const legacyMatOutMap = new Map<string, { matId: string; outId: string }>()
+  const hasExistingMaterialOutput = value.graph.nodes.some(
+    n => isRecord(n) && (n.kind === 'materialOutput' || n.kind === 'mrtOutput'),
+  )
 
   const filteredRawNodes = value.graph.nodes.filter(raw => {
     if (isRecord(raw) && raw.kind === 'property') {
@@ -277,6 +282,29 @@ export function migrateRawDocument(value: unknown): void {
         x: typeof raw.x === 'number' ? raw.x : 0,
         y: typeof raw.y === 'number' ? raw.y : 0,
       })
+      return false
+    }
+    if (isRecord(raw) && raw.kind === 'output' && typeof raw.id === 'string') {
+      if (hasExistingMaterialOutput) {
+        legacyTextureOutputIds.add(raw.id)
+        return false
+      }
+      const x = typeof raw.x === 'number' ? raw.x : 1200
+      const y = typeof raw.y === 'number' ? raw.y : 60
+      const basicId = `basicMaterial-mig-${raw.id}`
+      const outId = `materialOutput-mig-${raw.id}`
+      legacyTextureOutputMap.set(raw.id, { basicId, outId })
+      extraOutNodes.push(
+        { id: basicId, kind: 'basicMaterial', x: x - 60, y, params: defaultParams('basicMaterial') },
+        {
+          id: outId,
+          kind: 'materialOutput',
+          x: x + 240,
+          y,
+          params: { ...defaultParams('materialOutput'), toneMapped: false },
+        },
+      )
+      extraOutEdges.push({ from: basicId, to: outId, input: 'color' })
       return false
     }
     return true
@@ -419,7 +447,7 @@ export function migrateRawDocument(value: unknown): void {
   )
   const spawnedModelUniformNodes = new Map<string, Record<string, unknown>>()
   const spawnedClipSpaceNodes = new Map<string, Record<string, unknown>>()
-  let needsEdgePrune = removedPropertyIds.size > 0
+  let needsEdgePrune = removedPropertyIds.size > 0 || legacyTextureOutputIds.size > 0
 
   const migratedEdges = Array.isArray(value.graph.edges)
     ? [
@@ -428,6 +456,8 @@ export function migrateRawDocument(value: unknown): void {
             if (!isRecord(raw)) return true
             if (typeof raw.from === 'string' && removedPropertyIds.has(raw.from)) return false
             if (typeof raw.to === 'string' && removedPropertyIds.has(raw.to)) return false
+            if (typeof raw.from === 'string' && legacyTextureOutputIds.has(raw.from)) return false
+            if (typeof raw.to === 'string' && legacyTextureOutputIds.has(raw.to)) return false
             if (typeof raw.to === 'string' && vertexOutputIds.has(raw.to) && raw.input !== 'clipPosition') {
               return false
             }
@@ -486,6 +516,13 @@ export function migrateRawDocument(value: unknown): void {
               next = {
                 ...next,
                 to: inp === 'opacity' || inp === 'displacement' ? pair.outId : pair.matId,
+              }
+            } else if (typeof next.to === 'string' && legacyTextureOutputMap.has(next.to)) {
+              const pair = legacyTextureOutputMap.get(next.to)!
+              next = {
+                ...next,
+                to: pair.basicId,
+                input: 'baseColor',
               }
             }
             return next

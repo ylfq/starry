@@ -10,6 +10,7 @@ import {
   nodeLabel,
   resolveAttributeDef,
   resolveUniformDef,
+  type AggregatePortDef,
   type GNode,
   type MaterialAttributeDef,
   type MaterialUniformDef,
@@ -29,6 +30,7 @@ const props = defineProps<{
   drivenState?: DrivenParamState | undefined
   materialUniforms?: readonly MaterialUniformDef[] | undefined
   materialAttributes?: readonly MaterialAttributeDef[] | undefined
+  aggregateInputs?: readonly AggregatePortDef[] | undefined
 }>()
 
 const emit = defineEmits<{
@@ -92,6 +94,29 @@ function commitMaterialRef(refId: string): void {
   emit('change', refId)
   emit('finish')
 }
+
+const isAggregateInputRefParam = computed(
+  () => props.node.kind === 'aggregateInput' && props.param.key === 'portKey',
+)
+
+const aggregateInputOptions = computed(() => props.aggregateInputs ?? [])
+
+const selectedAggregateInput = computed(() => {
+  const portKey = typeof current.value === 'string' ? current.value : ''
+  if (!portKey) return undefined
+  return aggregateInputOptions.value.find(p => p.key === portKey)
+})
+
+const selectedAggDotColor = computed(() =>
+  selectedAggregateInput.value ? portTypes[selectedAggregateInput.value.type].color : '#63758f',
+)
+
+function commitAggregateInputRef(event: Event): void {
+  const select = event.currentTarget
+  if (!(select instanceof HTMLSelectElement)) return
+  emit('change', select.value)
+  emit('finish')
+}
 </script>
 
 <template>
@@ -152,6 +177,24 @@ function commitMaterialRef(refId: string): void {
           compact
           @change="commitMaterialRef"
         />
+        <span class="inline-def-caret" aria-hidden="true">▾</span>
+      </div>
+    </template>
+
+    <template v-else-if="isAggregateInputRefParam">
+      <div class="inline-def-select-wrap" :class="{ unbound: !selectedAggregateInput }">
+        <i class="inline-def-dot" :style="{ background: selectedAggDotColor }" aria-hidden="true" />
+        <select
+          class="inline-def-select"
+          :value="selectedAggregateInput ? selectedAggregateInput.key : ''"
+          :aria-label="name"
+          @change="commitAggregateInputRef"
+        >
+          <option value="">— 选择输入端口 —</option>
+          <option v-for="p in aggregateInputOptions" :key="p.key" :value="p.key">
+            {{ p.label }} · {{ portTypes[p.type].short }}
+          </option>
+        </select>
         <span class="inline-def-caret" aria-hidden="true">▾</span>
       </div>
     </template>

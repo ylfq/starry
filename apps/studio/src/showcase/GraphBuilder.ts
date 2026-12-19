@@ -1,14 +1,35 @@
 /**
- * 着色器案例节点图网格构图器与预设节点快捷工厂。
- * 统一采用宽松的列步距（310px）与泳道行步距（220px），保证案例画布整洁无重叠。
+ * 着色器案例节点图网格构图器与聚合着色器组装工厂。
+ * 统一采用宽松的列步距（310px）与泳道行步距（220px），保证案例画布与聚合子图整洁无重叠。
  */
 
-import { makeNode, type Edge, type GNode, type Graph, type Kind, type Params } from '../graph'
+import {
+  AGGREGATE_INPUT_KIND,
+  AGGREGATE_OUTPUT_KIND,
+  AGGREGATE_OUTPUT_NODE_ID,
+  aggregateKindOf,
+  makeNode,
+  withScopedAggregates,
+  type AggregateNodeDef,
+  type AggregatePortDef,
+  type Edge,
+  type GNode,
+  type Graph,
+  type Kind,
+  type Params,
+} from '../graph'
+import type { MathType } from '../math'
 
 /** 案例画布网格列间距（像素，扣除最大卡片宽度 212px 后仍保留约 98px 连线通道）。 */
 export const COL_STEP = 310
 /** 案例画布网格泳道行间距（像素）。 */
 export const ROW_STEP = 220
+
+/** 单个内置案例构造产物：包含主着色器图以及随案例附带的自定义聚合节点定义列表。 */
+export interface ShowcasePayload {
+  readonly graph: Graph
+  readonly aggregates?: readonly AggregateNodeDef[]
+}
 
 /** 构图器添加单个节点时的可选覆写项。 */
 export interface BuilderNodeOptions {
@@ -45,6 +66,44 @@ export class GraphBuilder {
     return id
   }
 
+  /** 在自定义节点子图中追加一个绑定指定输入端口键的「自定义输入」选择器节点并返回其唯一 ID。 */
+  aggInput(
+    portKey: string,
+    type: MathType,
+    col: number,
+    row: number,
+    coords?: { x?: number; y?: number },
+  ): string {
+    const seq = (this.counts.get(AGGREGATE_INPUT_KIND) ?? 0) + 1
+    this.counts.set(AGGREGATE_INPUT_KIND, seq)
+    const id = `${AGGREGATE_INPUT_KIND}-${seq}`
+    const x = Math.round(coords?.x ?? col * COL_STEP)
+    const y = Math.round(coords?.y ?? row * ROW_STEP)
+    this.nodes.push({
+      id,
+      kind: AGGREGATE_INPUT_KIND,
+      ...(type !== 'scalar' ? { signature: type } : {}),
+      x,
+      y,
+      params: { portKey },
+    })
+    return id
+  }
+
+  /** 在聚合节点子图中追加唯一的「聚合输出」锚点节点并返回其固定 ID。 */
+  aggOutput(col: number, row: number, coords?: { x?: number; y?: number }): string {
+    const x = Math.round(coords?.x ?? col * COL_STEP)
+    const y = Math.round(coords?.y ?? row * ROW_STEP)
+    this.nodes.push({
+      id: AGGREGATE_OUTPUT_NODE_ID,
+      kind: AGGREGATE_OUTPUT_KIND,
+      x,
+      y,
+      params: {},
+    })
+    return AGGREGATE_OUTPUT_NODE_ID
+  }
+
   /** 建立从上游节点输出到下游节点输入的单向连线（多输出节点通过 `output` 指定端口键）。 */
   link(from: string, to: string, input: string, output?: string): void {
     this.edges.push(output !== undefined ? { from, output, to, input } : { from, to, input })
@@ -56,8 +115,124 @@ export class GraphBuilder {
   }
 }
 
-/** 为经典材质案例构造带固定 `-1` 标识与自定义参数的单节点实例。 */
-export function presetNode(kind: Kind, x: number, y: number, overrides?: Params): GNode {
-  const node = makeNode(kind, x, y)
-  return { ...node, id: `${kind}-1`, params: { ...node.params, ...overrides } }
+/** 构造「自定义聚合节点 + 3D 着色器」案例所需配置。 */
+export interface AggregateShaderCaseOptions {
+  /** 自定义聚合节点稳定 ID。 */
+  id: string
+  /** 自定义聚合节点中文名称。 */
+  name: string
+  /** 自定义聚合节点英文标识。 */
+  en: string
+  /** 聚合节点主题色。 */
+  color: string
+  /** 聚合节点功能简介。 */
+  description: string
+  /** 内部纯运算子图（须包含唯一 `aggregate-input` 与 `aggregate-output` 节点）。 */
+  innerGraph: Graph
+  /** 是否接收时间相位输入 `time`；提供数值时同步设为外层 `time` 节点的 `speed` 参数。 */
+  timeSpeed?: number
+  /** 是否额外暴露标量 `height` 输出以驱动 PBR 粗糙度调制。 */
+  hasHeightOutput?: boolean
+  /** 外层着色材质模型：`'basic'` 用于自发光/特效着色器（关闭色调映射），`'standard'` 用于 3D PBR 材质。 */
+  material?: 'basic' | 'standard'
+  /** 当 `material === 'standard'` 时可选的粗糙度线性映射参数（`roughness = height * scale + offset`）。 */
+  roughnessMap?: { scale: number; offset: number; metalness?: number }
+}
+
+/** 将纯运算子图封装为可复用自定义聚合节点，并在外层构造整洁的着色器调用图。 */
+export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions): ShowcasePayload {
+  const inputs: AggregatePortDef[] = [
+    {
+      key: 'coord',
+      label: '坐标',
+      type: 'uv',
+      defaultValue: [0.5, 0.5],
+      previewSource: 'uv',
+      description: '输入二维采样坐标（默认接收网格 UV 0，也可连入自定义变换后的坐标）',
+    },
+  ]
+  if (options.timeSpeed !== undefined) {
+    inputs.push({
+      key: 'time',
+      label: '时间',
+      type: 'scalar',
+      defaultValue: 0,
+      previewSource: 'time',
+      description: '驱动图案持续演化与动态流动的时间相位标量',
+    })
+  }
+
+  const outputs: AggregatePortDef[] = [
+    {
+      key: 'color',
+      label: '颜色',
+      type: 'color',
+      description: '自定义节点纯运算输出的线性 RGB 颜色结果',
+    },
+  ]
+  if (options.hasHeightOutput) {
+    outputs.push({
+      key: 'height',
+      label: '高度',
+      type: 'scalar',
+      description: '与表面图案对应的归一化标量高度场，可用于调制粗糙度或凹凸细节',
+    })
+  }
+
+  const aggregate: AggregateNodeDef = {
+    id: options.id,
+    name: options.name,
+    en: options.en,
+    color: options.color,
+    description: options.description,
+    inputs,
+    outputs,
+    graph: options.innerGraph,
+  }
+
+  const outerGraph = withScopedAggregates([aggregate], () => {
+    const outer = new GraphBuilder()
+    const uv = outer.node('uv', 0, 0)
+    const clock =
+      options.timeSpeed !== undefined
+        ? outer.node('time', 0, 1, { params: { speed: options.timeSpeed } })
+        : null
+    const aggNode = outer.node(aggregateKindOf(aggregate.id), 1.05, 0.15, {
+      id: `${aggregate.id}-1`,
+      preview: true,
+    })
+
+    outer.link(uv, aggNode, 'coord', 'uv0')
+    if (clock) outer.link(clock, aggNode, 'time')
+
+    if (options.material === 'standard') {
+      const rScale = options.roughnessMap?.scale ?? -0.32
+      const rOffset = options.roughnessMap?.offset ?? 0.58
+      const metalness = options.roughnessMap?.metalness ?? 0.06
+      const roughNode = options.hasHeightOutput
+        ? outer.node('wgsl.fma', 2.05, 0.9, { params: { b: rScale, c: rOffset } })
+        : null
+      const std = outer.node('standardMaterial', 3.1, 0.15, {
+        params: { metalness, roughness: 0.36 },
+      })
+      const matOut = outer.node('materialOutput', 4.15, 0.15)
+      outer.link(aggNode, std, 'baseColor', 'color')
+      if (roughNode) {
+        outer.link(aggNode, roughNode, 'a', 'height')
+        outer.link(roughNode, std, 'roughness')
+      }
+      outer.link(std, matOut, 'color')
+    } else {
+      const basic = outer.node('basicMaterial', 2.15, 0.15)
+      const matOut = outer.node('materialOutput', 3.2, 0.15, {
+        params: { toneMapped: false },
+      })
+      outer.link(aggNode, basic, 'baseColor', 'color')
+      outer.link(basic, matOut, 'color')
+    }
+
+    return outer.build()
+  })
+
+  return { graph: outerGraph, aggregates: [aggregate] }
 }

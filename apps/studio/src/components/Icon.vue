@@ -42,9 +42,14 @@ const paths: Record<string, string> = {
   ramp: '<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6 9v6m3-7v8m3-8v8m3-8v8m3-8v8" stroke-dasharray="1 2"/>',
   mix: '<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>',
   multiply: '<path d="m6 6 12 12M18 6 6 18"/>',
-  output: '<path d="m12 2 9 5v10l-9 5-9-5V7zM3.5 7.5 12 12l8.5-4.5M12 12v9"/>',
   materialOutput:
     '<rect x="3.2" y="3.2" width="17.6" height="17.6" rx="3"/><circle cx="12" cy="12" r="5.2"/><circle cx="10.2" cy="10.2" r="1.4" fill="currentColor" stroke="none"/>',
+  aggregate:
+    '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M8.5 9.5h7M8.5 14.5h7M12 7v10"/><circle cx="3.5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="20.5" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+  aggregateInput:
+    '<rect x="3" y="4.5" width="12.5" height="15" rx="2.5"/><path d="M13 12h8m-3-3 3 3-3 3"/><circle cx="8.5" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+  aggregateOutput:
+    '<rect x="8.5" y="4.5" width="12.5" height="15" rx="2.5"/><path d="M3 12h8m-3-3 3 3-3 3"/><circle cx="15.5" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
   mrtOutput:
     '<rect x="3" y="3" width="7.5" height="7.5" rx="1.4"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.4"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.4"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.4"/><circle cx="6.75" cy="6.75" r="1.7" fill="currentColor" stroke="none"/>',
   vertexOutput:
@@ -151,6 +156,13 @@ const paths: Record<string, string> = {
   galaxy:
     '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(-28 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(32 12 12)" stroke-dasharray="2.5 2.5"/>',
   fold: '<path d="m7 15 5-5 5 5M7 9l5 5 5-5"/>',
+  copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M5.5 15.5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.5a2 2 0 0 1 2 2v.5"/>',
+  bookmark: '<path d="M6 3.5h12a1 1 0 0 1 1 1v16l-7-4.5-7 4.5v-16a1 1 0 0 1 1-1z"/>',
+  edit: '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l4 4"/>',
+  'arrow-left': '<path d="M19 12H5m6-6-6 6 6 6"/>',
+  'arrow-up': '<path d="M12 18V6m-5 5 5-5 5 5"/>',
+  'arrow-down': '<path d="M12 6v12m-5-5 5 5 5-5"/>',
+  import: '<path d="M12 3v12m-4-4 4 4 4-4M4 14v5a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-5"/>',
 }
 
 function iconPath(name: string): string {

@@ -1,13 +1,19 @@
 /**
  * 案例库着色器程序池。
- * 为每个预设案例维护独立隔离的 `UniformStore`、内置贴图仓库与已编译 `NodeMaterial`（同时兼容 `output` 与 `materialOutput`），
+ * 为每个预设案例维护独立隔离的 `UniformStore`、内置贴图仓库与已编译 `NodeMaterial`（支持附带自定义聚合节点子图），
  * 并串行异步预编译可见案例的 WGSL 管线，避免并发争抢全局 `GPUContext` 的共享编译场景。
  */
 
 import { shallowRef, type Ref } from 'vue'
 import type { NodeMaterial, UniformNode } from 'three/webgpu'
-import { indexResolvedGraph, isMaterialOutputKind, isOutputKind, resolveGraph, usesTimeFromIndex } from '../graph'
-import { showcaseGraph, type ShowcaseId } from '../showcase'
+import {
+  indexResolvedGraph,
+  isMaterialOutputKind,
+  resolveGraph,
+  usesTimeFromIndex,
+  withScopedAggregates,
+} from '../graph'
+import { showcaseDocument, showcaseInfo, type ShowcaseId } from '../showcase'
 import type { GPUContext } from './GPUContext'
 import { makeSurfaceMaterial } from './MaterialFactory'
 import { TextureAssetStore } from './TextureAssetStore'
@@ -20,8 +26,18 @@ export interface CompiledShowcaseProgram {
   readonly material: NodeMaterial
   readonly sphere: UniformNode<'float', number> | null
   readonly pbrScene: boolean
+  /** 是否在网格卡片平面视图下自动切换为 3D 球体展示受光材质。 */
+  readonly prefer3DCard: boolean
   readonly animated: boolean
 }
+
+const LIT_MATERIAL_KINDS = new Set([
+  'standardMaterial',
+  'physicalMaterial',
+  'phongMaterial',
+  'lambertMaterial',
+  'toonMaterial',
+])
 
 /** 案例库串行编译池与就绪/失败状态管理器。 */
 export class ShowcaseProgramPool {
@@ -74,31 +90,36 @@ export class ShowcaseProgramPool {
   private async compileCase(caseId: ShowcaseId, startEpoch: number): Promise<void> {
     let built: CompiledShowcaseProgram | undefined
     try {
-      const raw = showcaseGraph(caseId)
-      const resolved = resolveGraph(raw) ?? raw
-      const index = indexResolvedGraph(resolved)
-      const out =
-        resolved.nodes.find(n => isMaterialOutputKind(n.kind)) ??
-        resolved.nodes.find(n => isOutputKind(n.kind))
-      const store = new UniformStore()
-      const used = new Set<string>()
-      const { material, sphere, pbrScene } = makeSurfaceMaterial(index, out, store, used, {
-        sphere: true,
-        assets: this.assets,
-        envSampler: this.ctx.samplePmrem,
-      })
-      store.sync(resolved, index.nodes)
-      const vertOut = resolved.nodes.find(n => n.kind === 'vertexOutput')
-      const animated =
-        (out ? usesTimeFromIndex(index, out.id) : false) ||
-        (vertOut ? usesTimeFromIndex(index, vertOut.id) : false)
-      built = { caseId, store, material, sphere, pbrScene, animated }
+      const payload = showcaseDocument(caseId)
+      const aggregates = payload.aggregates ?? []
+      const info = showcaseInfo(caseId)
 
-      await this.ctx.compileMaterial(material, pbrScene)
+      built = withScopedAggregates(aggregates, () => {
+        const resolved = resolveGraph(payload.graph) ?? payload.graph
+        const index = indexResolvedGraph(resolved)
+        const out = resolved.nodes.find(n => isMaterialOutputKind(n.kind))
+        const store = new UniformStore()
+        const used = new Set<string>()
+        const { material, sphere, pbrScene } = makeSurfaceMaterial(index, out, store, used, {
+          sphere: true,
+          assets: this.assets,
+          envSampler: this.ctx.samplePmrem,
+        })
+        store.sync(resolved, index.nodes)
+        const vertOut = resolved.nodes.find(n => n.kind === 'vertexOutput')
+        const animated =
+          (out ? usesTimeFromIndex(index, out.id) : false) ||
+          (vertOut ? usesTimeFromIndex(index, vertOut.id) : false)
+        const hasLitMaterial = resolved.nodes.some(n => LIT_MATERIAL_KINDS.has(n.kind))
+        const prefer3DCard = info.category === 'pbr' || hasLitMaterial
+        return { caseId, store, material, sphere, pbrScene, prefer3DCard, animated }
+      })
+
+      await this.ctx.compileMaterial(built.material, built.pbrScene)
 
       if (this.disposed || this.ctx.epoch !== startEpoch || this.programs.has(caseId)) {
-        material.dispose()
-        store.clear()
+        built.material.dispose()
+        built.store.clear()
         return
       }
       this.programs.set(caseId, built)

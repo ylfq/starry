@@ -8,8 +8,12 @@
 import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import {
+  aggregateIdFromKind,
   definitionOf,
   formatSignature,
+  isAggregateInputKind,
+  isAggregateKind,
+  isAggregateOutputKind,
   isMaterialOutputKind,
   isOutputKind,
   nodeLabel,
@@ -20,6 +24,7 @@ import {
   resolveUniformDef,
   signaturePivot,
   visiblePhysicalSections,
+  type AggregatePortDef,
   type GNode,
   type MaterialAttributeDef,
   type MaterialUniformDef,
@@ -31,6 +36,7 @@ import { typeTraits, type ScalarType, type Width } from '../math'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
 import type { DrivenParamState } from '../editor/DrivenValues'
 import { buildCustomPropertyTip } from '../editor/PortDescriptions'
+import { portTypes } from '../editor/PortTypes'
 import { buildSelectableSignatures, buildVectorControls } from '../editor/VectorControlModel'
 import Icon from './Icon.vue'
 import InspectorParamItem from './InspectorParamItem.vue'
@@ -47,6 +53,7 @@ const props = defineProps<{
   assets?: Readonly<Record<string, TextureAssetRecord>> | undefined
   materialUniforms?: readonly MaterialUniformDef[] | undefined
   materialAttributes?: readonly MaterialAttributeDef[] | undefined
+  aggregateInputs?: readonly AggregatePortDef[] | undefined
 }>()
 
 const emit = defineEmits<{
@@ -54,7 +61,11 @@ const emit = defineEmits<{
   uploadAsset: [id: string, key: string, record: TextureAssetRecord]
   'change-signature': [id: string, signatureId: string]
   'bind-material-def': [id: string, refId: string]
+  'bind-aggregate-input': [id: string, portKey: string]
   'open-material-defs': []
+  'enter-aggregate': [id: string]
+  'open-aggregate-panel': []
+  'quick-add-aggregate-port': [direction: 'input' | 'output']
   finish: []
   reset: []
   remove: []
@@ -65,12 +76,17 @@ const foldedSections = ref<Set<string>>(new Set())
 const activeParams = computed(() => (props.current ? paramsOf(props.current) : []))
 const activeSig = computed(() => (props.current ? nodeSignature(props.current) : undefined))
 const activeSignatureText = computed(() => (activeSig.value ? formatSignature(activeSig.value) : ''))
-const isAnimatedNode = computed(() => (props.current ? Boolean(definitionOf(props.current.kind).animated) : false))
+const isAnimatedNode = computed(() => {
+  if (!props.current) return false
+  if (definitionOf(props.current.kind).animated) return true
+  if (isAggregateInputKind(props.current.kind) && boundAggregateInput.value?.previewSource === 'time') return true
+  return false
+})
 
-/** 按 `param.section` 归组参数，并对 `physicalMaterial` 按激活物理层动态过滤分组（`uniform` / `attribute` 走专用绑定面板）。 */
+/** 按 `param.section` 归组参数，并对 `physicalMaterial` 按激活物理层动态过滤分组（`uniform` / `attribute` / `aggregateInput` 走专用绑定面板）。 */
 const paramSections = computed(() => {
   const node = props.current
-  if (!node || node.kind === 'uniform' || node.kind === 'attribute') return []
+  if (!node || node.kind === 'uniform' || node.kind === 'attribute' || isAggregateInputKind(node.kind)) return []
   const allowed =
     node.kind === 'physicalMaterial' ? visiblePhysicalSections(node, props.drivenInputs) : null
 
@@ -116,8 +132,30 @@ const vertexConnectedLabels = computed(() => {
 
 const canRemoveCurrent = computed(() => {
   if (!props.current) return false
+  if (isAggregateOutputKind(props.current.kind)) return false
   if (!isOutputKind(props.current.kind)) return true
   return props.outputCount > 1
+})
+
+const isCurrentAggregateInstance = computed(() =>
+  props.current ? isAggregateKind(props.current.kind) : false,
+)
+
+const isCurrentAggregateInput = computed(() =>
+  props.current ? isAggregateInputKind(props.current.kind) : false,
+)
+
+const isCurrentAggregateOutput = computed(() =>
+  props.current ? isAggregateOutputKind(props.current.kind) : false,
+)
+
+const aggregateInputOptions = computed(() => props.aggregateInputs ?? [])
+
+const boundAggregateInput = computed(() => {
+  if (!props.current || !isAggregateInputKind(props.current.kind)) return undefined
+  const pk = typeof props.current.params.portKey === 'string' ? props.current.params.portKey : ''
+  if (!pk) return undefined
+  return aggregateInputOptions.value.find(p => p.key === pk)
 })
 
 const genericClauses = computed<readonly string[]>(() => {
@@ -213,9 +251,31 @@ const materialRefSelectTip = computed(() => {
   })
 })
 
+const aggregateInputRefTip = computed(() => {
+  const port = boundAggregateInput.value
+  const outType = activeSig.value?.output ?? 'scalar'
+  const customDesc = port?.description?.trim()
+  return buildCustomPropertyTip({
+    label: '选择输入端口',
+    typeId: outType,
+    description: port
+      ? customDesc
+        ? `${customDesc}（绑定输入端口 ${port.key}，输出类型自动推断）`
+        : `当前绑定自定义输入端口「${port.label}」（${port.key}），输出端口类型随接口定义自动推断`
+      : '下拉选择在「节点接口」中预先声明的输入端口，节点输出类型自动推断',
+  })
+})
+
 function onMaterialDefChange(refId: string): void {
   if (!props.current) return
   emit('bind-material-def', props.current.id, refId)
+  emit('finish')
+}
+
+function onAggregateInputChange(event: Event): void {
+  const select = event.currentTarget
+  if (!props.current || !(select instanceof HTMLSelectElement)) return
+  emit('bind-aggregate-input', props.current.id, select.value)
   emit('finish')
 }
 
@@ -259,7 +319,7 @@ function selectVectorScalar(scalar: ScalarType): void {
           class="selected-titles"
         >
           <strong>{{ nodeLabel(current) }}</strong>
-          <small>{{ nodeSubtitle(current, boundMaterialDef?.name) }}</small>
+          <small>{{ nodeSubtitle(current, boundMaterialDef?.name ?? boundAggregateInput?.label) }}</small>
         </div>
         <span class="selected-id">{{ definitionOf(current.kind).group }}</span>
       </div>
@@ -385,6 +445,104 @@ function selectVectorScalar(scalar: ScalarType): void {
         </button>
       </div>
 
+      <div v-if="isCurrentAggregateInstance" class="aggregate-action-box">
+        <button
+          type="button"
+          class="jump-material-defs"
+          @click="emit('enter-aggregate', aggregateIdFromKind(current.kind))"
+        >
+          <Icon name="edit" :size="13" />
+          <span>进入编辑自定义节点内部纯运算子图</span>
+          <Icon name="arrow-up-right" :size="13" />
+        </button>
+      </div>
+
+      <div v-if="isCurrentAggregateInput" class="material-ref-box">
+        <div class="param-title">
+          <strong>绑定自定义输入端口</strong>
+          <span class="readonly-hint">自动推断</span>
+        </div>
+
+        <label v-port-tip="aggregateInputRefTip" class="signature-line material-ref-select">
+          <span>输入端口</span>
+          <select
+            :value="boundAggregateInput ? boundAggregateInput.key : ''"
+            aria-label="选择自定义输入端口"
+            @change="onAggregateInputChange"
+          >
+            <option value="">— 选择输入端口 —</option>
+            <option v-for="p in aggregateInputOptions" :key="p.key" :value="p.key">
+              {{ p.label }} ({{ p.key }}) · {{ portTypes[p.type].shader }}
+            </option>
+          </select>
+        </label>
+
+        <div v-if="boundAggregateInput?.description?.trim()" class="builtin-desc-note">
+          <span class="builtin-tag">说明</span>
+          <span>{{ boundAggregateInput.description.trim() }}</span>
+        </div>
+
+        <div
+          v-if="boundAggregateInput?.previewSource && boundAggregateInput.previewSource !== 'default'"
+          class="builtin-desc-note"
+        >
+          <span class="builtin-tag">预览模拟</span>
+          <span>
+            独立预览时注入模拟{{
+              boundAggregateInput.previewSource === 'uv'
+                ? '二维坐标 (UV)'
+                : boundAggregateInput.previewSource === 'position'
+                  ? '三维坐标'
+                  : '动画时钟'
+            }}
+          </span>
+        </div>
+
+        <div class="agg-anchor-btns">
+          <button type="button" class="jump-material-defs" @click="emit('open-aggregate-panel')">
+            <Icon name="aggregate" :size="13" />
+            <span>前往「节点接口」管理输入端口</span>
+            <Icon name="arrow-up-right" :size="13" />
+          </button>
+          <button
+            type="button"
+            class="quick-port-btn"
+            @click="emit('quick-add-aggregate-port', 'input')"
+          >
+            <Icon name="plus" :size="12" />
+            <span>快速新增输入端口</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="isCurrentAggregateOutput" class="aggregate-action-box">
+        <div class="mrt-status-banner">
+          <Icon name="aggregateOutput" :size="14" />
+          <span>
+            专属自定义输出节点：将内部纯运算结果连接至此节点的各端口，即对外暴露为自定义节点输出。
+          </span>
+        </div>
+        <div class="agg-anchor-btns">
+          <button
+            type="button"
+            class="jump-material-defs"
+            @click="emit('open-aggregate-panel')"
+          >
+            <Icon name="aggregate" :size="13" />
+            <span>管理自定义输出端口</span>
+            <Icon name="arrow-up-right" :size="13" />
+          </button>
+          <button
+            type="button"
+            class="quick-port-btn"
+            @click="emit('quick-add-aggregate-port', 'output')"
+          >
+            <Icon name="plus" :size="12" />
+            <span>快速新增输出端口</span>
+          </button>
+        </div>
+      </div>
+
       <template v-if="paramSections.length">
         <div class="param-title">
           <strong>节点参数</strong>
@@ -428,11 +586,6 @@ function selectVectorScalar(scalar: ScalarType): void {
           </div>
         </template>
       </template>
-
-      <div v-else-if="current.kind === 'output'" class="output-note">
-        <Icon name="link" :size="14" />
-        {{ drivenInputs.size > 0 ? '已连接到平面纹理预览' : '连接颜色或强度以显示纹理' }}
-      </div>
 
       <button v-if="canRemoveCurrent" class="remove-node" @click="emit('remove')">
         <Icon name="trash" :size="13" />
@@ -639,6 +792,34 @@ function selectVectorScalar(scalar: ScalarType): void {
   background: var(--accent-bg-strong);
   border-color: var(--accent-border);
   color: #ffffff;
+}
+.aggregate-action-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.agg-anchor-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quick-port-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px dashed rgba(56, 232, 255, 0.34);
+  color: var(--text-1);
+  font-size: 11.5px;
+}
+.quick-port-btn:hover {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
 }
 .inspector-empty {
   padding: 12px;

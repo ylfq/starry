@@ -115,7 +115,7 @@ export function synthesizeConcreteScheme(spec: Pick<MonomorphSpec, 'inputs' | 'o
 
   const inText = allInputs.map(p => `${p.key}: ${mathTypeToDsl(p.type)}`).join(', ')
   let outText = 'void'
-  if (spec.outputs && spec.outputs.length > 1) {
+  if (spec.outputs && (spec.outputs.length > 1 || (spec.outputs.length === 1 && spec.outputs[0]!.key !== undefined))) {
     outText = '(' + spec.outputs.map(p => (p.key ? `${p.key}: ` : '') + mathTypeToDsl(p.type)).join(', ') + ')'
   } else if (spec.outputs && spec.outputs.length === 1) {
     outText = mathTypeToDsl(spec.outputs[0]!.type)

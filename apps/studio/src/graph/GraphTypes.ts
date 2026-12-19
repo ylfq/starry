@@ -174,6 +174,12 @@ export interface NodeCompileContext<T> {
   time: T
   ops: ShaderOps<T>
   inputs: NodeInputs<T>
+  /** 为真时处于纯运算聚合节点内部上下文：禁用未连线时对着色器 UV/属性的隐式回退。 */
+  pureContext?: boolean | undefined
+  /** 当前聚合上下文向专属 `aggregateInput` 节点注入的实参表达式映射表（端口键 -> 表达式）。 */
+  aggregateInputs?: ReadonlyMap<string, T> | undefined
+  /** 递归嵌套聚合编译时的循环防护集合（保存调用栈中的聚合定义 ID）。 */
+  activeAggregates?: ReadonlySet<string> | undefined
 }
 
 /** 节点编译函数签名：返回单个原生强类型表达式或拆分多通道输出。 */

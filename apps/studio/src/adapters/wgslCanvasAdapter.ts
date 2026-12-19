@@ -16,7 +16,12 @@ import {
 import type { TypeExpr } from '@starry/type-solver'
 import {
   definitionOf,
+  getActiveAggregateInterface,
+  getAggregateRegistryVersion,
   inputsOf,
+  isAggregateInputKind,
+  isAggregateKind,
+  isAggregateOutputKind,
   isMaterialOutputKind,
   isMaterialShaderKind,
   isPreviewEnabled,
@@ -66,7 +71,7 @@ const FALLBACK_PORT_STYLE: PortVisualStyle = Object.freeze({
 
 /** 按 WGSL 业务节点分组与类型决定节点卡片宽度（px）。 */
 export function wgslNodeWidth(kind: Kind): number {
-  if (kind === 'output') return 166
+  if (isAggregateKind(kind) || isAggregateOutputKind(kind)) return 216
   if (isMaterialOutputKind(kind) || isVertexOutputKind(kind) || isMaterialShaderKind(kind)) return 224
   return isWideCardKind(kind) ? 212 : 200
 }
@@ -95,15 +100,22 @@ function resolveWgslNodeMetaWithEdges(
 ): NodeRenderMeta {
   const sig = nodeSignature(node)
   const previewEnabled = isPreviewEnabled(node)
-  const isMatOut = isMaterialOutputKind(node.kind) || isVertexOutputKind(node.kind)
+  const isNoPreviewKind =
+    isMaterialOutputKind(node.kind) || isVertexOutputKind(node.kind) || isAggregateOutputKind(node.kind)
   const visibleKeys =
     node.kind === 'physicalMaterial' ? visiblePhysicalInputKeys(node, connectedInputs) : null
   const visTag = visibleKeys ? [...visibleKeys].join(',') : ''
   const boundName =
     (node.kind === 'uniform' || node.kind === 'attribute') && typeof node.params.refId === 'string' && node.params.refId
       ? (resolveMaterialDefName?.(node.kind, node.params.refId) ?? '')
+      : isAggregateInputKind(node.kind) && typeof node.params.portKey === 'string' && node.params.portKey
+        ? (getActiveAggregateInterface()?.inputs.find(p => p.key === node.params.portKey)?.label ?? '')
+        : ''
+  const aggVer =
+    isAggregateKind(node.kind) || isAggregateOutputKind(node.kind) || isAggregateInputKind(node.kind)
+      ? `|v${getAggregateRegistryVersion()}`
       : ''
-  const cacheKey = `${node.kind}|${nodeStructuralStamp(node)}|${previewEnabled ? 1 : 0}|${visTag}|${boundName}`
+  const cacheKey = `${node.kind}|${nodeStructuralStamp(node)}|${previewEnabled ? 1 : 0}|${visTag}|${boundName}${aggVer}`
   const cached = renderMetaCache.get(cacheKey)
   if (cached) return cached
 
@@ -134,6 +146,20 @@ function resolveWgslNodeMetaWithEdges(
       hasParam: true,
       portless: true,
     })
+  } else if (isAggregateInputKind(node.kind)) {
+    const refPort = {
+      key: 'portKey',
+      label: '输入端口',
+      type: sig.output ?? ('scalar' as const),
+    }
+    mappedInputs.push({
+      key: 'portKey',
+      label: refPort.label,
+      typeId: refPort.type,
+      description: resolveInputPortDescription(node, refPort, paramByKey.get('portKey'), boundName),
+      hasParam: true,
+      portless: true,
+    })
   }
 
   const meta: NodeRenderMeta = Object.freeze({
@@ -149,9 +175,10 @@ function resolveWgslNodeMetaWithEdges(
       typeId: p.type,
       description: resolveOutputPortDescription(node, p, boundName),
     })),
-    previewEnabled: isMatOut ? false : previewEnabled,
-    showPreviewToggle: !isMatOut,
+    previewEnabled: isNoPreviewKind ? false : previewEnabled,
+    showPreviewToggle: !isNoPreviewKind,
   })
+  if (renderMetaCache.size > 512) renderMetaCache.clear()
   renderMetaCache.set(cacheKey, meta)
   return meta
 }
@@ -166,7 +193,7 @@ const wgslDragDropAdapter: CanvasDragDropAdapter = {
     const inputCount =
       dragged.kind === 'physicalMaterial'
         ? visiblePhysicalInputKeys({ params: def.defaults }).size
-        : dragged.kind === 'uniform' || dragged.kind === 'attribute'
+        : dragged.kind === 'uniform' || dragged.kind === 'attribute' || isAggregateInputKind(dragged.kind)
           ? 1
           : inputsOf(dragged).length
     return {

@@ -1,11 +1,19 @@
 /**
  * 引用计数的共享 GPU Uniform 仓库。
- * 主预览、节点缩略图与数值读数计算着色器共用同一组 uniform 节点，修改节点本地参数或材质级预定义 Uniform 默认值均无需重编译管线。
+ * 主预览、节点缩略图与数值读数计算着色器共用同一组 uniform 节点，
+ * 编辑当前画布节点本地参数、材质级预定义 Uniform 默认值或活动自定义节点输入预览默认值均无需重编译管线。
  */
 
 import { uint, uniform } from 'three/tsl'
 import type { Node, UniformNode } from 'three/webgpu'
-import { uniformValueToLanes, type GNode, type Graph, type MaterialUniformDef, type ParamValue } from '../graph'
+import {
+  uniformValueToLanes,
+  type AggregateNodeDef,
+  type GNode,
+  type Graph,
+  type MaterialUniformDef,
+  type ParamValue,
+} from '../graph'
 import { laneType, type MathType } from '../math'
 
 /** 支持的 TSL 标量表达式节点联合类型。 */
@@ -16,6 +24,7 @@ interface UniformEntry {
   nodeId: string
   paramKey: string
   materialDefId: string | undefined
+  aggregateInputRef: { aggId: string; portKey: string } | undefined
   channel: number | undefined
   expr: ScalarNode
   current: number
@@ -40,7 +49,7 @@ function extractChannel(raw: ParamValue | undefined, channel: number | undefined
   return undefined
 }
 
-/** 共享 Uniform 存储管理器（含全局动画时钟 `seconds`、节点参数 uniform 与材质级预定义 uniform）。 */
+/** 共享 Uniform 存储管理器（含全局动画时钟 `seconds`、节点参数、材质级 Uniform 与聚合节点默认输入/内部参数）。 */
 export class UniformStore {
   /** 共享动画时间 uniform（单位：秒）。 */
   readonly seconds: UniformNode<'float', number> = uniform(0)
@@ -51,6 +60,7 @@ export class UniformStore {
     nodeId: string,
     paramKey: string,
     materialDefId: string | undefined,
+    aggregateInputRef: { aggId: string; portKey: string } | undefined,
     initial: number,
     channel: number | undefined,
     valueType: MathType,
@@ -66,6 +76,7 @@ export class UniformStore {
           nodeId,
           paramKey,
           materialDefId,
+          aggregateInputRef,
           channel,
           expr: node.notEqual(uint(0)),
           current: encoded,
@@ -89,6 +100,7 @@ export class UniformStore {
           nodeId,
           paramKey,
           materialDefId,
+          aggregateInputRef,
           channel,
           expr: node,
           current: initial,
@@ -123,10 +135,10 @@ export class UniformStore {
     tracker?: Set<string>,
   ): ScalarNode {
     const key = `${nodeId}|${paramKey}|${channel ?? '-'}|${valueType}`
-    return this.acquireInternal(key, nodeId, paramKey, undefined, initial, channel, valueType, tracker)
+    return this.acquireInternal(key, nodeId, paramKey, undefined, undefined, initial, channel, valueType, tracker)
   }
 
-  /** 获取或创建材质级预定义 `Uniform` 条目的共享通道句柄（多个引用同一 `defId` 的 `Uniform` 节点共用同一底层 `UniformNode`）。 */
+  /** 获取或创建材质级预定义 `Uniform` 条目的共享通道句柄。 */
   acquireMaterialUniform(
     defId: string,
     initial: number,
@@ -135,7 +147,30 @@ export class UniformStore {
     tracker?: Set<string>,
   ): ScalarNode {
     const key = `@mat|${defId}|${channel ?? '-'}|${valueType}`
-    return this.acquireInternal(key, '@mat', defId, defId, initial, channel, valueType, tracker)
+    return this.acquireInternal(key, '@mat', defId, defId, undefined, initial, channel, valueType, tracker)
+  }
+
+  /** 获取或创建聚合节点独立编辑预览时 `aggregateInput` 默认常量通道的共享句柄。 */
+  acquireAggregateInput(
+    aggId: string,
+    portKey: string,
+    initial: number,
+    channel?: number,
+    valueType: MathType = 'scalar',
+    tracker?: Set<string>,
+  ): ScalarNode {
+    const key = `@aggIn|${aggId}|${portKey}|${channel ?? '-'}|${valueType}`
+    return this.acquireInternal(
+      key,
+      '@aggIn',
+      portKey,
+      undefined,
+      { aggId, portKey },
+      initial,
+      channel,
+      valueType,
+      tracker,
+    )
   }
 
   /** 递减指定 uniform 键集合的引用计数，归零后从仓库移除以防泄漏。 */
@@ -153,7 +188,7 @@ export class UniformStore {
     const map = nodesById ?? new Map(graph.nodes.map(n => [n.id, n]))
     const changedNodes = new Set<string>()
     for (const entry of this.entries.values()) {
-      if (entry.materialDefId !== undefined) continue
+      if (entry.materialDefId !== undefined || entry.aggregateInputRef !== undefined) continue
       const node = map.get(entry.nodeId)
       if (!node) continue
       const next = extractChannel(node.params[entry.paramKey], entry.channel)
@@ -190,6 +225,33 @@ export class UniformStore {
       if (!Object.is(before, entry.current)) changedDefIds.add(defId)
     }
     return changedDefIds
+  }
+
+  /**
+   * 同步当前正在编辑的自定义节点 `aggregateInput` 默认预览常量（`@aggIn`），
+   * 返回是否有任何输入默认值发生数值变化（被外部调用的自定义节点已固化内联，不占用 Uniform）。
+   */
+  syncAggregateInputs(activeAggregate: AggregateNodeDef | null | undefined): boolean {
+    if (!activeAggregate) return false
+    let changed = false
+    const portLanesCache = new Map<string, number[]>()
+    for (const entry of this.entries.values()) {
+      const ref = entry.aggregateInputRef
+      if (!ref || ref.aggId !== activeAggregate.id) continue
+      const port = activeAggregate.inputs.find(p => p.key === ref.portKey)
+      if (!port) continue
+      let lanes = portLanesCache.get(ref.portKey)
+      if (!lanes) {
+        lanes = uniformValueToLanes(port.defaultValue, port.type)
+        portLanesCache.set(ref.portKey, lanes)
+      }
+      const next = lanes[entry.channel ?? 0]
+      if (next === undefined) continue
+      const before = entry.current
+      entry.write(next)
+      if (!Object.is(before, entry.current)) changed = true
+    }
+    return changed
   }
 
   /** 清空全部已注册 uniform 条目（设备重建或销毁时调用）。 */

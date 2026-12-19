@@ -47,11 +47,13 @@ export { defineNode, type NodeSpec } from './NodeDefinitionFactory'
 export { formatNodeSubtitle, MATH_NODE_FORMULAS } from './NodeSubtitles'
 export {
   canonicalNodeGroup,
+  isBuiltinAllowedInAggregate,
   isInputAnchorKind,
   isMatrixTransformKind,
   isNoiseKind,
   isOutputAnchorKind,
   isWideCardKind,
+  ALLOWED_AGGREGATE_BUILTIN_KINDS,
   NODE_CATEGORIES,
   NODE_DOMAIN_BY_ID,
   NODE_DOMAINS,
@@ -63,7 +65,6 @@ export {
 } from './NodeTaxonomy'
 export {
   catalog,
-  defaultGraph,
   defaultMaterialGraph,
   defaultMrtMaterialGraph,
   defaultParams,
@@ -131,7 +132,7 @@ export {
   type GraphIndex,
   type ThumbShape,
 } from './GraphTopology'
-export { compileGraph, createCompileSession, type CompileSession } from './compile'
+export { compileGraph, createCompileSession, type CompileSession, type CompileSessionOptions } from './compile'
 export {
   compileNativeIntrinsic,
   DIRECT_TSL_INTRINSICS,
@@ -194,4 +195,52 @@ export {
   type MaterialUniformDef,
   type MaterialUniformValue,
 } from './MaterialDefs'
+export {
+  adaptAggregatePortDefault,
+  AGGREGATE_COLOR_PRESETS,
+  AGGREGATE_INPUT_KIND,
+  AGGREGATE_INPUT_NODE_ID,
+  AGGREGATE_KIND_PREFIX,
+  AGGREGATE_OUTPUT_KIND,
+  AGGREGATE_OUTPUT_NODE_ID,
+  aggregateDefsStructuralStamp,
+  aggregateFullStructuralStamp,
+  aggregateIdFromKind,
+  aggregateInterfaceStamp,
+  aggregateKindOf,
+  aggregatePortToParamSpec,
+  buildAggregateInputDefinition,
+  buildAggregateNodeDefinition,
+  buildAggregateOutputDefinition,
+  cloneAggregateDef,
+  cloneAggregatePortDef,
+  collectTransitiveAggregateIds,
+  createStarterAggregateDef,
+  directAggregateDependencies,
+  getActiveAggregateInterface,
+  getAggregateDef,
+  getAggregateRegistryVersion,
+  getRegisteredAggregates,
+  isAggregateAnchorKind,
+  isAggregateInputKind,
+  isAggregateKind,
+  isAggregateOutputKind,
+  isAggregatePortMathType,
+  isAllowedInAggregate,
+  normalizePreviewSource,
+  previewSourcesForType,
+  resolveDynamicAggregateNodeDef,
+  sanitizeAggregatePortKey,
+  setActiveAggregateInterface,
+  syncAggregateRegistry,
+  uniqueAggregatePortKey,
+  validateAggregateDag,
+  withAggregateInterface,
+  withScopedAggregates,
+  wouldAggregateCreateCycle,
+  wrapOpsForAggregate,
+  type AggregateNodeDef,
+  type AggregatePortDef,
+  type AggregatePreviewSource,
+} from './AggregateNodes'
 export type { TypeDiagnostic } from '@starry/type-solver'

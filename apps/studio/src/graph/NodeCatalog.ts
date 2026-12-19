@@ -18,6 +18,10 @@ import type {
   Params,
   PortType,
 } from './GraphTypes'
+import {
+  isAggregateOutputKind,
+  resolveDynamicAggregateNodeDef,
+} from './AggregateNodes'
 import { allNodes, visiblePhysicalInputKeys, visiblePhysicalSections } from './nodes'
 import { formatNodeSubtitle } from './NodeSubtitles'
 import { cloneParamValue } from './ParamSpecs'
@@ -41,9 +45,12 @@ for (const definition of nodeDefinitions) {
 /** 所有已注册节点 `kind` 的有序列表。 */
 export const nodeKinds: Kind[] = nodeDefinitions.map(def => def.kind)
 
-/** 类型守卫：判断未知值是否为已注册的合法节点类型 `Kind`。 */
+/** 类型守卫：判断未知值是否为已注册的合法节点类型 `Kind`（含动态自定义聚合节点与聚合接口锚点）。 */
 export function isKind(value: unknown): value is Kind {
-  return typeof value === 'string' && Object.hasOwn(catalog, value)
+  return (
+    typeof value === 'string' &&
+    (Object.hasOwn(catalog, value) || resolveDynamicAggregateNodeDef(value) !== undefined)
+  )
 }
 
 /** 六种独立材质着色节点标识集合。 */
@@ -64,9 +71,9 @@ const MATERIAL_SHADER_KINDS: ReadonlySet<string> = new Set<MaterialShaderKind>([
   'physicalMaterial',
 ])
 
-/** 三种彼此独立的片元终点输出节点标识（2D 纹理输出、常规单目标材质输出、多渲染目标 MRT 材质输出）。 */
-export type OutputKind = 'output' | 'materialOutput' | 'mrtOutput'
-/** 两种三维材质渲染终点节点标识（常规单目标材质输出、MRT 多目标材质输出）。 */
+/** 两种彼此独立的片元终点输出节点标识（常规单目标材质输出、多渲染目标 MRT 材质输出）。 */
+export type OutputKind = 'materialOutput' | 'mrtOutput'
+/** 两种三维材质渲染终点节点标识（与 `OutputKind` 等价）。 */
 export type MaterialOutputKind = 'materialOutput' | 'mrtOutput'
 /** 独立顶点着色器输出节点标识（与片元终点并存并联合编译，单图至多 1 个）。 */
 export type VertexOutputKind = 'vertexOutput'
@@ -81,9 +88,9 @@ export function isMaterialOutputKind(kind: unknown): kind is MaterialOutputKind 
   return kind === 'materialOutput' || kind === 'mrtOutput'
 }
 
-/** 判断节点类型是否为独立的片元终点输出节点（`output`、`materialOutput` 或 `mrtOutput`）。 */
+/** 判断节点类型是否为独立的片元终点输出节点（`materialOutput` 或 `mrtOutput`）。 */
 export function isOutputKind(kind: unknown): kind is OutputKind {
-  return kind === 'output' || kind === 'materialOutput' || kind === 'mrtOutput'
+  return kind === 'materialOutput' || kind === 'mrtOutput'
 }
 
 /** 判断节点类型是否为独立的顶点着色器输出节点（`vertexOutput`）。 */
@@ -91,13 +98,15 @@ export function isVertexOutputKind(kind: unknown): kind is VertexOutputKind {
   return kind === 'vertexOutput'
 }
 
-/** 判断节点类型是否为单图唯一的阶段输出节点（片元终点 + 顶点输出终点）。 */
-export function isSingletonEndpointKind(kind: unknown): kind is OutputKind | VertexOutputKind {
-  return isOutputKind(kind) || isVertexOutputKind(kind)
+/** 判断节点类型是否为单图唯一的阶段输出锚点节点（着色器终点 + 顶点输出 + 自定义输出）。 */
+export function isSingletonEndpointKind(kind: unknown): boolean {
+  return isOutputKind(kind) || isVertexOutputKind(kind) || isAggregateOutputKind(kind)
 }
 
-/** 根据 `kind` 获取对应 `NodeDefinition`；未注册时抛出异常。 */
+/** 根据 `kind` 获取对应 `NodeDefinition`（动态聚合节点与聚合接口锚点优先读取当前活动接口）；未注册时抛出异常。 */
 export function definitionOf(kind: Kind): NodeDefinition {
+  const dynamic = resolveDynamicAggregateNodeDef(kind)
+  if (dynamic) return dynamic
   const definition = catalog[kind]
   if (!definition) throw new Error(`未知节点类型 ${kind}`)
   return definition
@@ -250,34 +259,6 @@ export function formatSignature(sig: Pick<NodeSignature, 'inputs' | 'outputs'>):
         ? typeName(sig.outputs[0].type)
         : 'void'
   return `(${sig.inputs.map(p => typeName(p.type)).join(', ')}): ${result}`
-}
-
-/** 构造默认启动文档「琥珀单纯形」的基础节点图。 */
-export function defaultGraph(): Graph {
-  const initial = (kind: Kind, x: number, y: number, overrides?: Params): GNode => ({
-    id: `${kind}-1`,
-    kind,
-    x,
-    y,
-    params: { ...defaultParams(kind), ...overrides },
-  })
-  return {
-    nodes: [
-      initial('uv', 0, 0),
-      initial('transformMatrix', 0, 150, { scale: [5, 5] }),
-      initial('transform', 310, 40),
-      initial('simplexNoise', 620, 40),
-      initial('ramp', 930, 0, { contrast: 1.2 }),
-      initial('output', 1240, 60),
-    ],
-    edges: [
-      { from: 'uv-1', output: 'uv0', to: 'transform-1', input: 'coord' },
-      { from: 'transformMatrix-1', to: 'transform-1', input: 'matrix' },
-      { from: 'transform-1', to: 'simplexNoise-1', input: 'coord' },
-      { from: 'simplexNoise-1', to: 'ramp-1', input: 'factor' },
-      { from: 'ramp-1', to: 'output-1', input: 'surface' },
-    ],
-  }
 }
 
 /** 构造常规单目标材质输出的基础起步节点图（`standardMaterial` 输出颜色连接至常规 `materialOutput`）。 */

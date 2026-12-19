@@ -171,12 +171,18 @@ export function formatNodeSubtitle(
   fallbackEn: string,
   boundMaterialDefName?: string,
 ): string {
-  if (node.kind === 'uniform' || node.kind === 'attribute') {
+  if (node.kind === 'uniform' || node.kind === 'attribute' || node.kind === 'aggregateInput') {
     return boundMaterialDefName?.trim() || '未绑定'
   }
   if (node.kind === 'varying') {
     const rawIdent = typeof node.params?.name === 'string' ? node.params.name.trim() : ''
     return rawIdent || 'Vert → Frag'
+  }
+  if (node.kind === 'aggregateOutput') {
+    return fallbackEn
+  }
+  if (node.kind.startsWith('agg:')) {
+    return fallbackEn || 'Custom Node'
   }
   const formula = MATH_NODE_FORMULAS[node.kind]
   if (formula) return formula

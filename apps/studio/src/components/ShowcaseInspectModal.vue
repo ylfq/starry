@@ -8,7 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { is3DPreviewMode, type PreviewMode, type ShowcaseRenderer } from '../gpu'
 import type { ShowcaseCase, ShowcaseId } from '../showcase'
-import { PBR_SHAPE_CHOICES, TEXTURE_SHAPE_CHOICES } from '../editor/PreviewShapes'
+import { PBR_SHAPE_CHOICES } from '../editor/PreviewShapes'
 import { useSphereRotation } from '../editor/useSphereRotation'
 import EnvIntensityControl from './EnvIntensityControl.vue'
 import Icon from './Icon.vue'
@@ -18,7 +18,7 @@ const props = defineProps<{
   index: number
   total: number
   initialMode: PreviewMode
-  stats: { nodes: number; edges: number }
+  stats: { nodes: number; edges: number; aggregates: number; hasMrt: boolean }
   renderer: ShowcaseRenderer
 }>()
 
@@ -28,9 +28,14 @@ const emit = defineEmits<{
   open: [id: ShowcaseId]
 }>()
 
-const isPbrCase = computed(() => props.item.category === 'pbr')
-const shapeChoices = computed(() => (isPbrCase.value ? PBR_SHAPE_CHOICES : TEXTURE_SHAPE_CHOICES))
+const isPbrCase = computed(() => props.item.category === 'pbr' || props.item.category === 'aggregate')
+const shapeChoices = PBR_SHAPE_CHOICES
 const inspectMode = ref<PreviewMode>(props.item.category === 'pbr' ? 'sphere' : props.initialMode)
+const outputModelLabel = computed(() => {
+  if (props.stats.hasMrt) return 'MRT 多目标物理材质'
+  if (props.stats.aggregates > 0) return `自定义节点 (${props.stats.aggregates}) + 3D 着色器`
+  return '3D PBR 材质输出'
+})
 const envIntensity = ref(1)
 const modalStage = ref<HTMLDivElement>()
 const modalCanvas = ref<HTMLCanvasElement>()
@@ -81,8 +86,6 @@ watch(
   () => props.item.id,
   () => {
     if (props.item.category === 'pbr' && inspectMode.value === 'plane') {
-      inspectMode.value = 'sphere'
-    } else if (props.item.category !== 'pbr' && inspectMode.value !== 'plane' && inspectMode.value !== 'sphere') {
       inspectMode.value = 'sphere'
     }
     orbit.reset()
@@ -214,7 +217,7 @@ onBeforeUnmount(() => {
               实时动态
             </span>
             <span v-else class="showcase-badge static-badge">
-              {{ isPbrCase ? '3D PBR 材质' : '程序化纹理' }}
+              {{ stats.aggregates > 0 ? '自定义节点着色器' : '3D PBR 材质' }}
             </span>
           </div>
           <button type="button" class="icon-button" aria-label="关闭预览" @click="emit('close')">
@@ -236,11 +239,15 @@ onBeforeUnmount(() => {
         <dl class="inspect-specs">
           <div>
             <dt>节点规模</dt>
-            <dd>{{ stats.nodes }} 节点 · {{ stats.edges }} 连线</dd>
+            <dd>
+              {{ stats.nodes }} 节点 · {{ stats.edges }} 连线{{
+                stats.aggregates > 0 ? ` · ${stats.aggregates} 自定义` : ''
+              }}
+            </dd>
           </div>
           <div>
             <dt>输出模型</dt>
-            <dd>{{ isPbrCase ? '独立 PBR 材质输出' : '独立程序化纹理输出' }}</dd>
+            <dd>{{ outputModelLabel }}</dd>
           </div>
         </dl>
 

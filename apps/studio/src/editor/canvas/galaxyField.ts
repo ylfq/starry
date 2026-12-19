@@ -121,7 +121,7 @@ function hashString(str: string): number {
 }
 
 function portTypeToPalette(type: PortType | undefined, kind: string): number {
-  if (kind === 'output') return 2
+  if (kind === 'materialOutput' || kind === 'mrtOutput' || kind === 'aggregateOutput') return 2
   switch (type) {
     case 'scalar':
       return 0

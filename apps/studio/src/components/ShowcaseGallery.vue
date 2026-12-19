@@ -9,7 +9,7 @@ import { gpuServiceKey, ShowcaseRenderer, type PreviewMode } from '../gpu'
 import {
   showcaseCases,
   showcaseCategories,
-  showcaseGraph,
+  showcaseDocument,
   type ShowcaseCase,
   type ShowcaseCategoryId,
   type ShowcaseId,
@@ -20,7 +20,7 @@ import ShowcaseCard from './ShowcaseCard.vue'
 import ShowcaseInspectModal from './ShowcaseInspectModal.vue'
 
 defineProps<{
-  activePreset: ShowcaseId
+  activePreset?: ShowcaseId | undefined
 }>()
 
 const emit = defineEmits<{
@@ -37,11 +37,26 @@ const inspectId = ref<ShowcaseId | null>(null)
 
 const { bindCardStage, bindCardCanvas } = useShowcaseGrid(renderer, galleryMode)
 
-// 预计算每个案例的节点与连线规模，避免渲染期间重复构图
-const graphStats = new Map<ShowcaseId, { nodes: number; edges: number }>(
+// 预计算每个案例的主图与聚合子图节点规模，避免渲染期间重复构图
+const graphStats = new Map<
+  ShowcaseId,
+  { nodes: number; edges: number; aggregates: number; hasMrt: boolean }
+>(
   showcaseCases.map(item => {
-    const graph = showcaseGraph(item.id)
-    return [item.id, { nodes: graph.nodes.length, edges: graph.edges.length }]
+    const payload = showcaseDocument(item.id)
+    const aggs = payload.aggregates ?? []
+    const innerNodes = aggs.reduce((acc, agg) => acc + agg.graph.nodes.length, 0)
+    const innerEdges = aggs.reduce((acc, agg) => acc + agg.graph.edges.length, 0)
+    const hasMrt = payload.graph.nodes.some(n => n.kind === 'mrtOutput')
+    return [
+      item.id,
+      {
+        nodes: payload.graph.nodes.length + innerNodes,
+        edges: payload.graph.edges.length + innerEdges,
+        aggregates: aggs.length,
+        hasMrt,
+      },
+    ]
   }),
 )
 
@@ -68,7 +83,7 @@ function categoryCount(id: ShowcaseCategoryId): number {
 }
 
 function statsOf(id: ShowcaseId) {
-  return graphStats.get(id) ?? { nodes: 0, edges: 0 }
+  return graphStats.get(id) ?? { nodes: 0, edges: 0, aggregates: 0, hasMrt: false }
 }
 
 function stepInspect(delta: -1 | 1): void {
@@ -101,7 +116,7 @@ onBeforeUnmount(() => renderer.dispose())
             </span>
           </div>
           <p class="hero-subtitle">
-            全部案例均由繁星（Starry）原生程序化节点实时编译为 WebGPU 着色器，点击画布可沉浸检视，或一键载入设计台再创作。
+            全部案例均由繁星（Starry）着色器节点与纯运算自定义节点实时编译为 WebGPU 着色器，点击画布可沉浸检视，或一键载入设计台再创作。
           </p>
         </div>
         <div class="hero-controls">
