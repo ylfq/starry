@@ -24,11 +24,14 @@ import {
 import { useGPUThumbnails } from '../editor/canvas/useGPUThumbnails'
 import type { ConnectOutcome } from '../editor/useGraphEditor'
 import {
+  aggregateIdFromKind,
   findBuiltinAttributeDef,
   findBuiltinUniformDef,
   indexResolvedGraph,
+  isAggregateKind,
   nodeLabel,
   resolveThumbShapeFromIndex,
+  type AggregatePortDef,
   type Edge,
   type GNode,
   type Graph,
@@ -50,6 +53,8 @@ const props = defineProps<{
   compatiblePorts: (pending: PortRef) => Set<string>
   materialUniforms?: readonly MaterialUniformDef[] | undefined
   materialAttributes?: readonly MaterialAttributeDef[] | undefined
+  aggregateInputs?: readonly AggregatePortDef[] | undefined
+  registryTick?: number | undefined
 }>()
 
 const emit = defineEmits<{
@@ -63,6 +68,7 @@ const emit = defineEmits<{
   'edit-param': [id: string, key: string, value: ParamValue]
   'finish-edit': []
   'galaxy-change': [active: boolean]
+  'enter-aggregate': [aggId: string]
   add: []
   'drop-node': [kind: Kind, x: number, y: number, signature?: string]
 }>()
@@ -169,13 +175,16 @@ const uniformNamesById = computed(
 const attributeNamesById = computed(
   () => new Map((props.materialAttributes ?? []).map(a => [a.id, a.name])),
 )
-const canvasAdapter = createWgslCanvasAdapter(
-  nodeId => connectedInputsByNode.value.get(nodeId),
-  (kind, refId) =>
-    kind === 'uniform'
-      ? (findBuiltinUniformDef(refId)?.name ?? uniformNamesById.value.get(refId))
-      : (findBuiltinAttributeDef(refId)?.name ?? attributeNamesById.value.get(refId)),
-)
+const canvasAdapter = computed(() => {
+  void props.registryTick
+  return createWgslCanvasAdapter(
+    nodeId => connectedInputsByNode.value.get(nodeId),
+    (kind, refId) =>
+      kind === 'uniform'
+        ? (findBuiltinUniformDef(refId)?.name ?? uniformNamesById.value.get(refId))
+        : (findBuiltinAttributeDef(refId)?.name ?? attributeNamesById.value.get(refId)),
+  )
+})
 
 function previewPosition(node: GNode): Point {
   return (
@@ -258,10 +267,22 @@ function onHostClick(event: MouseEvent): void {
 }
 
 function onHostDblClick(event: MouseEvent): void {
-  if (!isGalaxyInteractive.value) return
   const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('.canvas-tools, .galaxy-banner, button')) return
-  galaxyRef.value?.handleSurfaceDblClick(localPointOf(event))
+  if (isGalaxyInteractive.value) {
+    if (target?.closest('.canvas-tools, .galaxy-banner, button')) return
+    galaxyRef.value?.handleSurfaceDblClick(localPointOf(event))
+    return
+  }
+  // 双击画布上的自定义聚合节点卡片标题/空白区即可钻取进入其内部纯运算子图
+  if (target?.closest('input, select, textarea, button, [data-port-node]')) return
+  const cardEl = target?.closest('[data-node-id]')
+  const nodeId = cardEl?.getAttribute('data-node-id')
+  if (!nodeId) return
+  const node = nodesById.value.get(nodeId)
+  if (node && isAggregateKind(node.kind)) {
+    event.stopPropagation()
+    emit('enter-aggregate', aggregateIdFromKind(node.kind))
+  }
 }
 
 function focusStar(worldPt: Point): void {
@@ -388,13 +409,14 @@ defineExpose({
       <template #param-field="{ node, port, source }">
         <NodeParamField
           v-if="findNodeParam(node, port.key)"
-          :key="node.kind + ':' + (node.signature ?? '')"
+          :key="node.kind + ':' + (node.signature ?? '') + ':' + (registryTick ?? 0)"
           :node="node"
           :param="findNodeParam(node, port.key)!"
           :label="port.label"
           :driven-state="drivenStateOf(node, port.key, source)"
           :material-uniforms="materialUniforms"
           :material-attributes="materialAttributes"
+          :aggregate-inputs="aggregateInputs"
           @change="emit('edit-param', node.id, port.key, $event)"
           @finish="emit('finish-edit')"
         />

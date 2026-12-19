@@ -5,11 +5,13 @@
  */
 
 import {
+  AGGREGATE_INPUT_KIND,
   definitionOf,
   isAnimatedBuiltinUniformId,
   nodeSignature,
   outputTypeOf,
   paramsOf,
+  type AggregateNodeDef,
   type Graph,
   type GraphIndex,
 } from '../graph'
@@ -88,10 +90,15 @@ export function emptyReadoutPlan(): GraphReadoutPlan {
   }
 }
 
-/** 分析每个节点的空间依赖、时间依赖，以及标量读数与已连接属性实时读数的打包布局。 */
-export function planGraphReadouts(graph: Graph, index: GraphIndex): GraphReadoutPlan {
+/** 分析每个节点的空间依赖、时间依赖，以及标量读数与已连接属性实时读数的打包布局（原生感知聚合输入端口预览模拟源）。 */
+export function planGraphReadouts(
+  graph: Graph,
+  index: GraphIndex,
+  activeAggregate?: AggregateNodeDef | null,
+): GraphReadoutPlan {
   const infoMap = new Map<string, NodeEvalInfo>()
   const active = new Set<string>()
+  const aggPortByKey = new Map((activeAggregate?.inputs ?? []).map(p => [p.key, p]))
 
   function evaluate(id: string): NodeEvalInfo {
     const cached = infoMap.get(id)
@@ -108,9 +115,32 @@ export function planGraphReadouts(graph: Graph, index: GraphIndex): GraphReadout
     }
     active.delete(id)
 
+    if (node.kind === AGGREGATE_INPUT_KIND) {
+      const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
+      const port = portKey ? aggPortByKey.get(portKey) : undefined
+      const src = port?.previewSource ?? 'default'
+      const spatial = src === 'uv' || src === 'position'
+      const animated = src === 'time'
+      const output = nodeSignature(node).output
+      const scalarOutput =
+        output === 'scalar' || output === 'int' || output === 'uint' || output === 'bool' ? output : null
+      const info: NodeEvalInfo = {
+        spatial,
+        animated,
+        readoutType: !spatial && scalarOutput ? scalarOutput : null,
+      }
+      infoMap.set(id, info)
+      return info
+    }
+
     const def = definitionOf(node.kind)
     const connectedInputs = new Set(inputs?.keys() ?? [])
-    const localSpatial = typeof def.spatial === 'function' ? def.spatial(connectedInputs) : Boolean(def.spatial)
+    // 在纯运算聚合节点上下文中禁用未连线隐式 UV 空间回退，空间性仅沿聚合输入端口传播
+    const localSpatial = activeAggregate
+      ? false
+      : typeof def.spatial === 'function'
+        ? def.spatial(connectedInputs)
+        : Boolean(def.spatial)
     const spatial = localSpatial || deps.some(d => d.spatial)
     const localAnimated =
       Boolean(def.animated) ||

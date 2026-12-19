@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 工作室多功能原生弹窗组件。
- * 统一承载「操作与快捷键帮助」「导出 PNG / PBR 贴图包 / Three.js TSL 代码 / JSON 项目」
- * 与「项目设置（重命名、打开 JSON、新建独立纹理图或独立 PBR 材质模板）」三种模式。
+ * 统一承载「操作与快捷键帮助」「导出 PNG / MRT 贴图包 / Three.js TSL 代码 / JSON 项目」
+ * 与「项目设置（重命名、打开 JSON、新建着色器或自定义聚合节点模板）」三种模式。
  */
 
 import { nextTick, ref } from 'vue'
@@ -16,6 +16,7 @@ export type DialogKind = 'help' | 'export' | 'document'
 
 const props = defineProps<{
   doc: DocumentState
+  activeMode: 'shader' | 'aggregate'
   resolution: number
   hasTimeNode: boolean
   gpuStatus: GPUStatus
@@ -29,7 +30,7 @@ const emit = defineEmits<{
   'update:resolution': [size: number]
   rename: [name: string]
   import: [doc: DocumentState]
-  'new-texture': []
+  'new-aggregate': []
   'new-material': []
   'new-mrt-material': []
   notify: [message: string]
@@ -77,8 +78,8 @@ function saveName(): void {
   close()
 }
 
-function createNewTexture(): void {
-  emit('new-texture')
+function createNewAggregate(): void {
+  emit('new-aggregate')
   close()
 }
 
@@ -187,7 +188,15 @@ defineExpose({ open, isOpen })
     <div v-if="modal" class="dialog-inner">
       <header>
         <h2>
-          {{ modal === 'help' ? '操作与快捷键' : modal === 'export' ? '导出材质、纹理与代码' : '项目设置' }}
+          {{
+            modal === 'help'
+              ? '操作与快捷键'
+              : modal === 'export'
+                ? activeMode === 'aggregate'
+                  ? '导出自定义节点与 TSL 函数'
+                  : '导出着色器、图像与代码'
+                : '项目设置'
+          }}
         </h2>
         <button class="icon-button" aria-label="关闭" @click="close">
           <Icon name="close" :size="18" />
@@ -195,8 +204,7 @@ defineExpose({ open, isOpen })
       </header>
       <template v-if="modal === 'help'">
         <p>
-          从左侧点击或直接拖拽节点到画布即可创建节点。「纹理输出」「材质输出（常规单目标）」与「MRT
-          材质输出（多渲染目标）」彼此独立；六种独立材质着色节点统一输出颜色信息，连入任一材质输出后渲染。
+          从左侧点击或直接拖拽节点到画布即可创建节点。工作台统一支持「3D 着色器编辑（常规材质输出 / MRT 多目标输出）」与「自定义节点（纯运算可复用子图）」，双击画布中的自定义节点卡片即可进入编辑内部算法。
         </p>
         <div v-for="t in tips" :key="t[0]" class="shortcut">
           <span>{{ t[0] }}</span>
@@ -205,7 +213,13 @@ defineExpose({ open, isOpen })
       </template>
 
       <template v-else-if="modal === 'export'">
-        <p>按所选分辨率单遍烘焙多渲染目标（MRT）贴图包，导出零损耗 Three.js WebGPU TSL / MRT 代码，或保存项目文件。</p>
+        <p>
+          {{
+            activeMode === 'aggregate'
+              ? '导出当前自定义节点的独立预览 PNG、纯函数 Three.js TSL 模块或可复用 JSON 文件。'
+              : '按所选分辨率烘焙图像或多渲染目标（MRT）贴图包，导出零损耗 Three.js WebGPU TSL 代码，或保存项目文件。'
+          }}
+        </p>
         <label class="dialog-resolution">
           烘焙尺寸
           <select :value="resolution" @change="onResolutionChange">
@@ -214,7 +228,7 @@ defineExpose({ open, isOpen })
         </label>
 
         <button
-          v-if="hasMrtOutput"
+          v-if="activeMode === 'shader' && hasMrtOutput"
           class="dialog-choice"
           :disabled="!!busyTask || gpuStatus !== 'ready'"
           @click="handleExportMrtZip"
@@ -239,8 +253,14 @@ defineExpose({ open, isOpen })
         <button class="dialog-choice" @click="handleExportTSL">
           <Icon name="code" />
           <span>
-            <strong>导出 Three.js TSL 代码 (.ts)</strong>
-            <small>生成自包含 WebGPU NodeMaterial 模块（保留三维坐标、时间动画与顶点置换）</small>
+            <strong>{{ activeMode === 'aggregate' ? '导出自定义节点 TSL 函数 (.ts)' : '导出 Three.js TSL 代码 (.ts)' }}</strong>
+            <small>
+              {{
+                activeMode === 'aggregate'
+                  ? '生成无外部依赖的纯函数 TSL 子图模块，可直接导入任意 Three.js WebGPU 项目调用'
+                  : '生成自包含 WebGPU NodeMaterial 模块（内联全部自定义节点、保留三维坐标、动画与顶点置换）'
+              }}
+            </small>
           </span>
           <Icon name="export" :size="16" />
         </button>
@@ -273,22 +293,22 @@ defineExpose({ open, isOpen })
           <button type="button" class="dialog-choice compact" @click="createNewMaterial">
             <Icon name="materialOutput" />
             <span>
-              <strong>新建常规 3D 材质</strong>
-              <small>单颜色输出 · 通用兼容普通渲染器与离屏 RenderTarget</small>
+              <strong>新建常规 3D 着色器</strong>
+              <small>单颜色材质输出 · 通用兼容普通渲染器与离屏 RenderTarget</small>
             </span>
           </button>
           <button type="button" class="dialog-choice compact" @click="createNewMrtMaterial">
             <Icon name="mrtOutput" />
             <span>
-              <strong>新建 MRT 物理材质</strong>
+              <strong>新建 MRT 物理着色器</strong>
               <small>多渲染目标 G-Buffer · 支持同时输出附加数据通道</small>
             </span>
           </button>
-          <button type="button" class="dialog-choice compact" @click="createNewTexture">
-            <Icon name="output" />
+          <button type="button" class="dialog-choice compact" @click="createNewAggregate">
+            <Icon name="aggregate" />
             <span>
-              <strong>新建 2D 程序化纹理</strong>
-              <small>独立平面「纹理输出」· 适合程序化贴图烘焙</small>
+              <strong>新建自定义节点</strong>
+              <small>纯运算可复用子图 · 专属自定义输入 / 输出端口，无着色器外部依赖</small>
             </span>
           </button>
         </div>

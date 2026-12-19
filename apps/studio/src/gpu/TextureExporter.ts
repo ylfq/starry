@@ -4,7 +4,15 @@
  */
 
 import { RenderTarget, RGBAFormat, UnsignedByteType, type Node } from 'three/webgpu'
-import { indexResolvedGraph, isOutputKind, type GNode, type Graph, type MaterialDefinitions } from '../graph'
+import {
+  AGGREGATE_OUTPUT_KIND,
+  indexResolvedGraph,
+  isOutputKind,
+  type AggregateNodeDef,
+  type GNode,
+  type Graph,
+  type MaterialDefinitions,
+} from '../graph'
 import type { GPUContext } from './GPUContext'
 import {
   makeExportMaterial,
@@ -21,6 +29,9 @@ export interface ExportGraphOptions {
   assets?: TextureAssetStore | undefined
   envIntensity?: number | undefined
   materialDefs?: MaterialDefinitions | undefined
+  aggregates?: readonly AggregateNodeDef[] | undefined
+  activeAggregate?: AggregateNodeDef | null | undefined
+  aggregateOutputPort?: string | undefined
 }
 
 function resolveExportTarget(graph: Graph, targetId?: string): GNode | undefined {
@@ -31,6 +42,7 @@ function resolveExportTarget(graph: Graph, targetId?: string): GNode | undefined
   return (
     graph.nodes.find(n => n.kind === 'mrtOutput') ??
     graph.nodes.find(n => n.kind === 'materialOutput') ??
+    graph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND) ??
     graph.nodes.find(n => isOutputKind(n.kind))
   )
 }
@@ -93,6 +105,8 @@ export async function renderGraphPixels(
     assets: options?.assets,
     envSampler: ctx.samplePmrem,
     materialDefs: options?.materialDefs,
+    activeAggregate: options?.activeAggregate,
+    aggregateOutputPort: options?.aggregateOutputPort,
   })
   const rt = new RenderTarget(w, h, {
     format: RGBAFormat,
@@ -106,6 +120,7 @@ export async function renderGraphPixels(
   try {
     store.sync(resolvedGraph, index.nodes)
     store.syncMaterialUniforms(options?.materialDefs?.uniforms)
+    store.syncAggregateInputs(options?.activeAggregate)
     store.seconds.value = seconds
     ctx.renderToTarget(material, rt, options?.envIntensity)
     const raw = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, w, h)
@@ -252,7 +267,7 @@ export async function exportMrtArchiveZip(
   size: number,
   seconds: number,
   projectName: string,
-  options?: Pick<ExportGraphOptions, 'targetId' | 'assets' | 'envIntensity' | 'materialDefs'>,
+  options?: Pick<ExportGraphOptions, 'targetId' | 'assets' | 'envIntensity' | 'materialDefs' | 'aggregates'>,
 ): Promise<void> {
   const renderer = ctx.renderer
   if (!renderer || ctx.status.value !== 'ready') {

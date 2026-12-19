@@ -1,21 +1,20 @@
 /**
  * 极坐标与光影类动态着色器案例节点图（星云漩涡、量子干涉波、霓虹万花筒、等离子反应堆）。
+ * 核心纯运算场均封装为自定义聚合节点，由外层着色器传入 UV 与时间驱动。
  */
 
-import type { Graph } from '../graph'
-import { GraphBuilder } from './GraphBuilder'
+import { buildAggregateShaderPayload, GraphBuilder, type ShowcasePayload } from './GraphBuilder'
 
 /** 02 星云漩涡：无缝极坐标对数旋臂 + 3D 单纯形湍流 + 炽热吸积盘环。 */
-export function chromaticVortexGraph(): Graph {
+export function chromaticVortexCase(): ShowcasePayload {
   const g = new GraphBuilder()
 
-  // 左侧极坐标拆解：半径居上走廊，角度居中，时间居下走廊
-  const uv = g.node('uv', 0, 0.2)
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.2)
+  const timeIn = g.aggInput('time', 'scalar', 0, 1.3)
   const centered = g.node('subtract', 1, 0.2, { signature: 'uv', params: { b: [0.5, 0.5] } })
   const radius = g.node('wgsl.length', 2, -1.6, { signature: 'uv->scalar' })
   const xy = g.node('split', 2, 0.2)
   const angle = g.node('wgsl.atan2', 3, 0.2)
-  const clock = g.node('time', 2, 2.3, { params: { speed: 0.9 } })
 
   // 螺旋扭转角：theta + 2.4 / (r + 0.22) - t * 0.9
   const rBias = g.node('add', 3, -0.7, { params: { b: 0.22 } })
@@ -33,14 +32,14 @@ export function chromaticVortexGraph(): Graph {
   const coord3 = g.node('combine', 9, 0.3, { signature: 'color' })
   const nebula = g.node('simplexNoise', 10, 0.3, { signature: 'color', params: { seed: 14 } })
 
-  // 下方旋臂波通道：armPhase 紧接 swirlAngle，避免长连线穿越星云噪声
+  // 下方旋臂波通道
   const armPhase = g.node('wgsl.fma', 7, 2.2, { params: { b: 3 } })
   const nebPhase = g.node('product', 11, 1.3, { params: { b: 3.4 } })
   const armSum = g.node('add', 12, 1.6)
   const armSin = g.node('sin', 13, 1.6)
   const armWave = g.node('wgsl.fma', 14, 1.6, { params: { b: 0.5, c: 0.5 } })
 
-  // 顶部径向走廊：炽热吸积环、事件视界遮罩与外缘衰减各占独立水平泳道
+  // 顶部径向走廊：炽热吸积环、事件视界遮罩与外缘衰减
   const ringDelta = g.node('subtract', 13, -3.2, { params: { b: 0.165 } })
   const ringAbs = g.node('abs', 14, -3.2)
   const ringDecay = g.node('product', 15, -3.2, { params: { b: -16 } })
@@ -65,9 +64,9 @@ export function chromaticVortexGraph(): Graph {
   })
   const tintFactor = g.node('product', 20, 1.5)
   const finalMix = g.node('mix', 21, 0.2)
-  const output = g.node('output', 22, 0.2)
+  const output = g.aggOutput(22, 0.2)
 
-  g.link(uv, centered, 'a', 'uv0')
+  g.link(coordIn, centered, 'a')
   g.link(centered, radius, 'a')
   g.link(centered, xy, 'a')
   g.link(xy, angle, 'a', 'y')
@@ -76,7 +75,7 @@ export function chromaticVortexGraph(): Graph {
   g.link(radius, rBias, 'a')
   g.link(rBias, twistBase, 'b')
   g.link(twistBase, twistSpin, 'a')
-  g.link(clock, twistSpin, 'b')
+  g.link(timeIn, twistSpin, 'b')
   g.link(angle, swirlAngle, 'a')
   g.link(twistSpin, swirlAngle, 'b')
 
@@ -87,7 +86,7 @@ export function chromaticVortexGraph(): Graph {
   g.link(rScale, sx, 'b')
   g.link(sinA, sy, 'a')
   g.link(rScale, sy, 'b')
-  g.link(clock, tSlow, 'a')
+  g.link(timeIn, tSlow, 'a')
   g.link(sx, coord3, 'a')
   g.link(sy, coord3, 'b')
   g.link(tSlow, coord3, 'c')
@@ -125,18 +124,26 @@ export function chromaticVortexGraph(): Graph {
   g.link(rampGold, finalMix, 'a')
   g.link(rampCyan, finalMix, 'b')
   g.link(tintFactor, finalMix, 'factor')
-  g.link(finalMix, output, 'surface')
+  g.link(finalMix, output, 'color')
 
-  return g.build()
+  return buildAggregateShaderPayload({
+    id: 'chromatic-vortex-fx',
+    name: '星云漩涡场',
+    en: 'Chromatic Vortex',
+    color: '#ffbe6b',
+    description: '无缝极坐标对数旋臂、3D 湍流云气与炽热吸积光环自定义节点。',
+    innerGraph: g.build(),
+    timeSpeed: 0.9,
+    material: 'basic',
+  })
 }
 
 /** 05 量子干涉波：双轨道相干波源实时叠加，呈现莫尔干涉条纹与高能波核。 */
-export function quantumRipplesGraph(): Graph {
+export function quantumRipplesCase(): ShowcasePayload {
   const g = new GraphBuilder()
 
-  // 时间位于双轨道中轴直达右侧波相；UV 紧邻距离计算节点放置，消除跨图长线
-  const clock = g.node('time', 0, 1.4, { params: { speed: 1.05 } })
-  const uv = g.node('uv', 4, 0.7)
+  const timeIn = g.aggInput('time', 'scalar', 0, 1.2)
+  const coordIn = g.aggInput('coord', 'uv', 4, 1.1)
 
   // 波源 1：上方椭圆轨道
   const t1x = g.node('product', 1, -0.6, { params: { b: 0.9 } })
@@ -156,7 +163,7 @@ export function quantumRipplesGraph(): Graph {
   const y2 = g.node('wgsl.fma', 3, 3.1, { params: { b: 0.22, c: 0.5 } })
   const p2 = g.node('combine', 4, 2.65)
 
-  // 双波源距离与行进圆波（时间波相位于中轴下方走廊，UV 位于中轴上方，互不遮挡）
+  // 双波源距离与行进圆波
   const d1 = g.node('wgsl.distance', 5, -0.4, { signature: 'uv,uv->scalar' })
   const tWave1 = g.node('product', 5, 1.1, { params: { b: -4.2 } })
   const tWave2 = g.node('product', 5, 1.9, { params: { b: -3.8 } })
@@ -167,14 +174,14 @@ export function quantumRipplesGraph(): Graph {
   const w1 = g.node('sin', 7, 0.2)
   const w2 = g.node('sin', 7, 2.2)
 
-  // 上/下双核指数辉光分列外侧走廊，再在 energy 前汇合
+  // 上/下双核指数辉光
   const d1Neg = g.node('product', 7, -1.2, { params: { b: -13 } })
   const core1 = g.node('wgsl.exp', 8, -1.2)
   const d2Neg = g.node('product', 7, 3.2, { params: { b: -13 } })
   const core2 = g.node('wgsl.exp', 8, 3.2)
   const cores = g.node('add', 11, -1.1)
 
-  // 中间相干叠加通道：|0.5 * (w1 + w2)| ^ 1.35
+  // 中间相干叠加通道
   const wSum = g.node('add', 8, 0.6)
   const wAvg = g.node('product', 9, 0.6, { params: { b: 0.5 } })
   const wAbs = g.node('abs', 10, 0.6)
@@ -183,7 +190,7 @@ export function quantumRipplesGraph(): Graph {
   const energyRaw = g.node('wgsl.fma', 12, 0.0, { params: { b: 0.82 } })
   const energy = g.node('wgsl.saturate', 13, 0.0)
 
-  // 下方相位差通道紧接 w1 / w2，不穿越中间叠加线
+  // 下方相位差通道
   const wDiff = g.node('subtract', 8, 1.8)
   const mixRaw = g.node('wgsl.fma', 12, 1.8, { params: { b: 0.35, c: 0.5 } })
   const mixFactor = g.node('wgsl.saturate', 14, 1.8)
@@ -195,10 +202,10 @@ export function quantumRipplesGraph(): Graph {
     params: { shadow: '#0c061d', mid: '#9e2ce6', highlight: '#ff9fe7', contrast: 1.24 },
   })
   const finalMix = g.node('mix', 15, 0.4)
-  const output = g.node('output', 16, 0.4)
+  const output = g.aggOutput(16, 0.4)
 
-  g.link(clock, t1x, 'a')
-  g.link(clock, t1y, 'a')
+  g.link(timeIn, t1x, 'a')
+  g.link(timeIn, t1y, 'a')
   g.link(t1x, c1x, 'a')
   g.link(t1y, s1y, 'a')
   g.link(c1x, x1, 'a')
@@ -206,8 +213,8 @@ export function quantumRipplesGraph(): Graph {
   g.link(x1, p1, 'a')
   g.link(y1, p1, 'b')
 
-  g.link(clock, t2x, 'a')
-  g.link(clock, t2y, 'a')
+  g.link(timeIn, t2x, 'a')
+  g.link(timeIn, t2y, 'a')
   g.link(t2x, s2x, 'a')
   g.link(t2y, c2y, 'a')
   g.link(s2x, x2, 'a')
@@ -215,12 +222,12 @@ export function quantumRipplesGraph(): Graph {
   g.link(x2, p2, 'a')
   g.link(y2, p2, 'b')
 
-  g.link(uv, d1, 'a', 'uv0')
+  g.link(coordIn, d1, 'a')
   g.link(p1, d1, 'b')
-  g.link(uv, d2, 'a', 'uv0')
+  g.link(coordIn, d2, 'a')
   g.link(p2, d2, 'b')
-  g.link(clock, tWave1, 'a')
-  g.link(clock, tWave2, 'a')
+  g.link(timeIn, tWave1, 'a')
+  g.link(timeIn, tWave2, 'a')
   g.link(d1, ph1, 'a')
   g.link(tWave1, ph1, 'c')
   g.link(d2, ph2, 'a')
@@ -254,24 +261,32 @@ export function quantumRipplesGraph(): Graph {
   g.link(rampCyan, finalMix, 'a')
   g.link(rampMagenta, finalMix, 'b')
   g.link(mixFactor, finalMix, 'factor')
-  g.link(finalMix, output, 'surface')
+  g.link(finalMix, output, 'color')
 
-  return g.build()
+  return buildAggregateShaderPayload({
+    id: 'quantum-ripples-fx',
+    name: '量子干涉波场',
+    en: 'Quantum Ripples',
+    color: '#67e8f9',
+    description: '双轨道相干波源实时叠加莫尔干涉条纹与高能波核的纯运算自定义节点。',
+    innerGraph: g.build(),
+    timeSpeed: 1.05,
+    material: 'basic',
+  })
 }
 
 /** 07 霓虹万花筒：八重极坐标镜像折叠 + 激光共振细线 + 流动霓虹光谱。 */
-export function cyberKaleidoscopeGraph(): Graph {
+export function cyberKaleidoscopeCase(): ShowcasePayload {
   const g = new GraphBuilder()
 
-  // 左侧输入：半径居顶部走廊，时间居中，角度与八重折叠流水线居底行
-  const uv = g.node('uv', 0, 2.0)
+  const coordIn = g.aggInput('coord', 'uv', 0, 2.0)
+  const timeIn = g.aggInput('time', 'scalar', 3, 0.2)
   const centered = g.node('subtract', 1, 2.0, { signature: 'uv', params: { b: [0.5, 0.5] } })
   const radius = g.node('wgsl.length', 2, -2.5, { signature: 'uv->scalar' })
-  const clock = g.node('time', 2, -0.1, { params: { speed: 0.72 } })
   const xy = g.node('split', 2, 2.0)
   const angle = g.node('wgsl.atan2', 3, 2.0)
 
-  // 八重无缝对称折叠（底行水平流水线，到第 8 列与三路径向相位同列汇合）
+  // 八重无缝对称折叠
   const normAngle = g.node('wgsl.fma', 4, 2.0, { params: { b: 1.2732395, c: 4 } })
   const spinShift = g.node('product', 4, 1.0, { params: { b: 0.16 } })
   const sectorRaw = g.node('add', 5, 2.0)
@@ -279,7 +294,7 @@ export function cyberKaleidoscopeGraph(): Graph {
   const foldSigned = g.node('wgsl.fma', 7, 2.0, { params: { b: 2, c: -1 } })
   const fold = g.node('abs', 8, 2.0)
 
-  // 三路时间偏置略低于对应径向相位，radius 从上方直入 a 口，零遮挡零交叉
+  // 三路时间偏置与径向相位
   const tPetal = g.node('product', 7, -1.6, { params: { b: -2.4 } })
   const rPetal = g.node('wgsl.fma', 8, -2.4, { params: { b: 14 } })
   const petalIn = g.node('wgsl.fma', 9, -2.2, { params: { b: 3.14159 } })
@@ -313,23 +328,23 @@ export function cyberKaleidoscopeGraph(): Graph {
   })
 
   const finalColor = g.node('product', 17, -0.5, { signature: 'color' })
-  const output = g.node('output', 18, -0.5)
+  const output = g.aggOutput(18, -0.5)
 
-  g.link(uv, centered, 'a', 'uv0')
+  g.link(coordIn, centered, 'a')
   g.link(centered, radius, 'a')
   g.link(centered, xy, 'a')
   g.link(xy, angle, 'a', 'y')
   g.link(xy, angle, 'b', 'x')
 
   g.link(angle, normAngle, 'a')
-  g.link(clock, spinShift, 'a')
+  g.link(timeIn, spinShift, 'a')
   g.link(normAngle, sectorRaw, 'a')
   g.link(spinShift, sectorRaw, 'b')
   g.link(sectorRaw, sector, 'a')
   g.link(sector, foldSigned, 'a')
   g.link(foldSigned, fold, 'a')
 
-  g.link(clock, tPetal, 'a')
+  g.link(timeIn, tPetal, 'a')
   g.link(radius, rPetal, 'a')
   g.link(tPetal, rPetal, 'c')
   g.link(fold, petalIn, 'a')
@@ -337,7 +352,7 @@ export function cyberKaleidoscopeGraph(): Graph {
   g.link(petalIn, petalSin, 'a')
   g.link(petalSin, petals, 'a')
 
-  g.link(clock, tRing, 'a')
+  g.link(timeIn, tRing, 'a')
   g.link(radius, rRing, 'a')
   g.link(tRing, rRing, 'c')
   g.link(fold, ringIn, 'a')
@@ -352,7 +367,7 @@ export function cyberKaleidoscopeGraph(): Graph {
   g.link(denom, laserRaw, 'b')
   g.link(laserRaw, laser, 'a')
 
-  g.link(clock, tHue, 'a')
+  g.link(timeIn, tHue, 'a')
   g.link(radius, rHue, 'a')
   g.link(tHue, rHue, 'c')
   g.link(fold, hueScalar, 'a')
@@ -363,33 +378,41 @@ export function cyberKaleidoscopeGraph(): Graph {
 
   g.link(palette, finalColor, 'a')
   g.link(laser, finalColor, 'b')
-  g.link(finalColor, output, 'surface')
+  g.link(finalColor, output, 'color')
 
-  return g.build()
+  return buildAggregateShaderPayload({
+    id: 'cyber-kaleidoscope-fx',
+    name: '霓虹万花筒场',
+    en: 'Neon Kaleidoscope',
+    color: '#f472b6',
+    description: '八重无缝极坐标镜像折叠、激光共振细线与余弦霓虹光谱自定义节点。',
+    innerGraph: g.build(),
+    timeSpeed: 0.72,
+    material: 'basic',
+  })
 }
 
 /** 08 等离子反应堆：3D 电弧湍流扭曲的能量约束环、脉动核心与谐波冲击波。 */
-export function plasmaReactorGraph(): Graph {
+export function plasmaReactorCase(): ShowcasePayload {
   const g = new GraphBuilder()
 
-  // 左侧输入与电弧扰动：半径走顶部走廊，电弧噪声居底行直达放电混色
-  const uv = g.node('uv', 0, 0.4)
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.4)
+  const timeIn = g.aggInput('time', 'scalar', 0, 1.6)
   const centered = g.node('subtract', 1, 0.4, { signature: 'uv', params: { b: [0.5, 0.5] } })
   const radius = g.node('wgsl.length', 2, -2.1, { signature: 'uv->scalar' })
   const scaled = g.node('product', 2, 1.3, { signature: 'uv', params: { b: [7.2, 7.2] } })
   const xy = g.node('split', 3, 1.3)
-  const clock = g.node('time', 3, -0.5, { params: { speed: 1.0 } })
 
   const coord3 = g.node('combine', 4, 1.6, { signature: 'color' })
   const arcNoise = g.node('simplexNoise', 5, 2.5, { signature: 'color', params: { seed: 8 } })
   const jitter = g.node('wgsl.fma', 6, 1.7, { params: { b: 0.16, c: -0.08 } })
   const distR = g.node('add', 7, -0.4)
 
-  // 顶部走廊：外圈衰减紧邻冲击波汇合点
+  // 顶部走廊：外圈衰减
   const outerAttenIn = g.node('product', 11, -2.3, { params: { b: -3.2 } })
   const outerAtten = g.node('wgsl.exp', 12, -2.3)
 
-  // 泳道 1（上）：外圈谐波脉冲（tShock 与 distR 同列，直入第 8 列 shockPhase）
+  // 泳道 1（上）：外圈谐波脉冲
   const tShock = g.node('product', 7, -1.4, { params: { b: -5.5 } })
   const shockPhase = g.node('wgsl.fma', 8, -1.3, { params: { b: 36 } })
   const shockSin = g.node('sin', 9, -1.3)
@@ -404,7 +427,7 @@ export function plasmaReactorGraph(): Graph {
   const ringDenom = g.node('add', 10, -0.3, { params: { b: 0.03 } })
   const corona = g.node('divide', 11, -0.3, { params: { a: 0.044 } })
 
-  // 泳道 3（下）：脉动反应核 + 心率调制（居于 arcNoise 底部走廊之上）
+  // 泳道 3（下）：脉动反应核 + 心率调制
   const coreExpIn = g.node('product', 8, 0.6, { params: { b: -8.5 } })
   const coreBase = g.node('wgsl.exp', 9, 0.6)
   const tBeat = g.node('product', 8, 1.4, { params: { b: 5.2 } })
@@ -412,7 +435,7 @@ export function plasmaReactorGraph(): Graph {
   const beatAmp = g.node('wgsl.fma', 10, 1.4, { params: { b: 0.16, c: 0.86 } })
   const core = g.node('product', 11, 0.8)
 
-  // 合成总亮度并混合电蓝与紫红放电色带（两色带与混合因子同列对齐，arcNoise 走底廊直达）
+  // 合成总亮度并混合电蓝与紫红放电色带
   const sum1 = g.node('add', 12, 0.2)
   const sum2 = g.node('wgsl.fma', 14, -0.3, { params: { b: 0.65 } })
   const intensity = g.node('wgsl.saturate', 15, -0.3)
@@ -425,15 +448,15 @@ export function plasmaReactorGraph(): Graph {
   })
   const dischargeMix = g.node('wgsl.smoothstep', 16, 2.5, { params: { a: 0.35, b: 0.88 } })
   const finalMix = g.node('mix', 17, 0.4)
-  const output = g.node('output', 18, 0.4)
+  const output = g.aggOutput(18, 0.4)
 
-  g.link(uv, centered, 'a', 'uv0')
+  g.link(coordIn, centered, 'a')
   g.link(centered, radius, 'a')
   g.link(centered, scaled, 'a')
   g.link(scaled, xy, 'a')
   g.link(xy, coord3, 'a', 'x')
   g.link(xy, coord3, 'b', 'y')
-  g.link(clock, coord3, 'c')
+  g.link(timeIn, coord3, 'c')
   g.link(coord3, arcNoise, 'coord')
   g.link(arcNoise, jitter, 'a')
   g.link(radius, distR, 'a')
@@ -446,13 +469,13 @@ export function plasmaReactorGraph(): Graph {
 
   g.link(distR, coreExpIn, 'a')
   g.link(coreExpIn, coreBase, 'a')
-  g.link(clock, tBeat, 'a')
+  g.link(timeIn, tBeat, 'a')
   g.link(tBeat, beatSin, 'a')
   g.link(beatSin, beatAmp, 'a')
   g.link(coreBase, core, 'a')
   g.link(beatAmp, core, 'b')
 
-  g.link(clock, tShock, 'a')
+  g.link(timeIn, tShock, 'a')
   g.link(distR, shockPhase, 'a')
   g.link(tShock, shockPhase, 'c')
   g.link(shockPhase, shockSin, 'a')
@@ -476,7 +499,16 @@ export function plasmaReactorGraph(): Graph {
   g.link(rampArc, finalMix, 'a')
   g.link(rampDischarge, finalMix, 'b')
   g.link(dischargeMix, finalMix, 'factor')
-  g.link(finalMix, output, 'surface')
+  g.link(finalMix, output, 'color')
 
-  return g.build()
+  return buildAggregateShaderPayload({
+    id: 'plasma-reactor-fx',
+    name: '等离子反应堆场',
+    en: 'Plasma Energy Field',
+    color: '#60a5fa',
+    description: '三维电弧噪声扰动高能日冕环、心率脉动核与谐波冲击场的自定义节点。',
+    innerGraph: g.build(),
+    timeSpeed: 1.0,
+    material: 'basic',
+  })
 }

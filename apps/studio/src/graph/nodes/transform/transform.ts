@@ -36,8 +36,8 @@ export const transformNode: NodeDefinition = defineNode({
         inputs: [{ key: 'coord', label: '坐标', type: 'uv' }],
         output: 'uv',
         params: [tupleParam('matrix', '变换矩阵', 'mat3', id3, '应用于二维坐标的齐次变换矩阵')],
-        compile({ ops, inputs }) {
-          const fallbackUv = ops.attribute('builtin:attr:uv', 'uv')
+        compile({ ops, inputs, pureContext }) {
+          const fallbackUv = pureContext ? ops.zero('uv') : ops.attribute('builtin:attr:uv', 'uv')
           const c = ops.let(inputs.input('coord', fallbackUv))
           const homog = ops.vec('color', ops.comp(c, 'x'), ops.comp(c, 'y'), ops.n(1))
           const res = ops.let(ops.mul(inputs.typed('matrix', 'mat3', id3), homog))
@@ -50,9 +50,13 @@ export const transformNode: NodeDefinition = defineNode({
       inputs: [{ key: 'coord', label: '坐标', type: 'color' }],
       output: 'color',
       params: [tupleParam('matrix', '变换矩阵', 'mat4', id4, '应用于三维坐标的齐次变换矩阵')],
-      compile({ ops, inputs }) {
-        const fallbackUv = ops.let(ops.attribute('builtin:attr:uv', 'uv'))
-        const fallback = ops.vec('color', ops.comp(fallbackUv, 'x'), ops.comp(fallbackUv, 'y'), ops.n(0))
+      compile({ ops, inputs, pureContext }) {
+        const fallback = pureContext
+          ? ops.zero('color')
+          : (() => {
+              const fallbackUv = ops.let(ops.attribute('builtin:attr:uv', 'uv'))
+              return ops.vec('color', ops.comp(fallbackUv, 'x'), ops.comp(fallbackUv, 'y'), ops.n(0))
+            })()
         const c = ops.let(inputs.input('coord', fallback))
         const homog = ops.vec('vec4', ops.comp(c, 'x'), ops.comp(c, 'y'), ops.comp(c, 'z'), ops.n(1))
         const res = ops.let(ops.mul(inputs.typed('matrix', 'mat4', id4), homog))

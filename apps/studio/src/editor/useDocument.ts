@@ -5,22 +5,29 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { pruneAssetBlobsOnStartup } from '../gpu'
-import { defaultGraph } from '../graph'
+import { showcaseDocument, showcaseInfo } from '../showcase'
 import { parseDocument, type DocumentState } from './DocumentCodec'
 
 const storageKey = 'starry.shader.document.v1'
 const legacyStorageKey = 'strata.shader.document.v1'
 const historyLimit = 70
 
-/** 尝试从 `localStorage` 恢复上次文档（自动兼容旧版存储键），损坏或不可用时回退至默认预设。 */
+/** 尝试从 `localStorage` 恢复上次文档（自动兼容旧版存储键并透明迁移旧版 2D 纹理图），损坏或不可用时回退至默认三维材质着色器。 */
 function loadDocument(): DocumentState {
   try {
     const saved = localStorage.getItem(storageKey) ?? localStorage.getItem(legacyStorageKey)
     if (saved) return parseDocument(saved)
   } catch {
-    // 禁用本地存储、缓存损坏或版本不兼容时，仍可从默认材质开始编辑
+    // 禁用本地存储、缓存损坏或版本不兼容时，仍可从默认三维材质着色器开始编辑
   }
-  return { name: '琥珀单纯形', preset: 'amber', graph: defaultGraph() }
+  const starter = showcaseDocument('amber')
+  return {
+    mode: 'shader',
+    name: showcaseInfo('amber').title,
+    preset: 'amber',
+    graph: starter.graph,
+    ...(starter.aggregates?.length ? { aggregates: [...starter.aggregates] } : {}),
+  }
 }
 
 /** 管理当前活动文档、本地节流自动保存以及有界撤销/重做栈。 */
@@ -57,7 +64,6 @@ export function useDocument() {
     if (!snapshot) return
     endTransaction()
     destination.push(JSON.stringify(doc.value))
-    // 快照仅由当前会话序列化生成，还原时保留内存文档中的全部字段
     doc.value = JSON.parse(snapshot) as DocumentState
   }
 
@@ -80,7 +86,6 @@ export function useDocument() {
     }
   }
 
-  // 编辑过程中防抖合并写入，离开页面或卸载组件前立即刷盘
   watch(
     doc,
     () => {

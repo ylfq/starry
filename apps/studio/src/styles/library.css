@@ -2,10 +2,11 @@
  * 左侧节点库五域速筛轨、最近使用快捷区、双列算子网格与空状态样式
  * ============================================================================ */
 
-/* 五大领域 + 全部 6 格等宽导航轨 */
+/* 自适应等宽领域导航轨（着色器模式 7 格 / 聚合纯运算模式 6 格） */
 .domain-rail {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 2px;
   background: #060910;

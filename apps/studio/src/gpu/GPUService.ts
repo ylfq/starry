@@ -6,7 +6,11 @@
 
 import { ref, shallowRef, watch, type InjectionKey, type Ref } from 'vue'
 import {
+  AGGREGATE_INPUT_KIND,
+  AGGREGATE_OUTPUT_KIND,
   affectedDescendants,
+  aggregateDefsStructuralStamp,
+  cloneAggregateDef,
   cloneMaterialAttributeDef,
   cloneMaterialUniformDef,
   hasMaterialShaderAncestor,
@@ -18,6 +22,7 @@ import {
   resolveThumbShapeFromIndex,
   subgraphKey,
   usesTimeFromIndex,
+  type AggregateNodeDef,
   type GNode,
   type Graph,
   type GraphIndex,
@@ -63,8 +68,8 @@ export class GPUService {
   readonly spatialNodes: Ref<ReadonlySet<string>> = shallowRef(new Set())
   /** 首次编译尚未产出首帧的缩略图节点 ID 集合（透传自表面注册表）。 */
   readonly compilingNodes: Ref<ReadonlySet<string>>
-  /** 当前主预览正在呈现的独立终点类型（`output` 纹理输出、`materialOutput` 常规材质输出或 `mrtOutput` MRT 材质输出）。 */
-  readonly activeOutputKind: Ref<OutputKind> = ref('output')
+  /** 当前主预览正在呈现的终点类型（`materialOutput` 常规材质输出、`mrtOutput` MRT 材质输出或 `aggregateOutput` 聚合运算输出）。 */
+  readonly activeOutputKind: Ref<OutputKind | typeof AGGREGATE_OUTPUT_KIND> = ref('materialOutput')
 
   private graph: Graph = { nodes: [], edges: [] }
   private index: GraphIndex = { nodes: new Map(), incoming: new Map(), outgoing: new Map() }
@@ -73,6 +78,10 @@ export class GPUService {
     attributes: [],
   }
   private materialDefsStamp = ''
+  private aggregates: AggregateNodeDef[] = []
+  private aggregatesStamp = ''
+  private activeAggregateId: string | null = null
+  private aggregateOutputPort = ''
   private readoutPlan: GraphReadoutPlan = emptyReadoutPlan()
   private lastReadoutKey = ''
 
@@ -123,19 +132,42 @@ export class GPUService {
     this.wake()
   }
 
-  /** 解析当前生效的终点节点（`output`、`materialOutput` 与 `mrtOutput` 各自独立，并存时按最近选中的终点类型决定）。 */
+  /** 读取当前处于独立编辑状态的聚合节点定义（着色器模式下返回 `null`）。 */
+  private currentActiveAggregate(): AggregateNodeDef | null {
+    if (!this.activeAggregateId) return null
+    return this.aggregates.find(a => a.id === this.activeAggregateId) ?? null
+  }
+
+  /** 解析当前生效的终点节点（聚合模式下固定为 `aggregateOutput`，着色器模式下为 `materialOutput` 或 `mrtOutput`）。 */
   outputNode(): GNode | undefined {
+    const aggOut = this.graph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND)
+    if (aggOut) {
+      if (this.activeOutputKind.value !== AGGREGATE_OUTPUT_KIND) {
+        this.activeOutputKind.value = AGGREGATE_OUTPUT_KIND
+      }
+      return aggOut
+    }
     const preferred = this.graph.nodes.find(n => n.kind === this.preferredOutput)
     const chosen =
       preferred ??
       this.graph.nodes.find(n => n.kind === 'mrtOutput') ??
       this.graph.nodes.find(n => n.kind === 'materialOutput') ??
       this.graph.nodes.find(n => isOutputKind(n.kind))
-    const kind: OutputKind = chosen && isOutputKind(chosen.kind) ? chosen.kind : 'output'
+    const kind: OutputKind = chosen && isOutputKind(chosen.kind) ? chosen.kind : 'materialOutput'
     if (this.activeOutputKind.value !== kind) {
       this.activeOutputKind.value = kind
     }
     return chosen
+  }
+
+  /** 设置聚合节点编辑模式下主视窗预览的 `aggregateOutput` 目标端口键。 */
+  setAggregateOutputPort(portKey: string): void {
+    if (this.aggregateOutputPort === portKey) return
+    this.aggregateOutputPort = portKey
+    if (this.refreshProgramKeys()) {
+      this.surfaces.syncCompilingSet(this.programs)
+      this.wake()
+    }
   }
 
   /** 显式指定当画布同时存在多个独立终点节点时主视窗预览哪一个。 */
@@ -235,6 +267,47 @@ export class GPUService {
     if (shouldWake) this.wake()
   }
 
+  /** 同步正在直接编辑的自定义节点输入预览默认值到 `UniformStore`，返回受影响的 `aggregateInput` 节点 ID 集合。 */
+  private syncAggregateNodes(): Set<string> {
+    const changedNodeIds = new Set<string>()
+    if (!this.store.syncAggregateInputs(this.currentActiveAggregate())) return changedNodeIds
+    for (const node of this.graph.nodes) {
+      if (node.kind === AGGREGATE_INPUT_KIND) changedNodeIds.add(node.id)
+    }
+    return changedNodeIds
+  }
+
+  /** 同步当前项目携带的全部自定义节点定义与当前激活编辑的自定义节点 ID。 */
+  setAggregates(aggregates: readonly AggregateNodeDef[] | undefined, activeAggregateId: string | null): void {
+    this.aggregates = (aggregates ?? []).map(cloneAggregateDef)
+    const activeChanged = this.activeAggregateId !== activeAggregateId
+    this.activeAggregateId = activeAggregateId
+    let shouldWake = this.markAffectedDirty(this.syncAggregateNodes())
+
+    const nextStamp = `${activeAggregateId ?? ''}|${aggregateDefsStructuralStamp(this.aggregates, activeAggregateId)}`
+    if (nextStamp !== this.aggregatesStamp || activeChanged) {
+      this.aggregatesStamp = nextStamp
+      this.readoutPlan = planGraphReadouts(this.graph, this.index, this.currentActiveAggregate())
+      if (!sameIdSet(this.readoutPlan.readoutNodeIds, this.readoutNodes.value)) {
+        this.readoutNodes.value = this.readoutPlan.readoutNodeIds
+      }
+      if (!sameIdSet(this.readoutPlan.spatialNodes, this.spatialNodes.value)) {
+        this.spatialNodes.value = this.readoutPlan.spatialNodes
+      }
+      if (this.refreshProgramKeys()) {
+        this.surfaces.syncCompilingSet(this.programs)
+        shouldWake = true
+      }
+      const nextReadoutKey = this.computeReadoutKey()
+      if (nextReadoutKey !== this.lastReadoutKey) {
+        this.readoutsDirty = true
+        this.lastReadoutKey = nextReadoutKey
+        shouldWake = true
+      }
+    }
+    if (shouldWake) this.wake()
+  }
+
   private vertexOutputNode(): GNode | undefined {
     return this.graph.nodes.find(n => isVertexOutputKind(n.kind))
   }
@@ -251,22 +324,30 @@ export class GPUService {
   private mainProgramKey(): string {
     const out = this.outputNode()
     if (!out) return 'main:empty'
-    const ch = out.kind === 'mrtOutput' ? this.previewChannel : 'target0'
+    const ch =
+      out.kind === 'mrtOutput'
+        ? this.previewChannel
+        : out.kind === AGGREGATE_OUTPUT_KIND
+          ? `agg:${this.aggregateOutputPort || (this.currentActiveAggregate()?.outputs[0]?.key ?? '')}`
+          : 'target0'
     const vert = this.vertexOutputNode()
     const vertKey = vert ? `:vert(${subgraphKey(this.index, vert.id)})` : ''
     const defsKey = this.materialDefsStamp ? `:defs(${this.materialDefsStamp})` : ''
-    return `main:${out.kind}:${ch}:${subgraphKey(this.index, out.id)}${vertKey}${defsKey}`
+    const aggKey = this.aggregatesStamp ? `:aggs(${this.aggregatesStamp})` : ''
+    return `main:${out.kind}:${ch}:${subgraphKey(this.index, out.id)}${vertKey}${defsKey}${aggKey}`
   }
 
   private thumbProgramKey(nodeId: string): string {
     const shape = resolveThumbShapeFromIndex(this.index, nodeId)
     const defsKey = this.materialDefsStamp ? `:defs(${this.materialDefsStamp})` : ''
-    return `thumb:${shape}:${subgraphKey(this.index, nodeId)}${defsKey}`
+    const aggKey = this.aggregatesStamp ? `:aggs(${this.aggregatesStamp})` : ''
+    return `thumb:${shape}:${subgraphKey(this.index, nodeId)}${defsKey}${aggKey}`
   }
 
   private computeReadoutKey(): string {
     return JSON.stringify([
       this.materialDefsStamp,
+      this.aggregatesStamp,
       this.readoutPlan.items.map(it => [it.key, it.type, subgraphKey(this.index, it.nodeId)]),
     ])
   }
@@ -301,7 +382,7 @@ export class GPUService {
   setGraph(resolved: Graph): void {
     this.graph = resolved
     this.index = indexResolvedGraph(resolved)
-    this.readoutPlan = planGraphReadouts(resolved, this.index)
+    this.readoutPlan = planGraphReadouts(resolved, this.index, this.currentActiveAggregate())
 
     if (!sameIdSet(this.readoutPlan.readoutNodeIds, this.readoutNodes.value)) {
       this.readoutNodes.value = this.readoutPlan.readoutNodeIds
@@ -320,6 +401,7 @@ export class GPUService {
 
     const changedParams = this.store.sync(resolved, this.index.nodes)
     for (const id of this.syncMaterialUniformNodes()) changedParams.add(id)
+    for (const id of this.syncAggregateNodes()) changedParams.add(id)
     this.markAffectedDirty(changedParams)
 
     this.surfaces.syncCompilingSet(this.programs)
@@ -370,17 +452,6 @@ export class GPUService {
       if (this.refreshProgramKeys()) {
         this.wake()
         return
-      }
-    } else if (selectedNode && isVertexOutputKind(selectedNode.kind) && this.preferredOutput === 'output') {
-      const matTarget =
-        this.graph.nodes.find(n => n.kind === 'mrtOutput') ??
-        this.graph.nodes.find(n => n.kind === 'materialOutput')
-      if (matTarget && isOutputKind(matTarget.kind)) {
-        this.preferredOutput = matTarget.kind
-        if (this.refreshProgramKeys()) {
-          this.wake()
-          return
-        }
       }
     }
 
@@ -454,6 +525,9 @@ export class GPUService {
       assets: this.assets,
       envIntensity: this.envIntensity,
       materialDefs: this.materialDefs,
+      aggregates: this.aggregates,
+      activeAggregate: this.currentActiveAggregate(),
+      aggregateOutputPort: this.aggregateOutputPort || undefined,
     })
   }
 
@@ -465,6 +539,7 @@ export class GPUService {
       assets: this.assets,
       envIntensity: this.envIntensity,
       materialDefs: this.materialDefs,
+      aggregates: this.aggregates,
     })
   }
 
@@ -474,6 +549,9 @@ export class GPUService {
       assets: this.assets,
       envIntensity: this.envIntensity,
       materialDefs: this.materialDefs,
+      aggregates: this.aggregates,
+      activeAggregate: this.currentActiveAggregate(),
+      aggregateOutputPort: this.aggregateOutputPort || undefined,
     })
   }
 
@@ -492,12 +570,15 @@ export class GPUService {
   ): CompiledProgram {
     const out = outId ? index.nodes.get(outId) : undefined
     const uniforms = new Set<string>()
+    const activeAgg = this.currentActiveAggregate()
     const { material, sphere, pbrScene } = makeSurfaceMaterial(index, out, this.store, uniforms, {
       sphere: true,
       channel,
       assets: this.assets,
       envSampler: this.ctx.samplePmrem,
       materialDefs: this.materialDefs,
+      activeAggregate: activeAgg,
+      aggregateOutputPort: this.aggregateOutputPort || undefined,
     })
     return { fullKey, material, sphere, pbrScene, uniforms }
   }
@@ -517,6 +598,7 @@ export class GPUService {
       assets: this.assets,
       envSampler: this.ctx.samplePmrem,
       materialDefs: this.materialDefs,
+      activeAggregate: this.currentActiveAggregate(),
     })
     return { fullKey, material, sphere, pbrScene, uniforms }
   }
@@ -538,6 +620,7 @@ export class GPUService {
       this.storeNeedsSync = false
       const changed = this.store.sync(this.graph, this.index.nodes)
       for (const id of this.syncMaterialUniformNodes()) changed.add(id)
+      for (const id of this.syncAggregateNodes()) changed.add(id)
       this.markAffectedDirty(changed)
     }
     this.store.seconds.value = this.seconds
@@ -594,7 +677,14 @@ export class GPUService {
     // 3. 派发数值读数计算
     if (this.readoutsDirty || this.readoutKernel.needsCatchup) {
       this.readoutsDirty = false
-      this.readoutKernel.dispatch(this.index, this.readoutPlan.items, this.readoutPlan.totalWords, this.materialDefs)
+      this.readoutKernel.dispatch(
+        this.index,
+        this.readoutPlan.items,
+        this.readoutPlan.totalWords,
+        this.materialDefs,
+        this.currentActiveAggregate(),
+        this.aggregatesStamp,
+      )
     }
   }
 

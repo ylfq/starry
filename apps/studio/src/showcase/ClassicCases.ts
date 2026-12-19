@@ -1,82 +1,144 @@
 /**
- * 经典入门材质案例节点图集合（流光柏林、冰川晶胞、靛蓝晶脉；琥珀单纯形复用 `defaultGraph`）。
+ * 基础聚合节点着色器案例集合（琥珀单纯形、冰川晶胞、靛蓝晶脉、流光柏林）。
+ * 演示以纯运算自定义聚合节点替代程序化纹理，并可同时输出颜色与高度供 3D 着色器复用。
  */
 
-import { defaultGraph, type Graph } from '../graph'
-import { COL_STEP, presetNode } from './GraphBuilder'
+import { buildAggregateShaderPayload, GraphBuilder, type ShowcasePayload } from './GraphBuilder'
 
-/** MAT—004 流光柏林：时间驱动变换矩阵平移采样 2D 柏林噪声。 */
-export function pulseGraph(): Graph {
-  const clock = presetNode('time', 0, 150)
-  const rate = presetNode('product', 310, 150, { b: 0.35 })
-  const shift = presetNode('combine', 620, 150, { a: 0, b: 0 })
-  const uv = presetNode('uv', 930, 0)
-  const trs = presetNode('transformMatrix', 930, 150, { scale: [5, 5] })
-  const xform = presetNode('transform', 1240, 40)
-  const perlin = presetNode('perlinNoise', 1550, 40)
-  const ramp = presetNode('ramp', 1860, 0, {
-    shadow: '#211535',
-    mid: '#a3366c',
-    highlight: '#ffbc92',
-    contrast: 1.25,
+/** AGG—001 琥珀单纯形：可复用 2D 单纯形色带聚合节点驱动 3D Standard PBR 材质。 */
+export function amberCase(): ShowcasePayload {
+  const g = new GraphBuilder()
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
+  const trs = g.node('transformMatrix', 0, 1.0, { params: { scale: [5, 5] } })
+  const xform = g.node('transform', 1, 0.2)
+  const simplex = g.node('simplexNoise', 2, 0.2)
+  const ramp = g.node('ramp', 3, 0.0, { params: { contrast: 1.2 } })
+  const output = g.aggOutput(4, 0.2)
+
+  g.link(coordIn, xform, 'coord')
+  g.link(trs, xform, 'matrix')
+  g.link(xform, simplex, 'coord')
+  g.link(simplex, ramp, 'factor')
+  g.link(ramp, output, 'color')
+  g.link(simplex, output, 'height')
+
+  return buildAggregateShaderPayload({
+    id: 'amber-simplex',
+    name: '琥珀单纯形',
+    en: 'Amber Simplex',
+    color: '#d5a76b',
+    description: '接收二维坐标执行 TRS 变换与单纯形噪声采样，同时输出琥珀色带颜色与标量高度场。',
+    innerGraph: g.build(),
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: { scale: -0.34, offset: 0.56, metalness: 0.05 },
   })
-  const output = presetNode('output', 2170, 60)
-  return {
-    nodes: [clock, rate, shift, uv, trs, xform, perlin, ramp, output],
-    edges: [
-      { from: clock.id, to: rate.id, input: 'a' },
-      { from: rate.id, to: shift.id, input: 'b' },
-      { from: shift.id, to: trs.id, input: 'translate' },
-      { from: uv.id, output: 'uv0', to: xform.id, input: 'coord' },
-      { from: trs.id, to: xform.id, input: 'matrix' },
-      { from: xform.id, to: perlin.id, input: 'coord' },
-      { from: perlin.id, to: ramp.id, input: 'factor' },
-      { from: ramp.id, to: output.id, input: 'surface' },
-    ],
-  }
 }
 
-/** MAT—002 冰川晶胞：以 Voronoi F1 最近距离映射冷色冰川色带。 */
-export function glacierGraph(): Graph {
-  const graph = defaultGraph()
-  const trs = graph.nodes.find(n => n.kind === 'transformMatrix')!
-  const base = graph.nodes.find(n => n.kind === 'simplexNoise')!
-  const ramp = graph.nodes.find(n => n.kind === 'ramp')!
-  Object.assign(trs.params, { scale: [7, 7] })
-  const source = presetNode('voronoiNoise', base.x, base.y, { jitter: 0.88 })
-  graph.nodes[graph.nodes.indexOf(base)] = source
-  for (const edge of graph.edges) {
-    if (edge.to === base.id) edge.to = source.id
-    if (edge.from === base.id) {
-      edge.from = source.id
-      edge.output = 'f1'
-    }
-  }
-  Object.assign(ramp.params, { shadow: '#112b31', mid: '#3f8d89', highlight: '#ceecd1', contrast: 1.08 })
-  return graph
+/** AGG—002 冰川晶胞：以 Voronoi F1 最近距离构建冰晶聚合节点并驱动 3D PBR 材质。 */
+export function glacierCase(): ShowcasePayload {
+  const g = new GraphBuilder()
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
+  const trs = g.node('transformMatrix', 0, 1.0, { params: { scale: [7, 7] } })
+  const xform = g.node('transform', 1, 0.2)
+  const voronoi = g.node('voronoiNoise', 2, 0.2, { params: { jitter: 0.88 } })
+  const ramp = g.node('ramp', 3, 0.0, {
+    params: { shadow: '#112b31', mid: '#3f8d89', highlight: '#ceecd1', contrast: 1.08 },
+  })
+  const output = g.aggOutput(4, 0.2)
+
+  g.link(coordIn, xform, 'coord')
+  g.link(trs, xform, 'matrix')
+  g.link(xform, voronoi, 'coord')
+  g.link(voronoi, ramp, 'factor', 'f1')
+  g.link(ramp, output, 'color')
+  g.link(voronoi, output, 'height', 'f1')
+
+  return buildAggregateShaderPayload({
+    id: 'glacier-cells',
+    name: '冰川晶胞',
+    en: 'Glacial Cells',
+    color: '#9acbbb',
+    description: '基于 Voronoi 最近距离 F1 计算冷色冰川色带与高度响应，可自由接入任意 3D 材质着色器。',
+    innerGraph: g.build(),
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: { scale: -0.3, offset: 0.48, metalness: 0.08 },
+  })
 }
 
-/** MAT—003 靛蓝晶脉：提取 Voronoi F2 与 F1 差值勾勒锐利晶格脉络。 */
-export function indigoGraph(): Graph {
-  const graph = defaultGraph()
-  const trs = graph.nodes.find(n => n.kind === 'transformMatrix')!
-  const base = graph.nodes.find(n => n.kind === 'simplexNoise')!
-  const ramp = graph.nodes.find(n => n.kind === 'ramp')!
-  const output = graph.nodes.find(n => n.kind === 'output')!
-  Object.assign(trs.params, { scale: [6, 6], rotation: 24 })
-  const cells = presetNode('voronoiNoise', base.x, base.y, { jitter: 0.9 })
-  const edgeDiff = presetNode('subtract', base.x + COL_STEP, base.y + 20)
-  ramp.x += COL_STEP
-  output.x += COL_STEP
-  graph.nodes[graph.nodes.indexOf(base)] = cells
-  graph.nodes.splice(graph.nodes.indexOf(ramp), 0, edgeDiff)
-  graph.edges = graph.edges.filter(e => e.from !== base.id && e.to !== base.id)
-  graph.edges.push(
-    { from: 'transform-1', to: cells.id, input: 'coord' },
-    { from: cells.id, output: 'f2', to: edgeDiff.id, input: 'a' },
-    { from: cells.id, output: 'f1', to: edgeDiff.id, input: 'b' },
-    { from: edgeDiff.id, to: ramp.id, input: 'factor' },
-  )
-  Object.assign(ramp.params, { shadow: '#1b1a38', mid: '#5c5491', highlight: '#d2bcee', contrast: 1.5 })
-  return graph
+/** AGG—003 靛蓝晶脉：提取 Voronoi F2 − F1 差值勾勒锐利晶格脉络聚合节点。 */
+export function indigoCase(): ShowcasePayload {
+  const g = new GraphBuilder()
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
+  const trs = g.node('transformMatrix', 0, 1.0, { params: { scale: [6, 6], rotation: 24 } })
+  const xform = g.node('transform', 1, 0.2)
+  const cells = g.node('voronoiNoise', 2, 0.2, { params: { jitter: 0.9 } })
+  const edgeDiff = g.node('subtract', 3, 0.2)
+  const ramp = g.node('ramp', 4, 0.0, {
+    params: { shadow: '#1b1a38', mid: '#5c5491', highlight: '#d2bcee', contrast: 1.5 },
+  })
+  const output = g.aggOutput(5, 0.2)
+
+  g.link(coordIn, xform, 'coord')
+  g.link(trs, xform, 'matrix')
+  g.link(xform, cells, 'coord')
+  g.link(cells, edgeDiff, 'a', 'f2')
+  g.link(cells, edgeDiff, 'b', 'f1')
+  g.link(edgeDiff, ramp, 'factor')
+  g.link(ramp, output, 'color')
+  g.link(edgeDiff, output, 'height')
+
+  return buildAggregateShaderPayload({
+    id: 'indigo-veins',
+    name: '靛蓝晶脉',
+    en: 'Indigo Veins',
+    color: '#a9a7d4',
+    description: '旋转缩放坐标后求取 Voronoi F2 − F1 晶界距离，输出靛蓝矿物色带与微表面粗糙度高度场。',
+    innerGraph: g.build(),
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: { scale: -0.38, offset: 0.62, metalness: 0.14 },
+  })
+}
+
+/** AGG—004 流光柏林：时间标量驱动变换矩阵平移采样 2D 柏林噪声的动态聚合节点。 */
+export function pulseCase(): ShowcasePayload {
+  const g = new GraphBuilder()
+  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
+  const timeIn = g.aggInput('time', 'scalar', 0, 0.9)
+  const rate = g.node('product', 1, 0.9, { params: { b: 0.35 } })
+  const shift = g.node('combine', 2, 0.9, { params: { a: 0, b: 0 } })
+  const trs = g.node('transformMatrix', 3, 0.9, { params: { scale: [5, 5] } })
+  const xform = g.node('transform', 4, 0.2)
+  const perlin = g.node('perlinNoise', 5, 0.2)
+  const ramp = g.node('ramp', 6, 0.0, {
+    params: {
+      shadow: '#211535',
+      mid: '#a3366c',
+      highlight: '#ffbc92',
+      contrast: 1.25,
+    },
+  })
+  const output = g.aggOutput(7, 0.2)
+
+  g.link(timeIn, rate, 'a')
+  g.link(rate, shift, 'b')
+  g.link(shift, trs, 'translate')
+  g.link(coordIn, xform, 'coord')
+  g.link(trs, xform, 'matrix')
+  g.link(xform, perlin, 'coord')
+  g.link(perlin, ramp, 'factor')
+  g.link(ramp, output, 'color')
+
+  return buildAggregateShaderPayload({
+    id: 'neon-perlin',
+    name: '流光柏林',
+    en: 'Neon Perlin',
+    color: '#f6919f',
+    description: '以时间标量偏移 2D TRS 矩阵驱动柏林噪声连续流动，封装为可参数化驱动的自定义节点。',
+    innerGraph: g.build(),
+    timeSpeed: 1,
+    material: 'basic',
+  })
 }

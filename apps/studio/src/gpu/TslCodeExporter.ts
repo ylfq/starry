@@ -8,6 +8,7 @@
  */
 
 import {
+  AGGREGATE_OUTPUT_KIND,
   ancestors,
   compileNativeIntrinsic,
   createCompileSession,
@@ -20,6 +21,10 @@ import {
   sanitizeShaderIdent,
   tslTypeOf,
   uniformValueToLanes,
+  withAggregateInterface,
+  withScopedAggregates,
+  wrapOpsForAggregate,
+  type AggregateNodeDef,
   type GNode,
   type Graph,
   type LitSurfaceCommon,
@@ -100,22 +105,48 @@ interface ShadeFeatureFlags {
   hasRetro: boolean
 }
 
-/** 将整张已求解节点图编译为自包含的 Three.js `three/tsl` + `three/webgpu` TypeScript 源码字符串。 */
+/** 将整张已求解节点图编译为自包含的 Three.js `three/tsl` + `three/webgpu` TypeScript 源码字符串（支持三维材质着色器与独立纯运算聚合节点）。 */
 export function generateTslModuleCode(
   resolvedGraph: Graph,
   targetId?: string,
   projectName = 'StarryMaterial',
   defaultEnvIntensity = 1,
   materialDefs?: MaterialDefinitions,
+  aggregates?: readonly AggregateNodeDef[],
+  activeAggregate?: AggregateNodeDef | null,
+): string {
+  return withScopedAggregates(aggregates, () => {
+    const run = () =>
+      generateTslModuleCodeInner(
+        resolvedGraph,
+        targetId,
+        projectName,
+        defaultEnvIntensity,
+        materialDefs,
+        activeAggregate,
+      )
+    return activeAggregate ? withAggregateInterface(activeAggregate, run) : run()
+  })
+}
+
+function generateTslModuleCodeInner(
+  resolvedGraph: Graph,
+  targetId?: string,
+  projectName = 'StarryMaterial',
+  defaultEnvIntensity = 1,
+  materialDefs?: MaterialDefinitions,
+  activeAggregate?: AggregateNodeDef | null,
 ): string {
   const index = indexResolvedGraph(resolvedGraph)
   const requestedTarget = targetId ? index.nodes.get(targetId) : undefined
   const target: GNode | undefined =
-    (requestedTarget && isOutputKind(requestedTarget.kind) ? requestedTarget : undefined) ??
-    resolvedGraph.nodes.find(n => n.kind === 'mrtOutput') ??
-    resolvedGraph.nodes.find(n => n.kind === 'materialOutput') ??
-    resolvedGraph.nodes.find(n => isOutputKind(n.kind))
-  const vertexTarget = resolvedGraph.nodes.find(n => n.kind === 'vertexOutput')
+    activeAggregate
+      ? resolvedGraph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND)
+      : ((requestedTarget && isOutputKind(requestedTarget.kind) ? requestedTarget : undefined) ??
+          resolvedGraph.nodes.find(n => n.kind === 'mrtOutput') ??
+          resolvedGraph.nodes.find(n => n.kind === 'materialOutput') ??
+          resolvedGraph.nodes.find(n => isOutputKind(n.kind)))
+  const vertexTarget = activeAggregate ? undefined : resolvedGraph.nodes.find(n => n.kind === 'vertexOutput')
 
   if (!target) {
     throw new Error('节点图缺少有效的输出节点')
@@ -584,8 +615,18 @@ export function generateTslModuleCode(
       return `${fn}(${asExpr(a)})`
     }
 
+    const scalarConstExpr = (family: ScalarType, val: number): string => {
+      const ctor = scalarCtorName[family]
+      tslImports.add(ctor)
+      if (family === 'bool') return `bool(${Boolean(val)})`
+      if (family === 'int') return `int(${Math.trunc(val)})`
+      if (family === 'uint') return `uint(${Math.max(0, Math.trunc(val))})`
+      return `float(${formatFloat(val)})`
+    }
+
     const ops: ShaderOps<string> = {
       n: v => `float(${formatFloat(v)})`,
+      scalar: scalarConstExpr,
       zero: zeroValue,
       let: emitVar,
       cast: castValue,
@@ -668,14 +709,7 @@ export function generateTslModuleCode(
             tslImports.add('bitcast')
             return `bitcast(${val}, '${targetType}')`
           },
-          scalarConst: (family, val) => {
-            const ctor = scalarCtorName[family]
-            tslImports.add(ctor)
-            if (family === 'bool') return `bool(${Boolean(val)})`
-            if (family === 'int') return `int(${Math.trunc(val)})`
-            if (family === 'uint') return `uint(${Math.max(0, Math.trunc(val))})`
-            return `float(${formatFloat(val)})`
-          },
+          scalarConst: scalarConstExpr,
         }),
       builtin: resolveBuiltinCode,
       dpdx: v => (stage === 'fragment' ? (tslImports.add('dFdx'), `dFdx(${asExpr(v)})`) : `(${asExpr(v)}).mul(0)`),
@@ -869,22 +903,85 @@ export function generateTslModuleCode(
 
   const materialAssignments: string[] = []
 
-  if (!isMaterialOutputKind(target.kind)) {
-    // 经典独立 `output` 纹理输出节点（若同时包含 `vertexOutput`，亦联合编译顶点阶段）
-    webgpuImports.add('MeshBasicNodeMaterial')
-    tslImports.add('sRGBTransferEOTF')
+  if (activeAggregate && target.kind === AGGREGATE_OUTPUT_KIND) {
+    // ── 独立纯运算自定义聚合节点导出：生成无外部着色器依赖的可复用 TSL 函数模块 ──
+    webgpuImports.add('type Node')
     const frag = createStagePrinter('fragment')
-    const session = createCompileSession(index, frag.ops, 'uv()', 'uniforms.seconds')
-    const outExpr = session.evalOutput(target.id)
-    const assignLines = [
-      `  const material = new MeshBasicNodeMaterial()`,
-      `  material.colorNode = sRGBTransferEOTF((${outExpr}).clamp())`,
-      `  material.toneMapped = false`,
+    const boundInputs = new Map<string, string>()
+    const inputTypeFields: string[] = []
+    for (const port of activeAggregate.inputs) {
+      const safeKey = sanitizeShaderIdent(port.key, 'inPort')
+      inputTypeFields.push(`${safeKey}?: Node`)
+      const defaultLanes = uniformValueToLanes(port.defaultValue, port.type)
+      const defExpr = (() => {
+        const m = matrixSize(port.type)
+        if (m) {
+          tslImports.add(port.type)
+          return `${port.type}(${defaultLanes.map(v => `float(${formatFloat(v)})`).join(', ')})`
+        }
+        const fam = laneType(port.type)
+        const ctor = scalarCtorName[fam]
+        tslImports.add(ctor)
+        const fmtLane = (v: number) =>
+          fam === 'bool'
+            ? `bool(${Boolean(v)})`
+            : fam === 'int'
+              ? `int(${Math.trunc(v)})`
+              : fam === 'uint'
+                ? `uint(${Math.max(0, Math.trunc(v))})`
+                : `float(${formatFloat(v)})`
+        if (isScalarType(port.type)) return fmtLane(defaultLanes[0] ?? 0)
+        const vCtor = vecCtorName[port.type as VectorType]
+        tslImports.add(vCtor)
+        return `${vCtor}(${defaultLanes.map(fmtLane).join(', ')})`
+      })()
+      const varName = `in_${safeKey}`
+      frag.statements.push(`  const ${varName} = (inputs.${safeKey} ?? ${defExpr}).toVar()`)
+      boundInputs.set(port.key, varName)
+    }
+
+    const inlinedOps = wrapOpsForAggregate(frag.ops)
+    const session = createCompileSession(index, inlinedOps, 'vec2(0.0, 0.0)', 'float(0.0)', {
+      pureContext: true,
+      aggregateInputs: boundInputs,
+    })
+    const outInputs = session.createNodeInputs(target.id)
+    const outEntries: string[] = []
+    for (const port of activeAggregate.outputs) {
+      const safeKey = sanitizeShaderIdent(port.key, 'outPort')
+      const expr = outInputs ? outInputs.input(port.key, inlinedOps.zero(port.type)) : inlinedOps.zero(port.type)
+      outEntries.push(`    ${safeKey}: (${expr}).toVar(),`)
+    }
+
+    tslImports.delete('uv')
+    tslImports.delete('uniform')
+    const sortedTsl = [...tslImports].sort()
+    const sortedWebgpu = [...webgpuImports].sort()
+    const fnName = `create${sanitizeShaderIdent(activeAggregate.en || 'Custom', 'Custom')}Node`
+    const lines: string[] = [
+      `/**`,
+      ` * 由繁星（Starry Studio）自动导出的纯运算自定义节点（Three.js TSL）`,
+      ` * 自定义节点：${activeAggregate.name}`,
+      ` */`,
+      ``,
+      `import { ${sortedTsl.join(', ')} } from 'three/tsl'`,
+      `import { ${sortedWebgpu.join(', ')} } from 'three/webgpu'`,
+      ``,
     ]
-    materialAssignments.push(...frag.statements)
-    appendVertexStageCode(target, assignLines)
-    materialAssignments.push(...assignLines)
-  } else {
+    if (helperDecls.length > 0) lines.push(...helperDecls, ``)
+    if (opDecls.length > 0) lines.push(...opDecls, ``)
+    const inputParam = inputTypeFields.length > 0 ? `inputs: { ${inputTypeFields.join('; ')} } = {}` : ''
+    lines.push(`export function ${fnName}(${inputParam}) {`)
+    lines.push(...frag.statements)
+    lines.push(`  return {`)
+    lines.push(...outEntries)
+    lines.push(`  }`)
+    lines.push(`}`)
+    lines.push(``)
+    return lines.join('\n')
+  }
+
+  if (isMaterialOutputKind(target.kind)) {
     const isMrt = target.kind === 'mrtOutput'
     const alphaMode = String(target.params.alphaMode ?? 'opaque')
     const side = String(target.params.side ?? 'front')
@@ -1875,20 +1972,30 @@ function buildExportedShadeHelperLines(
   return out
 }
 
-/** 生成当前节点图的原生 Three.js TSL `.material.ts` 代码文件并触发浏览器下载。 */
+/** 生成当前节点图的原生 Three.js TSL 代码文件并触发浏览器下载（着色器为 `.material.ts`，聚合节点为 `.aggregate.ts`）。 */
 export function downloadTslModuleFile(
   resolvedGraph: Graph,
   targetId: string | undefined,
   projectName: string,
   defaultEnvIntensity = 1,
   materialDefs?: MaterialDefinitions,
+  aggregates?: readonly AggregateNodeDef[],
+  activeAggregate?: AggregateNodeDef | null,
 ): void {
-  const code = generateTslModuleCode(resolvedGraph, targetId, projectName, defaultEnvIntensity, materialDefs)
+  const code = generateTslModuleCode(
+    resolvedGraph,
+    targetId,
+    projectName,
+    defaultEnvIntensity,
+    materialDefs,
+    aggregates,
+    activeAggregate,
+  )
   const stem = projectName.trim().replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_') || 'starry_material'
   const blob = new Blob([code], { type: 'text/typescript;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
-  link.download = `${stem}.material.ts`
+  link.download = activeAggregate ? `${stem}.custom-node.ts` : `${stem}.material.ts`
   link.href = url
   document.body.append(link)
   link.click()

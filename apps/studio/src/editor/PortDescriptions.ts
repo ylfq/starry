@@ -5,9 +5,15 @@
 
 import type { PortTipContent } from '@starry/node-canvas'
 import {
+  aggregateIdFromKind,
   definitionOf,
   findBuiltinAttributeDef,
   findBuiltinUniformDef,
+  getActiveAggregateInterface,
+  getAggregateDef,
+  isAggregateInputKind,
+  isAggregateKind,
+  isAggregateOutputKind,
   nodeLabel,
   type GNode,
   type InputPort,
@@ -77,9 +83,6 @@ const multiOutputDescriptions: Readonly<Record<string, Readonly<Record<string, s
 
 /** 未在端口或参数定义上显式内联 `description` 的输入/属性补充说明表。 */
 const fallbackInputDescriptions: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  output: {
-    surface: '输出到 2D 预览与导出纹理的最终 RGB 颜色或标量灰度值',
-  },
   mix: {
     a: '混合系数为 0 时呈现的第一种输入颜色',
     b: '混合系数为 1 时呈现的第二种输入颜色',
@@ -201,6 +204,29 @@ export function resolveOutputPortDescription(
     if (boundMaterialName) return `读取网格预定义顶点属性 Attribute「${boundMaterialName}」（片元阶段自动插值传递）`
   }
 
+  if (isAggregateInputKind(node.kind)) {
+    const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
+    const spec = portKey ? getActiveAggregateInterface()?.inputs.find(p => p.key === portKey) : undefined
+    if (spec) {
+      const previewNote =
+        spec.previewSource && spec.previewSource !== 'default'
+          ? `（独立编辑预览时注入模拟${spec.previewSource === 'uv' ? '二维坐标' : spec.previewSource === 'position' ? '三维坐标' : '时钟'}）`
+          : ''
+      const customDesc = spec.description?.trim()
+      if (customDesc) return `${customDesc}${previewNote}`
+      return `输出自定义节点外部输入端口「${spec.label}」（${spec.key}）的实时传入值${previewNote}`
+    }
+    return '尚未绑定自定义输入端口，请在下拉选择器中选择「节点接口」中声明的输入端口'
+  }
+  if (isAggregateKind(node.kind) && port.key) {
+    const agg = getAggregateDef(aggregateIdFromKind(node.kind))
+    const spec = agg?.outputs.find(p => p.key === port.key)
+    const customDesc = spec?.description?.trim()
+    if (customDesc) return customDesc
+    const style = portTypes[port.type]
+    return `自定义节点「${agg?.name ?? nodeLabel(node)}」的输出端口「${port.label}」（${style.name}）`
+  }
+
   const def = definitionOf(node.kind)
   if (def.description) return def.description
 
@@ -285,6 +311,29 @@ export function resolveInputPortDescription(
     if (builtin) return `当前绑定内置网格属性「${builtin.name}」：${builtin.description}`
     if (boundMaterialName) return `当前绑定自定义顶点属性「${boundMaterialName}」，输出端口类型随所选定义自动推断`
     return '下拉选择在「材质定义」中声明的内置或自定义网格顶点属性 Attribute，自动推断输出类型'
+  }
+  if (port.key === 'portKey' && isAggregateInputKind(node.kind)) {
+    const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
+    const spec = portKey ? getActiveAggregateInterface()?.inputs.find(p => p.key === portKey) : undefined
+    if (spec) {
+      const customDesc = spec.description?.trim()
+      if (customDesc) return `${customDesc}（绑定输入端口 ${spec.key}，输出类型自动推断）`
+      return `当前绑定自定义输入端口「${spec.label}」（${spec.key}），输出端口类型随接口定义自动推断`
+    }
+    return '下拉选择在「节点接口」中声明的输入端口，输出类型自动推断'
+  }
+  if (isAggregateOutputKind(node.kind)) {
+    const spec = getActiveAggregateInterface()?.outputs.find(p => p.key === port.key)
+    const customDesc = spec?.description?.trim() || port.description?.trim()
+    if (customDesc) return customDesc
+    return `接收内部纯运算结果并作为自定义节点外部输出端口「${port.label}」（${port.key}）暴露`
+  }
+  if (isAggregateKind(node.kind)) {
+    const agg = getAggregateDef(aggregateIdFromKind(node.kind))
+    const spec = agg?.inputs.find(p => p.key === port.key)
+    const customDesc = spec?.description?.trim() || port.description?.trim()
+    if (customDesc) return customDesc
+    return `向自定义节点「${agg?.name ?? nodeLabel(node)}」传入「${port.label}」（${port.key}）`
   }
   return resolveFieldDescription(node.kind, nodeLabel(node), port.key, port.label, port.description, param)
 }

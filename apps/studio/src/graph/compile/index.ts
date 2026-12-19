@@ -1,18 +1,35 @@
 /**
  * 按需驱动的有向无环图（DAG）着色器表达式编译器。
- * 支持单通道编译与共享记忆化表的多通道编译会话（避免多端口 PBR 终点对共享上游噪声/运算重复求值）。
+ * 支持单通道编译、共享记忆化表的多通道编译会话以及自定义纯运算聚合节点的递归嵌套编译。
  */
 
 import { components } from '../../math'
+import {
+  AGGREGATE_OUTPUT_KIND,
+  registerAggregateSubgraphCompiler,
+  withAggregateInterface,
+  wrapOpsForAggregate,
+  type AggregateNodeDef,
+} from '../AggregateNodes'
 import { indexGraph, type GraphIndex } from '../GraphTopology'
-import type { Edge, Graph, PortType } from '../GraphTypes'
+import type { Edge, Graph, NodeCompileContext, PortType } from '../GraphTypes'
 import { definitionOf, nodeSignature, outputTypeOf } from '../NodeCatalog'
 import { createInputs, type InputSource, type NodeInputs } from './NodeInputs'
-import { isSplitOutput, type NodeOutput, type ShaderOps } from './ShaderOperations'
+import { isSplitOutput, splitOutput, type NodeOutput, type ShaderOps } from './ShaderOperations'
 
 /** 判断输入源是已构建的 `GraphIndex` 还是原始 `Graph`。 */
 function isGraphIndex(source: Graph | GraphIndex): source is GraphIndex {
   return 'incoming' in source
+}
+
+/** 编译会话可选聚合执行上下文。 */
+export interface CompileSessionOptions<T> {
+  /** 为真时禁用未连线时对着色器 UV/属性的隐式回退（纯运算聚合上下文）。 */
+  pureContext?: boolean | undefined
+  /** 向专属 `aggregateInput` 节点注入的端口实参表达式表。 */
+  aggregateInputs?: ReadonlyMap<string, T> | undefined
+  /** 正在递归展开中的聚合定义 ID 集合（防止循环引用导致栈溢出）。 */
+  activeAggregates?: ReadonlySet<string> | undefined
 }
 
 /** 共享同一份节点输出记忆化缓存的编译会话（适用于单阶段多通道材质节点编译）。 */
@@ -29,10 +46,14 @@ export function createCompileSession<T>(
   ops: ShaderOps<T>,
   uv: T,
   seconds: T,
+  options?: CompileSessionOptions<T>,
 ): CompileSession<T> {
   const { nodes, incoming } = isGraphIndex(source) ? source : indexGraph(source)
   const outputs = new Map<string, NodeOutput<T>>()
   const active = new Set<string>()
+  const pureContext = options?.pureContext === true
+  const aggregateInputs = options?.aggregateInputs
+  const activeAggregates = options?.activeAggregates
 
   /** 从节点编译产物中提取指定输出端口（无端口键取整体值；有端口键取拆分通道或向量分量）。 */
   function readOutput(result: NodeOutput<T>, output: string | undefined, emitted: PortType): T {
@@ -70,7 +91,17 @@ export function createCompileSession<T>(
     const signature = nodeSignature(node)
     const inputs = createInputs(node, signature, ops, sources)
     const compiler = signature.compile ?? definition.compile
-    const out = compiler({ node, signature, uv, time: seconds, ops, inputs })
+    const out = compiler({
+      node,
+      signature,
+      uv,
+      time: seconds,
+      ops,
+      inputs,
+      ...(pureContext ? { pureContext: true } : {}),
+      ...(aggregateInputs ? { aggregateInputs } : {}),
+      ...(activeAggregates ? { activeAggregates } : {}),
+    })
     active.delete(id)
     outputs.set(id, out)
     return out
@@ -94,6 +125,58 @@ export function createCompileSession<T>(
 }
 
 /**
+ * 递归编译单个自定义聚合节点实例：
+ * 在完全隔离的纯运算上下文中求值内部子图，将外层传入的实参注入专属 `aggregateInput`，
+ * 再读取专属 `aggregateOutput` 的各个输出端口组装为多通道 `SplitOutput`。
+ */
+function compileAggregateSubgraph<T>(
+  def: AggregateNodeDef,
+  ctx: NodeCompileContext<T>,
+  boundInputs: ReadonlyMap<string, T>,
+): NodeOutput<T> {
+  const prevActive = ctx.activeAggregates
+  if (prevActive?.has(def.id)) {
+    const fallbackLanes: Record<string, T> = {}
+    for (const out of def.outputs) fallbackLanes[out.key] = ctx.ops.zero(out.type)
+    const primary = def.outputs[0] ? fallbackLanes[def.outputs[0].key]! : ctx.ops.zero('color')
+    return splitOutput(primary, fallbackLanes)
+  }
+
+  const nextActive = new Set(prevActive ?? [])
+  nextActive.add(def.id)
+  const scopedOps = wrapOpsForAggregate(ctx.ops)
+
+  return withAggregateInterface(def, () => {
+    const innerIndex = indexGraph(def.graph)
+    const aggOutNode = def.graph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND)
+    const innerSession = createCompileSession(
+      innerIndex,
+      scopedOps,
+      scopedOps.zero('uv'),
+      scopedOps.n(0),
+      {
+        pureContext: true,
+        aggregateInputs: boundInputs,
+        activeAggregates: nextActive,
+      },
+    )
+
+    const outInputs = aggOutNode ? innerSession.createNodeInputs(aggOutNode.id) : null
+    const lanes: Record<string, T> = {}
+    let primary: T | undefined
+    for (const port of def.outputs) {
+      const raw = outInputs ? outInputs.input(port.key, scopedOps.zero(port.type)) : scopedOps.zero(port.type)
+      const bound = scopedOps.let(raw)
+      lanes[port.key] = bound
+      if (primary === undefined) primary = bound
+    }
+    return splitOutput(primary ?? scopedOps.zero('color'), lanes)
+  })
+}
+
+registerAggregateSubgraphCompiler(compileAggregateSubgraph)
+
+/**
  * 从目标节点逆向收集依赖，按上游到下游顺序调用各节点（及当前解析签名）的 `compile` 构造表达式图。
  * 拆分节点产出多通道 `lanes`，其余所有节点沿整条链路直接传递强类型原生值 `T`。
  */
@@ -104,6 +187,7 @@ export function compileGraph<T>(
   uv: T,
   seconds: T,
   targetOutput?: string,
+  options?: CompileSessionOptions<T>,
 ): T {
-  return createCompileSession(source, ops, uv, seconds).evalOutput(targetId, targetOutput)
+  return createCompileSession(source, ops, uv, seconds, options).evalOutput(targetId, targetOutput)
 }

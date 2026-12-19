@@ -3,7 +3,7 @@
  * 除向量/矩阵拆分节点外，所有节点沿整条编译链路直接传递强类型原生值 `T`。
  */
 
-import type { components, MathSpec, MathType, MatrixType, VectorType } from '../../math'
+import type { components, MathSpec, MathType, MatrixType, ScalarType, VectorType } from '../../math'
 
 /** 向量分量名称键（`x` / `y` / `z` / `w`）。 */
 export type ComponentKey = (typeof components)[number]
@@ -169,6 +169,8 @@ export function isSplitOutput<T>(output: NodeOutput<T>): output is SplitOutput<T
 /** 着色器表达式后端必须实现的强类型原语集合（由 `gpu/ExpressionBuilder` 适配到 Three.js TSL，或由导出器打印代码）。 */
 export interface ShaderOps<T> {
   n: (value: number) => T
+  /** 构造强类型标量字面常量（`f32` / `i32` / `u32` / `bool`，供固化后的自定义节点内联参数使用）。 */
+  scalar: (family: ScalarType, value: number) => T
   zero: (type: MathType) => T
   let: (value: T) => T
   /** 按合法隐式转换规则转换值类型（`gen<1> -> gen<N>` 及 `f32 / i32 / u32` 互转）。 */

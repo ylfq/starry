@@ -15,7 +15,7 @@ defineProps<{
   ready: boolean
   failed: boolean
   playing: boolean
-  stats: { nodes: number; edges: number }
+  stats: { nodes: number; edges: number; aggregates?: number }
   bindStage: (el: Element | ComponentPublicInstance | null) => void
   bindCanvas: (el: Element | ComponentPublicInstance | null) => void
 }>()
@@ -73,8 +73,11 @@ const emit = defineEmits<{
           <h2>{{ item.title }}</h2>
           <small>{{ item.en }}</small>
         </div>
-        <span v-tip="`${stats.nodes} 个节点 · ${stats.edges} 条连线`" class="node-count-pill">
-          {{ stats.nodes }} 节点 · {{ stats.edges }} 线
+        <span
+          v-tip="`${stats.nodes} 个节点 · ${stats.edges} 条连线${stats.aggregates ? ` · 含 ${stats.aggregates} 个自定义节点` : ''}`"
+          class="node-count-pill"
+        >
+          {{ stats.aggregates ? `${stats.aggregates} 自定义 · ` : '' }}{{ stats.nodes }} 节点
         </span>
       </div>
 

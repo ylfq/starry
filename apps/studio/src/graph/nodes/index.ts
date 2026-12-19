@@ -1,4 +1,5 @@
 import type { NodeDefinition } from '../GraphTypes'
+import { aggregateInputNode, aggregateOutputNode } from './aggregateAnchors'
 import { colorNodes } from './colors'
 import { componentNodes } from './components'
 import { geometryNodes } from './geometry'
@@ -13,12 +14,13 @@ import {
 import { mathNodes } from './math'
 import { mrtOutputNode } from './mrtOutput'
 import { noiseNodes } from './noise'
-import { outputNode } from './output'
 import { spaceNodes } from './space'
 import { transformNodes } from './transform'
 import { vertexOutputNode } from './vertexOutput'
 
 export {
+  aggregateInputNode,
+  aggregateOutputNode,
   colorNodes,
   componentNodes,
   geometryNodes,
@@ -28,7 +30,6 @@ export {
   mathNodes,
   mrtOutputNode,
   noiseNodes,
-  outputNode,
   shaderMaterialNodes,
   spaceNodes,
   transformNodes,
@@ -47,10 +48,11 @@ export const allNodes: readonly NodeDefinition[] = [
   ...colorNodes,
   ...materialNodes,
   ...shaderMaterialNodes,
-  outputNode,
   materialOutputNode,
   mrtOutputNode,
   vertexOutputNode,
+  aggregateInputNode,
+  aggregateOutputNode,
   ...componentNodes,
   ...mathNodes,
 ]

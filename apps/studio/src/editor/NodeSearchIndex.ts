@@ -17,13 +17,20 @@ import {
 import {
   NODE_CATEGORIES,
   NODE_DOMAIN_BY_ID,
+  aggregateKindOf,
   definitionOf,
   formatSignature,
+  isAggregateAnchorKind,
+  isAggregateKind,
+  isAggregateOutputKind,
+  isBuiltinAllowedInAggregate,
   nodeDefinitions,
   nodeEn,
   nodeKinds,
   nodeLabel,
   nodeSubtitle,
+  wouldAggregateCreateCycle,
+  type AggregateNodeDef,
   type Kind,
   type NodeCategorySpec,
   type NodeDefinition,
@@ -210,12 +217,54 @@ function rankNodeMatch(kind: Kind, query: string): number {
   return 0
 }
 
-/** 按查询词筛选并返回各非空分类列表。 */
-export function filterNodeCategories(rawQuery: string): readonly VisibleNodeCategory[] {
+/** 面向编辑模式筛选节点库时的自定义聚合节点上下文。 */
+export interface AggregateLibraryQueryOptions {
+  readonly docAggregates?: readonly AggregateNodeDef[]
+  readonly libraryAggregates?: readonly AggregateNodeDef[]
+  readonly activeAggregateId?: string | null
+}
+
+/** 构造动态自定义聚合节点的临时检索语料。 */
+function matchesAggregateQuery(agg: AggregateNodeDef, rawQuery: string): boolean {
+  const normalized = rawQuery.trim().toLowerCase()
+  if (!normalized) return true
+  const haystack = [
+    agg.name,
+    agg.en,
+    agg.id,
+    agg.description,
+    '自定义',
+    '自定义节点',
+    'custom',
+    'node',
+    'subgraph',
+    '聚合',
+    ...agg.inputs.flatMap(p => [p.label, p.key, p.type]),
+    ...agg.outputs.flatMap(p => [p.label, p.key, p.type]),
+  ]
+    .join(' ')
+    .toLowerCase()
+  return normalized.split(/\s+/).every(token => haystack.includes(token))
+}
+
+/** 按当前编辑模式（着色器编辑 / 聚合节点纯运算编辑）与查询词筛选可见节点分类。 */
+export function filterNodeCategoriesForMode(
+  rawQuery: string,
+  mode: 'shader' | 'aggregate',
+  options?: AggregateLibraryQueryOptions,
+): readonly VisibleNodeCategory[] {
   const query = rawQuery.trim().toLowerCase()
   const result: VisibleNodeCategory[] = []
+
   for (const cat of EFFECTIVE_NODE_CATEGORIES) {
-    let matched = query ? cat.kinds.filter(kind => matchesNodeQuery(kind, query)) : cat.kinds
+    if (mode === 'shader' && cat.id === 'io-aggregate') continue
+    const allowedKinds =
+      mode === 'aggregate'
+        ? cat.kinds.filter(kind => isAggregateAnchorKind(kind) || isBuiltinAllowedInAggregate(kind))
+        : cat.kinds
+    if (allowedKinds.length === 0) continue
+
+    let matched = query ? allowedKinds.filter(kind => matchesNodeQuery(kind, query)) : allowedKinds
     if (query && matched.length > 1) {
       matched = [...matched].sort((a, b) => rankNodeMatch(a, query) - rankNodeMatch(b, query))
     }
@@ -230,20 +279,65 @@ export function filterNodeCategories(rawQuery: string): readonly VisibleNodeCate
       })
     }
   }
+
+  // 合并文档内自定义聚合节点与个人聚合库（文档内优先并去重）
+  const mergedAggs: AggregateNodeDef[] = []
+  const seen = new Set<string>()
+  for (const agg of options?.docAggregates ?? []) {
+    if (!seen.has(agg.id)) {
+      seen.add(agg.id)
+      mergedAggs.push(agg)
+    }
+  }
+  for (const agg of options?.libraryAggregates ?? []) {
+    if (!seen.has(agg.id)) {
+      seen.add(agg.id)
+      mergedAggs.push(agg)
+    }
+  }
+
+  const activeId = mode === 'aggregate' ? (options?.activeAggregateId ?? null) : null
+  const usableAggs = mergedAggs.filter(agg => {
+    if (activeId && wouldAggregateCreateCycle(activeId, agg.id, mergedAggs)) return false
+    return matchesAggregateQuery(agg, query)
+  })
+
+  if (usableAggs.length > 0) {
+    result.push({
+      id: 'custom-aggregate',
+      domain: 'aggregate',
+      name: '自定义节点',
+      accent: NODE_DOMAIN_BY_ID.aggregate.accent,
+      layout: 'list',
+      kinds: usableAggs.map(agg => aggregateKindOf(agg.id)),
+    })
+  }
+
   return result
+}
+
+/** 按查询词筛选并返回着色器模式下的非空分类列表。 */
+export function filterNodeCategories(rawQuery: string): readonly VisibleNodeCategory[] {
+  return filterNodeCategoriesForMode(rawQuery, 'shader')
 }
 
 /** 生成节点库按钮的结构化自定义悬停提示规格（含英文名徽章、WGSL 泛型签名、简介与右侧弹出定位）。 */
 export function buildNodeLibraryTooltip(kind: Kind): UiTipSpec {
   const def = definitionOf(kind)
   const record = nodeSearchIndex.get(kind)
+  const dynamicCode =
+    isAggregateKind(kind) || isAggregateOutputKind(kind)
+      ? formatSignature(def.defaultSignature)
+      : record && record.clauses.length > 0
+        ? record.clauses.join(' ; ')
+        : undefined
   return {
     text: nodeLabel({ kind }),
     badge: nodeSubtitle({ kind }),
     accent: def.color,
-    code: record && record.clauses.length > 0 ? record.clauses.join(' ; ') : undefined,
+    code: dynamicCode,
     description: def.description || undefined,
-    hint: '点击添加或拖入画布',
+    hint: isAggregateKind(kind) ? '点击添加或拖入画布 · 双击节点进入编辑' : '点击添加或拖入画布',
     placement: 'right',
   }
 }

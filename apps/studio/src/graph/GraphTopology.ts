@@ -11,6 +11,16 @@ import {
   indexGraphAdjacency,
   type GraphAdjacencyIndex,
 } from '@starry/node-canvas/core'
+import {
+  aggregateFullStructuralStamp,
+  aggregateIdFromKind,
+  aggregateInterfaceStamp,
+  getActiveAggregateInterface,
+  getAggregateDef,
+  isAggregateInputKind,
+  isAggregateKind,
+  isAggregateOutputKind,
+} from './AggregateNodes'
 import { resolveGraph } from './GraphInference'
 import type { Edge, GNode, Graph } from './GraphTypes'
 import { isAnimatedBuiltinUniformId } from './MaterialDefs'
@@ -45,10 +55,22 @@ export function ancestors(index: GraphIndex, targetId: string): string[] {
   return collectAncestors(index, targetId)
 }
 
-/** 计算单个节点的编译结构指纹（包含解析后的 `signatureId`、`compileTime` 配置值及 `compileOnNonZero` 非零门控位）。 */
+/** 计算单个节点的编译结构指纹（包含解析后的 `signatureId`、`compileTime` 配置值、`compileOnNonZero` 非零门控位及聚合节点接口/子图指纹）。 */
 export function nodeStructuralStamp(node: GNode): string {
   const sig = nodeSignature(node)
   let stamp = sig.id
+  if (isAggregateOutputKind(node.kind)) {
+    const active = getActiveAggregateInterface()
+    if (active) stamp += `|aggIface=${aggregateInterfaceStamp(active)}`
+  } else if (isAggregateInputKind(node.kind)) {
+    const active = getActiveAggregateInterface()
+    const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
+    const port = active?.inputs.find(p => p.key === portKey)
+    stamp += `|aggInSrc=${port?.previewSource ?? 'default'}`
+  } else if (isAggregateKind(node.kind)) {
+    const def = getAggregateDef(aggregateIdFromKind(node.kind))
+    if (def) stamp += `|${aggregateFullStructuralStamp(def)}`
+  }
   for (const param of sig.params) {
     if (param.compileTime) {
       const val = node.params[param.key] ?? sig.defaults[param.key]
@@ -74,14 +96,17 @@ export function affectedDescendants(index: GraphIndex, roots: Iterable<string>):
   return collectAffectedDescendants(index, roots)
 }
 
-/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含绑定了内置时钟 Uniform 的 `uniform` 节点）。 */
+/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含绑定了内置时钟 Uniform 的 `uniform` 节点与绑定了预览模拟时钟的 `aggregateInput` 节点）。 */
 export function usesTimeFromIndex(index: GraphIndex, targetId: string): boolean {
+  const activeAgg = getActiveAggregateInterface()
   return hasMatchingAncestor(
     index,
     targetId,
     node =>
       Boolean(definitionOf(node.kind).animated) ||
-      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? ''))),
+      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? ''))) ||
+      (node.kind === 'aggregateInput' &&
+        activeAgg?.inputs.find(p => p.key === String(node.params.portKey ?? ''))?.previewSource === 'time'),
   )
 }
 

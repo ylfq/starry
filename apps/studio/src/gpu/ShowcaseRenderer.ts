@@ -130,7 +130,7 @@ export class ShowcaseRenderer {
     this.lastTick = 0
     for (const surface of this.surfaces.values()) {
       const program = this.pool.get(surface.caseId)
-      const effectiveMode = program?.pbrScene && surface.mode === 'plane' && surface.priority > 0 ? 'sphere' : surface.mode
+      const effectiveMode = program?.prefer3DCard && surface.mode === 'plane' && surface.priority > 0 ? 'sphere' : surface.mode
       if (program?.animated || (is3DPreviewMode(effectiveMode) && surface.autoSpin)) {
         surface.dirty = true
       }
@@ -281,9 +281,9 @@ export class ShowcaseRenderer {
     this.schedule()
   }
 
-  private effectiveModeFor(surface: ShowcaseSurface, pbrScene: boolean): PreviewMode {
-    // 网格卡片（priority > 0）在平面视图下遇到 PBR 3D 物理材质时，自动以 3D 光照球体呈现真实反射质感
-    if (pbrScene && surface.mode === 'plane' && surface.priority > 0) return 'sphere'
+  private effectiveModeFor(surface: ShowcaseSurface, prefer3DCard: boolean): PreviewMode {
+    // 网格卡片（priority > 0）在平面视图下遇到受光 3D 物理材质时，自动以 3D 光照球体呈现真实反射质感
+    if (prefer3DCard && surface.mode === 'plane' && surface.priority > 0) return 'sphere'
     return surface.mode
   }
 
@@ -293,7 +293,7 @@ export class ShowcaseRenderer {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      const mode = this.effectiveModeFor(surface, program.pbrScene)
+      const mode = this.effectiveModeFor(surface, program.prefer3DCard)
       if (program.animated || (is3DPreviewMode(mode) && surface.autoSpin)) return true
     }
     return false
@@ -353,7 +353,7 @@ export class ShowcaseRenderer {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      const mode = this.effectiveModeFor(surface, program.pbrScene)
+      const mode = this.effectiveModeFor(surface, program.prefer3DCard)
       const is3D = is3DPreviewMode(mode)
       const needsAnimatedFrame = shouldStep && (program.animated || (is3D && surface.autoSpin))
       if (!surface.dirty && !needsAnimatedFrame) continue

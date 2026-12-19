@@ -7,7 +7,13 @@
 import { ref, type Ref } from 'vue'
 import { Fn, instancedArray, vec2 } from 'three/tsl'
 import { ReadbackBuffer, type ComputeNode, type StorageBufferNode } from 'three/webgpu'
-import { materialDefsStructuralStamp, subgraphKey, type GraphIndex, type MaterialDefinitions } from '../graph'
+import {
+  materialDefsStructuralStamp,
+  subgraphKey,
+  type AggregateNodeDef,
+  type GraphIndex,
+  type MaterialDefinitions,
+} from '../graph'
 import { laneType } from '../math'
 import { buildExpression } from './ExpressionBuilder'
 import type { GPUContext } from './GPUContext'
@@ -71,10 +77,12 @@ export class ReadoutKernel {
     index: GraphIndex,
     items: ReadoutItem[],
     materialDefs?: MaterialDefinitions,
+    aggregatesStamp = '',
   ): string {
     const defsStamp = materialDefsStructuralStamp(materialDefs)
     return JSON.stringify([
       defsStamp,
+      aggregatesStamp,
       items.map(item => [item.key, item.type, subgraphKey(index, item.nodeId)]),
     ])
   }
@@ -86,6 +94,7 @@ export class ReadoutKernel {
     totalWords: number,
     key: string,
     materialDefs?: MaterialDefinitions,
+    activeAggregate?: AggregateNodeDef | null,
   ): void {
     if (key === this.kernelKey && this.computeNode && this.storageNode) return
 
@@ -107,6 +116,7 @@ export class ReadoutKernel {
           undefined,
           undefined,
           materialDefs,
+          activeAggregate,
         )
         encodeValue(out, item.offset, value, item.type)
       }
@@ -125,6 +135,7 @@ export class ReadoutKernel {
     totalWords: number,
     key: string,
     materialDefs?: MaterialDefinitions,
+    activeAggregate?: AggregateNodeDef | null,
   ): void {
     if (this.compilingKernelKey === key || this.failedKernelKey === key) return
     if (this.compileTimer) {
@@ -141,7 +152,7 @@ export class ReadoutKernel {
       if (!renderer || this.ctx.status.value !== 'ready' || this.ctx.epoch !== epoch || this.compilingKernelKey !== key) {
         return
       }
-      this.ensureKernel(index, snapshot, totalWords, key, materialDefs)
+      this.ensureKernel(index, snapshot, totalWords, key, materialDefs, activeAggregate)
       const node = this.computeNode
       if (!node) {
         this.compilingKernelKey = ''
@@ -175,6 +186,8 @@ export class ReadoutKernel {
     items: ReadoutItem[],
     totalWords: number,
     materialDefs?: MaterialDefinitions,
+    activeAggregate?: AggregateNodeDef | null,
+    aggregatesStamp = '',
   ): void {
     if (items.length === 0 || totalWords === 0) {
       this.needsCatchup = false
@@ -185,9 +198,9 @@ export class ReadoutKernel {
     const renderer = this.ctx.renderer
     if (!renderer || this.ctx.status.value !== 'ready') return
 
-    const key = this.computeKernelKey(index, items, materialDefs)
+    const key = this.computeKernelKey(index, items, materialDefs, aggregatesStamp)
     if (key !== this.compiledKernelKey || !this.computeNode || !this.storageNode) {
-      this.scheduleAsyncKernelCompile(index, items, totalWords, key, materialDefs)
+      this.scheduleAsyncKernelCompile(index, items, totalWords, key, materialDefs, activeAggregate)
       return
     }
 

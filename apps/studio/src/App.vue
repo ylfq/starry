@@ -1,13 +1,15 @@
 <script setup lang="ts">
 /**
  * 繁星（Starry）应用根外壳组件。
- * 负责编排节点图编辑器状态、共享 WebGPU 渲染服务、全局动画时钟、可折叠三栏工作台、
- * 快捷键绑定及文档/导出弹窗，具体画布工具条与各面板渲染由独立子组件承载。
+ * 统一编排「着色器编辑」与「自定义聚合节点（纯运算子图）」两套无缝衔接的工作流，
+ * 协调共享 WebGPU 渲染服务、全局动画时钟、可折叠三栏工作台、快捷键绑定及文档/导出弹窗。
  */
 
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
-  defaultGraph,
+  AGGREGATE_INPUT_KIND,
+  aggregateKindOf,
+  createStarterAggregateDef,
   defaultMaterialGraph,
   defaultMrtMaterialGraph,
   definitionOf,
@@ -27,13 +29,18 @@ import {
   type PreviewMode,
   type TextureAssetRecord,
 } from './gpu'
-import { showcaseCases, showcaseGraph, showcaseInfo, type ShowcaseId } from './showcase'
-import type { DocumentState } from './editor/DocumentCodec'
+import { showcaseCases, showcaseDocument, showcaseInfo, type ShowcaseId } from './showcase'
+import {
+  parseAggregateImport,
+  serializeAggregateDocument,
+  type DocumentState,
+} from './editor/DocumentCodec'
 import { resolveNodeDrivenStates } from './editor/DrivenValues'
 import { useGraphEditor } from './editor/useGraphEditor'
 import { usePlayback } from './editor/usePlayback'
 import { useStudioShortcuts } from './editor/useStudioShortcuts'
 import { useStudioView } from './editor/useStudioView'
+import AggregatePanel from './components/AggregatePanel.vue'
 import GpuRecoveryOverlay from './components/GpuRecoveryOverlay.vue'
 import GraphCanvas from './components/GraphCanvas.vue'
 import Icon from './components/Icon.vue'
@@ -56,6 +63,15 @@ const dialogs = ref<InstanceType<typeof StudioDialogs>>()
 
 const {
   doc,
+  docMode,
+  activeMode,
+  activeAggregateId,
+  activeAggregate,
+  docAggregates,
+  libraryAggregates,
+  availableAggregates,
+  editBreadcrumbs,
+  registryTick,
   graph,
   materialUniforms,
   materialAttributes,
@@ -74,6 +90,8 @@ const {
   endTransaction,
   replaceDocument,
   renameDocument,
+  enterAggregate,
+  exitAggregate,
   select,
   selectMany,
   addNode,
@@ -86,23 +104,39 @@ const {
   togglePreview,
   togglePreviewShape,
   bindNodeMaterialDef,
+  bindNodeAggregateInput,
   addMaterialUniform,
   updateMaterialUniform,
   removeMaterialUniform,
   addMaterialAttribute,
   updateMaterialAttribute,
   removeMaterialAttribute,
+  createAggregate,
+  duplicateAggregate,
+  updateAggregateMeta,
+  deleteAggregate,
+  addAggregatePort,
+  updateAggregatePort,
+  removeAggregatePort,
+  moveAggregatePort,
+  saveAggregateToLibrary,
+  deleteLibraryAggregate,
+  importAggregateBundle,
   editNodeParam,
   uploadNodeAsset,
   setNodeSignature,
   resetParams,
 } = useGraphEditor()
 
-const hasMrtOutput = computed(() => graph.value.nodes.some(n => n.kind === 'mrtOutput'))
-const hasVertexOutput = computed(() => graph.value.nodes.some(n => n.kind === 'vertexOutput'))
-const hasAnyMaterialOutput = computed(() => graph.value.nodes.some(n => isMaterialOutputKind(n.kind)))
+const hasMrtOutput = computed(
+  () => activeMode.value === 'shader' && graph.value.nodes.some(n => n.kind === 'mrtOutput'),
+)
+const hasVertexOutput = computed(
+  () => activeMode.value === 'shader' && graph.value.nodes.some(n => n.kind === 'vertexOutput'),
+)
 const presentOutputs = computed<readonly OutputKind[]>(() => {
-  const order: OutputKind[] = ['output', 'materialOutput', 'mrtOutput']
+  if (activeMode.value !== 'shader') return []
+  const order: OutputKind[] = ['materialOutput', 'mrtOutput']
   return order.filter(k => graph.value.nodes.some(n => n.kind === k))
 })
 const materialColorConnected = computed(() => {
@@ -113,11 +147,16 @@ const materialColorConnected = computed(() => {
   return resolved.value.edges.some(e => e.to === outNode.id && e.input === 'color')
 })
 
+const canExitAggregate = computed(() => {
+  if (activeMode.value !== 'aggregate') return false
+  return editBreadcrumbs.value.length > 1
+})
+
 const pipelineShortBadge = computed(() => {
+  if (activeMode.value === 'aggregate') return '自定义节点'
   const kind = gpu.activeOutputKind.value
   if (kind === 'mrtOutput') return '3D MRT'
-  if (kind === 'materialOutput') return '3D PBR'
-  return '2D 纹理'
+  return '3D PBR'
 })
 
 const ENV_INTENSITY_STORAGE_KEY = 'starry.preview.envIntensity.v1'
@@ -135,15 +174,17 @@ function loadInitialEnvIntensity(): number {
   return 1
 }
 
-const mode = ref<PreviewMode>(hasAnyMaterialOutput.value ? 'sphere' : 'plane')
+const mode = ref<PreviewMode>(activeMode.value === 'aggregate' ? 'plane' : 'sphere')
+const lastShaderPreviewMode = ref<PreviewMode>('sphere')
 const previewChannel = ref<PreviewChannel>('target0')
+const aggregateOutputPort = ref('')
 const envIntensity = ref<number>(loadInitialEnvIntensity())
 const resolution = ref(1024)
 const expanded = ref(false)
 const leftCollapsed = ref(false)
 const rightCollapsed = ref(false)
 const galaxyActive = ref(false)
-const inspectorTab = ref<'node' | 'material'>('node')
+const inspectorTab = ref<'node' | 'material' | 'aggregate'>('node')
 const mobile = ref<MobileTab>('graph')
 const toast = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -157,15 +198,53 @@ const { view, switchView } = useStudioView({
   },
 })
 
-const hasTimeNode = computed(() =>
-  graph.value.nodes.some(
+const hasTimeNode = computed(() => {
+  if (activeMode.value === 'aggregate') {
+    const inputs = activeAggregate.value?.inputs
+    if (!inputs || inputs.length === 0) return false
+    return graph.value.nodes.some(
+      n =>
+        n.kind === AGGREGATE_INPUT_KIND &&
+        inputs.find(p => p.key === String(n.params.portKey ?? ''))?.previewSource === 'time',
+    )
+  }
+  return graph.value.nodes.some(
     n =>
       Boolean(definitionOf(n.kind).animated) ||
       (n.kind === 'uniform' && isAnimatedBuiltinUniformId(String(n.params.refId ?? ''))),
-  ),
-)
+  )
+})
 const studioTimeActive = computed(() => view.value === 'studio' && hasTimeNode.value)
 const { seconds, playing, play, seek, restart } = usePlayback(studioTimeActive)
+
+// 同步自定义聚合节点上下文（必须在 setGraph 之前，确保 GPU 编译读取到最新的聚合子图与活动接口）
+watch(
+  [availableAggregates, activeAggregateId, registryTick],
+  ([aggs, activeId]) => {
+    gpu.setAggregates(aggs, activeId)
+  },
+  { immediate: true, deep: true },
+)
+
+watch(
+  () => activeAggregate.value?.outputs,
+  outputs => {
+    if (!outputs || outputs.length === 0) {
+      aggregateOutputPort.value = ''
+      gpu.setAggregateOutputPort('')
+      return
+    }
+    if (!outputs.some(p => p.key === aggregateOutputPort.value)) {
+      aggregateOutputPort.value = outputs[0]!.key
+    }
+    gpu.setAggregateOutputPort(aggregateOutputPort.value)
+  },
+  { immediate: true, deep: true },
+)
+
+watch(aggregateOutputPort, key => {
+  gpu.setAggregateOutputPort(key)
+})
 
 // 将贴图资产、材质级预定义 Uniform/Attribute、已求解节点图、参数变动、选中态、检视通道与动画时间同步到全局 WebGPU 调度器
 watch(
@@ -179,7 +258,8 @@ watch(
   { immediate: true, deep: true },
 )
 watch(resolved, next => gpu.setGraph(next), { immediate: true })
-// 仅在原地编辑参数（未触发整图对象重建）时执行增量参数同步，避免新增/删除节点同帧重复调用 setGraph + syncParams
+
+// 仅在原地编辑参数（未触发整图对象重建）时执行增量参数同步
 let lastParamsGraph = resolved.value
 watch(
   () => resolved.value.nodes.map(node => [node.params, node.previewShape]),
@@ -208,14 +288,24 @@ watch(
 )
 watch(seconds, t => gpu.setSeconds(t), { immediate: true })
 
-// 当激活终点由经典纹理切换为 PBR 材质（或切回）时，确保几何体模式合法且符合直觉
+// 在着色器模式与聚合节点模式切换时，保持预览几何体模式与右侧检查器页签一致合理
+watch(activeMode, (nextMode, prevMode) => {
+  if (nextMode === 'aggregate') {
+    if (prevMode === 'shader') lastShaderPreviewMode.value = mode.value
+    if (inspectorTab.value === 'material') inspectorTab.value = 'aggregate'
+    mode.value = 'plane'
+  } else {
+    mode.value = lastShaderPreviewMode.value || 'sphere'
+  }
+})
+
 watch(
   () => gpu.activeOutputKind.value,
   nextKind => {
-    if (isMaterialOutputKind(nextKind) && mode.value === 'plane') {
+    if (isMaterialOutputKind(nextKind) && mode.value === 'plane' && activeMode.value === 'shader') {
       mode.value = 'sphere'
-    } else if (nextKind === 'output' && mode.value !== 'plane' && mode.value !== 'sphere') {
-      mode.value = 'sphere'
+    } else if (nextKind === 'aggregateOutput' && mode.value !== 'plane' && mode.value !== 'sphere') {
+      mode.value = 'plane'
     }
   },
 )
@@ -261,28 +351,21 @@ function notify(message: string): void {
   }, 2600)
 }
 
-function duplicateOutputToast(kind: Kind): string {
-  if (kind === 'vertexOutput') return '当前节点图已有顶点输出'
-  if (kind === 'mrtOutput') return '当前节点图已有 MRT 材质输出'
-  if (kind === 'materialOutput') return '当前节点图已有常规材质输出'
-  return '当前节点图已有纹理输出'
-}
-
 function add(kind: Kind, signature?: string): void {
-  const added = addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, signature)
+  const outcome = addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, signature)
   mobile.value = 'graph'
-  if (added) inspectorTab.value = 'node'
-  notify(added ? '已添加' + nodeLabel({ kind, signature }) : duplicateOutputToast(kind))
+  if (outcome.ok) inspectorTab.value = 'node'
+  notify(outcome.ok ? '已添加' + nodeLabel({ kind, signature }) : outcome.reason)
 }
 
 function addAt(kind: Kind, x: number, y: number, signature?: string): void {
-  const added = addNode(kind, { x, y }, true, signature)
+  const outcome = addNode(kind, { x, y }, true, signature)
   mobile.value = 'graph'
-  if (added) {
+  if (outcome.ok) {
     inspectorTab.value = 'node'
     library.value?.recordRecent(kind)
   }
-  notify(added ? '已添加' + nodeLabel({ kind, signature }) : duplicateOutputToast(kind))
+  notify(outcome.ok ? '已添加' + nodeLabel({ kind, signature }) : outcome.reason)
 }
 
 function spawnMaterialDefNode(kind: 'uniform' | 'attribute', refId: string): void {
@@ -290,8 +373,20 @@ function spawnMaterialDefNode(kind: 'uniform' | 'attribute', refId: string): voi
     kind === 'uniform'
       ? resolveUniformDef(refId, materialUniforms.value)
       : resolveAttributeDef(refId, materialAttributes.value)
-  addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, undefined, refId)
-  notify(`已添加 ${nodeLabel({ kind })} · ${def?.name ?? ''}`)
+  const outcome = addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, undefined, refId)
+  notify(outcome.ok ? `已添加 ${nodeLabel({ kind })} · ${def?.name ?? ''}` : outcome.reason)
+}
+
+function spawnAggregateInputNode(portKey: string): void {
+  const port = activeAggregate.value?.inputs.find(p => p.key === portKey)
+  const outcome = addNode(
+    AGGREGATE_INPUT_KIND,
+    viewport.value?.centerPoint() ?? { x: 220, y: 160 },
+    false,
+    undefined,
+    portKey,
+  )
+  notify(outcome.ok ? `已添加 自定义输入 · ${port?.label ?? portKey}` : outcome.reason)
 }
 
 function handleCanvasSelect(id: string): void {
@@ -300,8 +395,9 @@ function handleCanvasSelect(id: string): void {
 }
 
 function remove(): void {
-  const { removed, keptOutput } = removeNode()
-  if (removed === 0 && keptOutput) notify('节点图需要至少保留一个输出节点')
+  const { removed, keptOutput, keptAggregateAnchor } = removeNode()
+  if (removed === 0 && keptAggregateAnchor) notify('自定义节点必须保留专属的「自定义输出」节点')
+  else if (removed === 0 && keptOutput) notify('着色器节点图需要至少保留一个材质输出节点')
   else if (removed > 1) notify(`已删除 ${removed} 个节点`)
 }
 
@@ -321,15 +417,111 @@ function selectOutputTarget(kind: OutputKind): void {
   if (target) select(target.id)
 }
 
-function applyPreferredModeForGraph(g: DocumentState['graph']): void {
-  const preferred: OutputKind = g.nodes.some(n => n.kind === 'mrtOutput')
+// ── 自定义节点工作流动作 ───────────────────────────────────────────────────
+
+function handleCreateAggregate(): void {
+  const created = createAggregate({ enter: true })
+  inspectorTab.value = 'aggregate'
+  void nextTick(() => viewport.value?.fit())
+  notify(`已新建自定义节点「${created.name}」并进入编辑`)
+}
+
+function handleEnterAggregate(id: string): void {
+  if (enterAggregate(id)) {
+    void nextTick(() => viewport.value?.fit())
+  }
+}
+
+function handleExitAggregate(toDepth?: number): void {
+  exitAggregate(toDepth)
+  void nextTick(() => viewport.value?.fit())
+}
+
+function handleSpawnAggregate(id: string): void {
+  add(aggregateKindOf(id))
+}
+
+function handleDuplicateAggregate(id: string): void {
+  const copy = duplicateAggregate(id)
+  if (copy) notify(`已复制自定义节点「${copy.name}」`)
+}
+
+function handleDeleteAggregate(id: string): void {
+  const target = docAggregates.value.find(a => a.id === id)
+  if (deleteAggregate(id)) {
+    notify(`已删除自定义节点「${target?.name ?? ''}」`)
+  }
+}
+
+function handleSaveAggregateToLibrary(id: string): void {
+  const target = docAggregates.value.find(a => a.id === id)
+  if (saveAggregateToLibrary(id)) {
+    notify(`已保存「${target?.name ?? '自定义节点'}」到个人自定义节点库`)
+  }
+}
+
+function handleDeleteLibraryAggregate(id: string): void {
+  deleteLibraryAggregate(id)
+  notify('已从个人自定义节点库移除')
+}
+
+function handleQuickAddAggregatePort(direction: 'input' | 'output'): void {
+  const id = activeAggregateId.value
+  if (!id) return
+  const key = addAggregatePort(id, direction)
+  if (key) {
+    inspectorTab.value = 'aggregate'
+    notify(direction === 'input' ? '已新增自定义输入端口' : '已新增自定义输出端口')
+  }
+}
+
+function handleExportAggregateJson(aggId: string): void {
+  const agg = availableAggregates.value.find(a => a.id === aggId)
+  if (!agg) return
+  try {
+    const jsonText = serializeAggregateDocument(agg, availableAggregates.value)
+    const file = new Blob([jsonText], { type: 'application/json' })
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${agg.name}.custom-node.starry.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+    notify(`已导出自定义节点「${agg.name}」`)
+  } catch {
+    notify('导出自定义节点文件失败')
+  }
+}
+
+async function handleImportAggregateJson(file: File): Promise<void> {
+  try {
+    if (file.size > 16_000_000) throw new Error('文件过大')
+    const { root, bundle } = parseAggregateImport(await file.text())
+    const imported = importAggregateBundle(root, bundle)
+    notify(`已导入自定义节点「${imported.name}」并存入个人自定义节点库`)
+  } catch (err) {
+    notify(err instanceof Error ? err.message : '无法解析自定义节点文件')
+  }
+}
+
+// ── 文档切换与导出动作 ───────────────────────────────────────────────────────
+
+function applyPreferredModeForDocument(nextDoc: DocumentState): void {
+  if (nextDoc.mode === 'aggregate') {
+    mode.value = 'plane'
+    inspectorTab.value = 'aggregate'
+    return
+  }
+  const preferred: OutputKind = nextDoc.graph.nodes.some(n => n.kind === 'mrtOutput')
     ? 'mrtOutput'
-    : g.nodes.some(n => n.kind === 'materialOutput')
-      ? 'materialOutput'
-      : 'output'
+    : 'materialOutput'
   previewChannel.value = 'target0'
   gpu.setPreferredOutput(preferred)
-  mode.value = isMaterialOutputKind(preferred) ? 'sphere' : 'plane'
+  mode.value = 'sphere'
+  lastShaderPreviewMode.value = 'sphere'
+  if (inspectorTab.value === 'aggregate' && !(nextDoc.aggregates?.length)) {
+    inspectorTab.value = 'node'
+  }
 }
 
 function fitNewDocument(): void {
@@ -339,9 +531,16 @@ function fitNewDocument(): void {
 
 function openShowcaseCase(id: ShowcaseId): void {
   const item = showcaseInfo(id)
-  const nextGraph = showcaseGraph(id)
-  replaceDocument({ name: item.title, preset: id, graph: nextGraph })
-  applyPreferredModeForGraph(nextGraph)
+  const payload = showcaseDocument(id)
+  const nextDoc: DocumentState = {
+    mode: 'shader',
+    name: item.title,
+    preset: id,
+    graph: payload.graph,
+    ...(payload.aggregates?.length ? { aggregates: [...payload.aggregates] } : {}),
+  }
+  replaceDocument(nextDoc)
+  applyPreferredModeForDocument(nextDoc)
   switchView('studio')
   fitNewDocument()
   notify(`已载入案例「${item.title}」，可撤销此操作`)
@@ -349,32 +548,49 @@ function openShowcaseCase(id: ShowcaseId): void {
 
 function importDocument(next: DocumentState): void {
   replaceDocument(next)
-  applyPreferredModeForGraph(next.graph)
+  applyPreferredModeForDocument(next)
   fitNewDocument()
 }
 
-function createNewTextureDoc(): void {
-  const nextGraph = defaultGraph()
-  replaceDocument({ name: '新建程序化纹理', preset: 'amber', graph: nextGraph })
-  applyPreferredModeForGraph(nextGraph)
+function createNewAggregateDoc(): void {
+  const starter = createStarterAggregateDef({ name: '新建自定义节点', en: 'Custom Node' })
+  const nextDoc: DocumentState = {
+    mode: 'aggregate',
+    name: starter.name,
+    rootAggregateId: starter.id,
+    aggregates: [starter],
+    graph: defaultMaterialGraph(),
+  }
+  replaceDocument(nextDoc)
+  applyPreferredModeForDocument(nextDoc)
   fitNewDocument()
-  notify('已创建独立程序化纹理图，可撤销此操作')
+  notify('已创建纯运算自定义节点，可撤销此操作')
 }
 
 function createNewMaterialDoc(): void {
-  const nextGraph = defaultMaterialGraph()
-  replaceDocument({ name: '新建常规 3D 材质', preset: 'damascus-steel', graph: nextGraph })
-  applyPreferredModeForGraph(nextGraph)
+  const nextDoc: DocumentState = {
+    mode: 'shader',
+    name: '新建常规 3D 着色器',
+    preset: 'damascus-steel',
+    graph: defaultMaterialGraph(),
+  }
+  replaceDocument(nextDoc)
+  applyPreferredModeForDocument(nextDoc)
   fitNewDocument()
-  notify('已创建常规单目标材质输出节点图，可撤销此操作')
+  notify('已创建常规单目标着色器节点图，可撤销此操作')
 }
 
 function createNewMrtMaterialDoc(): void {
-  const nextGraph = defaultMrtMaterialGraph()
-  replaceDocument({ name: '新建 MRT 物理材质', preset: 'molten-obsidian', graph: nextGraph })
-  applyPreferredModeForGraph(nextGraph)
+  const nextDoc: DocumentState = {
+    mode: 'shader',
+    name: '新建 MRT 物理着色器',
+    preset: 'molten-obsidian',
+    graph: defaultMrtMaterialGraph(),
+  }
+  replaceDocument(nextDoc)
+  applyPreferredModeForDocument(nextDoc)
   fitNewDocument()
-  notify('已创建多渲染目标 MRT 材质输出节点图，可撤销此操作')
+  notify('已创建多渲染目标 MRT 着色器节点图，可撤销此操作')
 }
 
 function focusLibrary(): void {
@@ -386,18 +602,19 @@ function focusLibrary(): void {
 async function exportPngAction(size: number): Promise<void> {
   const activeKind = gpu.activeOutputKind.value
   const bakeChannel: BakeChannel =
-    activeKind === 'mrtOutput'
-      ? previewChannel.value === 'quad'
-        ? 'target0'
-        : previewChannel.value
-      : activeKind === 'materialOutput'
-        ? 'target0'
-        : 'surface'
+    activeKind === 'aggregateOutput'
+      ? 'aggregate'
+      : activeKind === 'mrtOutput'
+        ? previewChannel.value === 'quad'
+          ? 'target0'
+          : previewChannel.value
+        : 'target0'
+  const baseName = activeMode.value === 'aggregate' ? (activeAggregate.value?.name ?? doc.value.name) : doc.value.name
   const suffix =
     activeKind === 'mrtOutput' && bakeChannel !== 'target0'
       ? `_${bakeChannel}.png`
       : '.png'
-  await gpu.exportPNG(size, seconds.value, doc.value.name + suffix, bakeChannel)
+  await gpu.exportPNG(size, seconds.value, baseName + suffix, bakeChannel)
 }
 
 async function exportMrtZipAction(size: number): Promise<void> {
@@ -406,10 +623,20 @@ async function exportMrtZipAction(size: number): Promise<void> {
 
 function exportTslAction(): void {
   const out = gpu.outputNode()
-  downloadTslModuleFile(resolved.value, out?.id, doc.value.name, envIntensity.value, {
-    uniforms: doc.value.uniforms,
-    attributes: doc.value.attributes,
-  })
+  const exportName =
+    activeMode.value === 'aggregate' ? (activeAggregate.value?.name ?? doc.value.name) : doc.value.name
+  downloadTslModuleFile(
+    resolved.value,
+    out?.id,
+    exportName,
+    envIntensity.value,
+    {
+      uniforms: doc.value.uniforms,
+      attributes: doc.value.attributes,
+    },
+    availableAggregates.value,
+    activeAggregate.value,
+  )
 }
 
 useStudioShortcuts({
@@ -458,12 +685,25 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       :class="{ 'left-collapsed': leftCollapsed, 'right-collapsed': rightCollapsed }"
       :data-mobile="mobile"
     >
-      <NodeLibrary ref="library" @add="add" />
+      <NodeLibrary
+        ref="library"
+        :mode="activeMode"
+        :doc-aggregates="docAggregates"
+        :library-aggregates="libraryAggregates"
+        :active-aggregate-id="activeAggregateId"
+        :registry-tick="registryTick"
+        @add="add"
+        @create-aggregate="handleCreateAggregate"
+        @edit-aggregate="handleEnterAggregate"
+      />
 
       <section class="workspace">
         <WorkspaceHeader
           :left-collapsed="leftCollapsed"
           :right-collapsed="rightCollapsed"
+          :mode="activeMode"
+          :breadcrumbs="editBreadcrumbs"
+          :can-exit-aggregate="canExitAggregate"
           :has-vertex-output="hasVertexOutput"
           :compiling-count="compilingCount"
           :gpu-initializing="gpuStatus === 'initializing'"
@@ -477,6 +717,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           @toggle-right="rightCollapsed = !rightCollapsed"
           @focus-library="focusLibrary"
           @toggle-galaxy="viewport?.toggleGalaxy()"
+          @exit-aggregate="handleExitAggregate"
           @undo="undo"
           @redo="redo"
         />
@@ -491,6 +732,8 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             :compatible-ports="compatiblePorts"
             :material-uniforms="materialUniforms"
             :material-attributes="materialAttributes"
+            :aggregate-inputs="activeAggregate?.inputs"
+            :registry-tick="registryTick"
             @select="handleCanvasSelect"
             @select-many="selectMany"
             @move="move"
@@ -503,6 +746,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @edit-param="editNodeParam"
             @finish-edit="endTransaction"
             @galaxy-change="galaxyActive = $event"
+            @enter-aggregate="handleEnterAggregate"
           />
         </div>
       </section>
@@ -521,16 +765,24 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :material-color-connected="materialColorConnected"
           :channel="previewChannel"
           :env-intensity="envIntensity"
+          :aggregate-outputs="activeAggregate?.outputs"
+          :aggregate-output-port="aggregateOutputPort"
           @update:mode="mode = $event"
           @update:resolution="resolution = $event"
           @update:expanded="expanded = $event"
           @update:channel="previewChannel = $event"
           @update:env-intensity="envIntensity = $event"
+          @update:aggregate-output-port="aggregateOutputPort = $event"
           @select-output="selectOutputTarget"
           @play="play"
           @seek="seek"
         />
-        <div class="inspector-tabs" role="tablist" aria-label="右侧检查器面板切换">
+        <div
+          class="inspector-tabs"
+          :class="{ 'is-three': activeMode === 'shader' }"
+          role="tablist"
+          aria-label="右侧检查器面板切换"
+        >
           <button
             type="button"
             role="tab"
@@ -539,9 +791,10 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @click="inspectorTab = 'node'"
           >
             <Icon name="sliders" :size="13" />
-            <span>节点检查器</span>
+            <span>{{ activeMode === 'shader' ? '节点' : '节点检查器' }}</span>
           </button>
           <button
+            v-if="activeMode === 'shader'"
             type="button"
             role="tab"
             :class="{ active: inspectorTab === 'material' }"
@@ -552,6 +805,19 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             <span>材质定义</span>
             <small v-if="materialUniforms.length + materialAttributes.length > 0" class="tab-badge">
               {{ materialUniforms.length + materialAttributes.length }}
+            </small>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :class="{ active: inspectorTab === 'aggregate' }"
+            :aria-selected="inspectorTab === 'aggregate'"
+            @click="inspectorTab = 'aggregate'"
+          >
+            <Icon name="aggregate" :size="13" />
+            <span>{{ activeMode === 'aggregate' ? '节点接口' : '自定义节点' }}</span>
+            <small v-if="activeMode === 'shader' && docAggregates.length > 0" class="tab-badge">
+              {{ docAggregates.length }}
             </small>
           </button>
         </div>
@@ -568,17 +834,22 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :assets="doc.assets"
           :material-uniforms="materialUniforms"
           :material-attributes="materialAttributes"
+          :aggregate-inputs="activeAggregate?.inputs"
           @edit="editNodeParam"
           @upload-asset="handleUploadAsset"
           @change-signature="setNodeSignature"
           @bind-material-def="bindNodeMaterialDef"
+          @bind-aggregate-input="bindNodeAggregateInput"
           @open-material-defs="inspectorTab = 'material'"
+          @enter-aggregate="handleEnterAggregate"
+          @open-aggregate-panel="inspectorTab = 'aggregate'"
+          @quick-add-aggregate-port="handleQuickAddAggregatePort"
           @finish="endTransaction"
           @reset="resetCurrent"
           @remove="remove"
         />
         <MaterialDefsPanel
-          v-else
+          v-else-if="inspectorTab === 'material' && activeMode === 'shader'"
           :uniforms="materialUniforms"
           :attributes="materialAttributes"
           :nodes="graph.nodes"
@@ -589,6 +860,33 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           @update-attribute="(id, patch) => updateMaterialAttribute(id, patch)"
           @remove-attribute="removeMaterialAttribute"
           @spawn-node="spawnMaterialDefNode"
+          @finish="endTransaction"
+        />
+        <AggregatePanel
+          v-else
+          :mode="activeMode"
+          :active-aggregate="activeAggregate"
+          :can-exit="canExitAggregate"
+          :doc-aggregates="docAggregates"
+          :library-aggregates="libraryAggregates"
+          :nodes="graph.nodes"
+          :root-aggregate-id="docMode === 'aggregate' ? doc.rootAggregateId : undefined"
+          @exit="handleExitAggregate"
+          @create="handleCreateAggregate"
+          @enter="handleEnterAggregate"
+          @spawn="handleSpawnAggregate"
+          @duplicate="handleDuplicateAggregate"
+          @delete="handleDeleteAggregate"
+          @update-meta="(id, patch) => updateAggregateMeta(id, patch)"
+          @add-port="(id, dir) => addAggregatePort(id, dir)"
+          @update-port="(id, dir, key, patch) => updateAggregatePort(id, dir, key, patch)"
+          @remove-port="(id, dir, key) => removeAggregatePort(id, dir, key)"
+          @move-port="(id, dir, key, delta) => moveAggregatePort(id, dir, key, delta)"
+          @spawn-input-node="spawnAggregateInputNode"
+          @save-library="handleSaveAggregateToLibrary"
+          @delete-library="handleDeleteLibraryAggregate"
+          @export-json="handleExportAggregateJson"
+          @import-json="handleImportAggregateJson"
           @finish="endTransaction"
         />
       </aside>
@@ -609,6 +907,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
     <StudioDialogs
       ref="dialogs"
       :doc="doc"
+      :active-mode="activeMode"
       :resolution="resolution"
       :has-time-node="hasTimeNode"
       :gpu-status="gpuStatus"
@@ -619,7 +918,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       @update:resolution="resolution = $event"
       @rename="renameDocument"
       @import="importDocument"
-      @new-texture="createNewTextureDoc"
+      @new-aggregate="createNewAggregateDoc"
       @new-material="createNewMaterialDoc"
       @new-mrt-material="createNewMrtMaterialDoc"
       @notify="notify"
@@ -638,18 +937,23 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
+.inspector-tabs.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .inspector-tabs button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   height: 27px;
+  padding: 0 4px;
   border-radius: var(--radius-xs);
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 560;
+  white-space: nowrap;
   transition:
     background-color 0.14s ease,
     border-color 0.14s ease,
@@ -668,7 +972,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
   color: var(--accent);
 }
 .tab-badge {
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 999px;
   background: rgba(8, 22, 32, 0.72);
   border: 1px solid var(--accent-border);
