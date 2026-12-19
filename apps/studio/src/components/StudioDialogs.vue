@@ -10,6 +10,7 @@ import type { GPUStatus } from '../gpu'
 import { parseDocument, serializeDocumentWithAssets, type DocumentState } from '../editor/DocumentCodec'
 import { PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
 import Icon from './Icon.vue'
+import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
 
 /** 弹窗支持展示的功能模式。 */
 export type DialogKind = 'help' | 'export' | 'document'
@@ -93,11 +94,14 @@ function createNewMrtMaterial(): void {
   close()
 }
 
-function onResolutionChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    emit('update:resolution', Number(select.value))
-  }
+const exportResolutionOptions: readonly StudioSelectOption[] = PREVIEW_RESOLUTIONS.map(s => ({
+  value: String(s),
+  label: `${s} × ${s}`,
+  badge: 'px',
+}))
+
+function onResolutionChange(nextValue: string): void {
+  emit('update:resolution', Number(nextValue))
 }
 
 async function handleExportPNG(): Promise<void> {
@@ -220,12 +224,19 @@ defineExpose({ open, isOpen })
               : '按所选分辨率烘焙图像或多渲染目标（MRT）贴图包，导出零损耗 Three.js WebGPU TSL 代码，或保存项目文件。'
           }}
         </p>
-        <label class="dialog-resolution">
-          烘焙尺寸
-          <select :value="resolution" @change="onResolutionChange">
-            <option v-for="s in PREVIEW_RESOLUTIONS" :key="s" :value="s">{{ s }} × {{ s }}</option>
-          </select>
-        </label>
+        <div class="dialog-resolution">
+          <span>烘焙尺寸</span>
+          <StudioSelect
+            class="dialog-resolution-select"
+            :model-value="String(resolution)"
+            :options="exportResolutionOptions"
+            aria-label="烘焙尺寸"
+            align="right"
+            :menu-min-width="136"
+            mono
+            @change="onResolutionChange"
+          />
+        </div>
 
         <button
           v-if="activeMode === 'shader' && hasMrtOutput"

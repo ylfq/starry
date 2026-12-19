@@ -183,7 +183,6 @@ const resolution = ref(1024)
 const expanded = ref(false)
 const leftCollapsed = ref(false)
 const rightCollapsed = ref(false)
-const galaxyActive = ref(false)
 const inspectorTab = ref<'node' | 'material' | 'aggregate'>('node')
 const mobile = ref<MobileTab>('graph')
 const toast = ref('')
@@ -710,13 +709,11 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :node-count="graph.nodes.length"
           :edge-count="graph.edges.length"
           :selected-count="selectedIds.size"
-          :galaxy-active="galaxyActive"
           :can-undo="canUndo"
           :can-redo="canRedo"
           @toggle-left="leftCollapsed = !leftCollapsed"
           @toggle-right="rightCollapsed = !rightCollapsed"
           @focus-library="focusLibrary"
-          @toggle-galaxy="viewport?.toggleGalaxy()"
           @exit-aggregate="handleExitAggregate"
           @undo="undo"
           @redo="redo"
@@ -745,7 +742,6 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
             @toggle-preview-shape="togglePreviewShape"
             @edit-param="editNodeParam"
             @finish-edit="endTransaction"
-            @galaxy-change="galaxyActive = $event"
             @enter-aggregate="handleEnterAggregate"
           />
         </div>

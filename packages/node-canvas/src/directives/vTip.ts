@@ -2,10 +2,10 @@
  * 通用 UI 悬停与聚焦浮层指令（`v-tip`），用于全面替代浏览器原生 `title` 提示。
  *
  * 特性与交互设计：
- * - 支持极简纯字符串（自动识别末尾键盘快捷键括号并渲染为等宽 `<kbd>` 键帽）与结构化 `UiTipSpec` 富内容（标题、徽章、快捷键、等宽代码签名、详细说明、底注与自定义强调色）；
- * - 内置合理悬停防抖（冷启动 `300ms`，相邻按钮连续浏览预热期 `60ms`），避免鼠标快速掠过工具栏时闪烁干扰；
+ * - 支持极简纯字符串（自动识别末尾键盘快捷键括号并渲染为等宽 `<kbd>` 键帽）与结构化 `UiTipSpec` 富内容；
+ * - 内置冷启动防抖（`240ms`）、65ms 相邻按钮跨缝桥接滑移与原地柔和淡出，杜绝鼠标扫过工具栏/节点库时闪烁干扰；
  * - 与 `v-port-tip` 共享全局单例协调器，确保任意时刻仅呈现一枚浮层；四向自动避障并带精准指向锚点的装饰箭头；
- * - 自动适配原生 `<dialog open>` 顶层挂载与无障碍 `role="tooltip"` / `aria-describedby` 关联，不依赖 `backdrop-filter`，零额外 GPU 模糊开销。
+ * - 自动适配原生 `<dialog open>` 顶层挂载与无障碍 `role="tooltip"` / `aria-describedby` 关联，零 `backdrop-filter` 开销。
  */
 
 import type { ObjectDirective } from 'vue'
@@ -13,7 +13,11 @@ import {
   applyTooltipPosition,
   claimActiveTooltip,
   computeTooltipPlacement,
+  ensureTooltipInputTrackers,
   isAnchorClippedByScrollArea,
+  isKeyboardFocusNavigation,
+  isPointerHoverSuppressed,
+  isTooltipsSuspended,
   isTooltipWarm,
   releaseActiveTooltip,
   resolveTooltipHost,
@@ -46,21 +50,51 @@ export interface UiTipSpec {
 /** `v-tip` 指令接受的绑定值类型。 */
 export type UiTipValue = string | UiTipSpec | null | undefined
 
-const COLD_HOVER_DELAY_MS = 300
-const WARM_HOVER_DELAY_MS = 60
-const FOCUS_DELAY_MS = 120
+const COLD_HOVER_DELAY_MS = 240
+const WARM_HOVER_DELAY_MS = 45
+const FOCUS_DELAY_MS = 90
+const LEAVE_BRIDGE_MS = 65
+const EXIT_FADE_MS = 110
+const GLIDE_DURATION_MS = 135
+const MAX_GLIDE_DISTANCE_PX = 320
 
 /** 识别纯文本末尾标准键盘快捷键标记，如 `(Ctrl+Z)`、`([)`、`(G)`、`(?)`、`(Space)`。 */
 const TRAILING_SHORTCUT_RE =
   /^(.*?)\s*\(((?:(?:Ctrl|Shift|Alt|Cmd|Meta)\+)*(?:[A-Z]|Space|Esc|Enter|Tab|Del|Backspace|\[|\]|\/|\?|\+|-))\)$/
 
+interface ActiveUiTip {
+  anchor: HTMLElement
+  tip: HTMLElement
+  host: HTMLElement
+  left: number
+  top: number
+  leaving: boolean
+}
+
 const specs = new WeakMap<HTMLElement, UiTipSpec>()
 
-let openState: { anchor: HTMLElement; tip: HTMLElement } | undefined
+let openState: ActiveUiTip | undefined
 let pendingAnchor: HTMLElement | undefined
 let openTimer = 0
+let leaveTimer = 0
+let removeTimer = 0
+let glideTimer = 0
 let repositionRaf = 0
 let nextTipId = 0
+
+function attachAria(anchor: HTMLElement, tipId: string): void {
+  const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  if (!ids.includes(tipId)) {
+    ids.push(tipId)
+    anchor.setAttribute('aria-describedby', ids.join(' '))
+  }
+}
+
+function detachAria(anchor: HTMLElement, tipId: string): void {
+  const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tipId)
+  if (ids.length) anchor.setAttribute('aria-describedby', ids.join(' '))
+  else anchor.removeAttribute('aria-describedby')
+}
 
 function normalizeTipValue(raw: UiTipValue): UiTipSpec | null {
   if (!raw) return null
@@ -100,16 +134,33 @@ function clearPendingTimer(): void {
   pendingAnchor = undefined
 }
 
+function clearExitTimers(): void {
+  if (leaveTimer) {
+    window.clearTimeout(leaveTimer)
+    leaveTimer = 0
+  }
+  if (removeTimer) {
+    window.clearTimeout(removeTimer)
+    removeTimer = 0
+  }
+}
+
+function clearGlideTimer(): void {
+  if (glideTimer) {
+    window.clearTimeout(glideTimer)
+    glideTimer = 0
+  }
+}
+
 function closeOpen(recordWarm = true): void {
   clearPendingTimer()
+  clearExitTimers()
+  clearGlideTimer()
   if (!openState) return
   const { anchor, tip } = openState
   openState = undefined
 
-  const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tip.id)
-  if (ids.length) anchor.setAttribute('aria-describedby', ids.join(' '))
-  else anchor.removeAttribute('aria-describedby')
-
+  detachAria(anchor, tip.id)
   tip.remove()
   if (repositionRaf) {
     cancelAnimationFrame(repositionRaf)
@@ -121,6 +172,20 @@ function closeOpen(recordWarm = true): void {
   window.removeEventListener('wheel', onWindowDismiss, true)
   window.removeEventListener('resize', schedulePlace)
   releaseActiveTooltip(closeFromCoordinator, recordWarm)
+}
+
+function startFadeOut(): void {
+  leaveTimer = 0
+  clearGlideTimer()
+  if (!openState || openState.leaving) return
+  openState.leaving = true
+  detachAria(openState.anchor, openState.tip.id)
+  openState.tip.classList.remove('is-visible', 'is-gliding', 'is-positioning')
+  openState.tip.classList.add('is-leaving')
+  removeTimer = window.setTimeout(() => {
+    removeTimer = 0
+    closeOpen(true)
+  }, EXIT_FADE_MS)
 }
 
 function closeFromCoordinator(): void {
@@ -137,7 +202,7 @@ function onWindowDismiss(): void {
 
 function placeNow(): void {
   repositionRaf = 0
-  if (!openState) return
+  if (!openState || openState.leaving) return
   const { anchor, tip } = openState
   if (!anchor.isConnected || !anchor.getClientRects().length) {
     closeOpen(false)
@@ -149,12 +214,19 @@ function placeNow(): void {
     return
   }
   const spec = specs.get(anchor)
-  const box = tip.getBoundingClientRect()
-  const pos = computeTooltipPlacement(rect, box.width, box.height, spec?.placement ?? 'auto', 8)
+  const pos = computeTooltipPlacement(rect, tip.offsetWidth, tip.offsetHeight, spec?.placement ?? 'auto', 8)
+  openState.left = pos.left
+  openState.top = pos.top
+  clearGlideTimer()
+  tip.classList.add('is-positioning')
+  tip.classList.remove('is-gliding')
   applyTooltipPosition(tip, pos)
+  void tip.offsetHeight
+  tip.classList.remove('is-positioning')
 }
 
 function schedulePlace(): void {
+  if (!openState || openState.leaving) return
   if (!repositionRaf) repositionRaf = requestAnimationFrame(placeNow)
 }
 
@@ -219,27 +291,95 @@ function renderTipContent(tip: HTMLElement, spec: UiTipSpec): void {
   tip.replaceChildren(...nodes)
 }
 
+function revealInPlace(tip: HTMLElement, pos: ReturnType<typeof computeTooltipPlacement>): void {
+  tip.classList.add('is-positioning')
+  tip.classList.remove('is-leaving', 'is-visible', 'is-gliding')
+  applyTooltipPosition(tip, pos)
+  void tip.offsetHeight
+  tip.classList.remove('is-positioning')
+  tip.classList.add('is-visible')
+}
+
 function showNow(anchor: HTMLElement): void {
   clearPendingTimer()
+  if (isTooltipsSuspended()) return
   const spec = specs.get(anchor)
   if (!spec || !anchor.isConnected || !anchor.getClientRects().length) return
-  if (openState?.anchor === anchor) return
 
+  const rect = anchor.getBoundingClientRect()
+  if (isAnchorClippedByScrollArea(anchor, rect)) return
+
+  // 1. 同一锚点：若正处于桥接或淡出途中则平滑恢复可见
+  if (openState && openState.anchor === anchor) {
+    clearExitTimers()
+    if (openState.leaving) {
+      openState.leaving = false
+      attachAria(anchor, openState.tip.id)
+      openState.tip.classList.remove('is-leaving')
+      openState.tip.classList.add('is-visible')
+    }
+    return
+  }
+
+  const host = resolveTooltipHost(anchor)
+
+  // 2. 同宿主相邻控件热切换：复用浮层顺滑滑移，保持可见态零闪烁
+  if (openState && openState.host === host && openState.tip.isConnected) {
+    clearExitTimers()
+    clearGlideTimer()
+    const prevAnchor = openState.anchor
+    const prevLeft = openState.left
+    const prevTop = openState.top
+    const wasLeaving = openState.leaving
+
+    detachAria(prevAnchor, openState.tip.id)
+    openState.anchor = anchor
+    openState.leaving = false
+    attachAria(anchor, openState.tip.id)
+    renderTipContent(openState.tip, spec)
+
+    const pos = computeTooltipPlacement(
+      rect,
+      openState.tip.offsetWidth,
+      openState.tip.offsetHeight,
+      spec.placement ?? 'auto',
+      8,
+    )
+    openState.left = pos.left
+    openState.top = pos.top
+
+    const dist = Math.hypot(pos.left - prevLeft, pos.top - prevTop)
+    if (!wasLeaving && dist <= MAX_GLIDE_DISTANCE_PX) {
+      openState.tip.classList.remove('is-leaving', 'is-positioning')
+      openState.tip.classList.add('is-visible', 'is-gliding')
+      applyTooltipPosition(openState.tip, pos)
+      glideTimer = window.setTimeout(() => {
+        glideTimer = 0
+        openState?.tip.classList.remove('is-gliding')
+      }, GLIDE_DURATION_MS)
+    } else {
+      revealInPlace(openState.tip, pos)
+    }
+    return
+  }
+
+  // 3. 冷启动或跨宿主挂载：先落位再原地淡入
   closeOpen(false)
   claimActiveTooltip(closeFromCoordinator)
 
   const tip = document.createElement('div')
-  tip.className = 'starry-tip'
+  tip.className = 'starry-tip is-positioning'
   tip.id = 'starry-ui-tip-' + ++nextTipId
   tip.setAttribute('role', 'tooltip')
   renderTipContent(tip, spec)
 
-  const host = resolveTooltipHost(anchor)
   host.append(tip)
-  anchor.setAttribute('aria-describedby', [anchor.getAttribute('aria-describedby'), tip.id].filter(Boolean).join(' '))
+  attachAria(anchor, tip.id)
 
-  openState = { anchor, tip }
-  placeNow()
+  const pos = computeTooltipPlacement(rect, tip.offsetWidth, tip.offsetHeight, spec.placement ?? 'auto', 8)
+  revealInPlace(tip, pos)
+
+  openState = { anchor, tip, host, left: pos.left, top: pos.top, leaving: false }
 
   window.addEventListener('keydown', onWindowKeydown, true)
   window.addEventListener('pointerdown', onWindowDismiss, true)
@@ -249,19 +389,28 @@ function showNow(anchor: HTMLElement): void {
 }
 
 function isTextEditable(el: HTMLElement): boolean {
-  return el.matches('input, textarea, select') && !el.matches('input[type="button"], input[type="submit"], input[type="checkbox"], input[type="radio"]')
+  return (
+    el.matches('input, textarea, select') &&
+    !el.matches('input[type="button"], input[type="submit"], input[type="checkbox"], input[type="radio"]')
+  )
 }
 
 function onPointerEnter(event: Event): void {
+  if (isTooltipsSuspended() || isPointerHoverSuppressed(event)) return
   if (event instanceof PointerEvent && event.buttons !== 0) return
   const anchor = event.currentTarget
   if (!(anchor instanceof HTMLElement)) return
   if (!specs.has(anchor)) return
-  if (openState?.anchor === anchor) return
+
+  // 若已有可见浮层（含 65ms 跨缝桥接期内），立即无闪烁滑移切换
+  if (openState && !openState.leaving) {
+    showNow(anchor)
+    return
+  }
 
   clearPendingTimer()
   pendingAnchor = anchor
-  const delay = openState || isTooltipWarm() ? WARM_HOVER_DELAY_MS : COLD_HOVER_DELAY_MS
+  const delay = openState?.leaving || isTooltipWarm() ? WARM_HOVER_DELAY_MS : COLD_HOVER_DELAY_MS
   openTimer = window.setTimeout(() => {
     openTimer = 0
     if (pendingAnchor === anchor) {
@@ -275,10 +424,14 @@ function onPointerLeave(event: Event): void {
   const anchor = event.currentTarget
   if (!(anchor instanceof HTMLElement)) return
   if (pendingAnchor === anchor) clearPendingTimer()
-  if (openState?.anchor === anchor) closeOpen(true)
+  if (openState?.anchor === anchor && !openState.leaving) {
+    clearExitTimers()
+    leaveTimer = window.setTimeout(startFadeOut, LEAVE_BRIDGE_MS)
+  }
 }
 
 function onFocusIn(event: Event): void {
+  if (isTooltipsSuspended() || !isKeyboardFocusNavigation()) return
   const anchor = event.currentTarget
   if (!(anchor instanceof HTMLElement)) return
   if (!specs.has(anchor)) return
@@ -303,7 +456,10 @@ function onFocusOut(event: FocusEvent): void {
   const next = event.relatedTarget
   if (next instanceof Node && anchor.contains(next)) return
   if (pendingAnchor === anchor) clearPendingTimer()
-  if (openState?.anchor === anchor) closeOpen(false)
+  if (openState?.anchor === anchor && !openState.leaving) {
+    clearExitTimers()
+    startFadeOut()
+  }
 }
 
 function onImmediateDismiss(event: Event): void {
@@ -327,7 +483,7 @@ function syncBinding(el: HTMLElement, raw: UiTipValue): void {
     return
   }
   specs.set(el, next)
-  if (openState?.anchor === el && !sameTipSpec(prev, next)) {
+  if (openState?.anchor === el && !openState.leaving && !sameTipSpec(prev, next)) {
     renderTipContent(openState.tip, next)
     schedulePlace()
   }
@@ -336,6 +492,7 @@ function syncBinding(el: HTMLElement, raw: UiTipValue): void {
 /** 绑定到任意按钮、徽章、控件或列表项的自定义 UI 悬停提示指令。 */
 export const vTip: ObjectDirective<HTMLElement, UiTipValue> = {
   mounted(el, binding) {
+    ensureTooltipInputTrackers()
     syncBinding(el, binding.value)
     el.addEventListener('pointerenter', onPointerEnter)
     el.addEventListener('pointerleave', onPointerLeave)

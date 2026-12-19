@@ -21,6 +21,7 @@ import { drivenRangeFill, drivenRangeText, type DrivenParamState } from '../edit
 import { portTypes } from '../editor/PortTypes'
 import MaterialDefSelect from './MaterialDefSelect.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
+import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
 import TupleField from './TupleField.vue'
 
 const props = defineProps<{
@@ -86,10 +87,6 @@ const selectedMaterialDef = computed(() => {
       : undefined
 })
 
-const selectedDotColor = computed(() =>
-  selectedMaterialDef.value ? portTypes[selectedMaterialDef.value.type].color : '#63758f',
-)
-
 function commitMaterialRef(refId: string): void {
   emit('change', refId)
   emit('finish')
@@ -107,14 +104,18 @@ const selectedAggregateInput = computed(() => {
   return aggregateInputOptions.value.find(p => p.key === portKey)
 })
 
-const selectedAggDotColor = computed(() =>
-  selectedAggregateInput.value ? portTypes[selectedAggregateInput.value.type].color : '#63758f',
+const aggregateInputSelectOptions = computed<readonly StudioSelectOption[]>(() =>
+  aggregateInputOptions.value.map(p => ({
+    value: p.key,
+    label: p.label,
+    badge: portTypes[p.type].short,
+    description: p.description?.trim() || p.key,
+    dotColor: portTypes[p.type].color,
+  })),
 )
 
-function commitAggregateInputRef(event: Event): void {
-  const select = event.currentTarget
-  if (!(select instanceof HTMLSelectElement)) return
-  emit('change', select.value)
+function commitAggregateInputRef(portKey: string): void {
+  emit('change', portKey)
   emit('finish')
 }
 </script>
@@ -165,38 +166,32 @@ function commitAggregateInputRef(event: Event): void {
     </template>
 
     <template v-else-if="isMaterialRefParam">
-      <div class="inline-def-select-wrap" :class="{ unbound: !selectedMaterialDef }">
-        <i class="inline-def-dot" :style="{ background: selectedDotColor }" aria-hidden="true" />
-        <MaterialDefSelect
-          class="inline-def-select"
-          :kind="node.kind === 'uniform' ? 'uniform' : 'attribute'"
-          :model-value="selectedMaterialDef ? selectedMaterialDef.id : ''"
-          :custom-uniforms="customUniformOptions"
-          :custom-attributes="customAttributeOptions"
-          :aria-label="name"
-          compact
-          @change="commitMaterialRef"
-        />
-        <span class="inline-def-caret" aria-hidden="true">▾</span>
-      </div>
+      <MaterialDefSelect
+        class="inline-def-select"
+        :kind="node.kind === 'uniform' ? 'uniform' : 'attribute'"
+        :model-value="selectedMaterialDef ? selectedMaterialDef.id : ''"
+        :custom-uniforms="customUniformOptions"
+        :custom-attributes="customAttributeOptions"
+        :aria-label="name"
+        compact
+        @change="commitMaterialRef"
+      />
     </template>
 
     <template v-else-if="isAggregateInputRefParam">
-      <div class="inline-def-select-wrap" :class="{ unbound: !selectedAggregateInput }">
-        <i class="inline-def-dot" :style="{ background: selectedAggDotColor }" aria-hidden="true" />
-        <select
-          class="inline-def-select"
-          :value="selectedAggregateInput ? selectedAggregateInput.key : ''"
-          :aria-label="name"
-          @change="commitAggregateInputRef"
-        >
-          <option value="">— 选择输入端口 —</option>
-          <option v-for="p in aggregateInputOptions" :key="p.key" :value="p.key">
-            {{ p.label }} · {{ portTypes[p.type].short }}
-          </option>
-        </select>
-        <span class="inline-def-caret" aria-hidden="true">▾</span>
-      </div>
+      <StudioSelect
+        class="inline-def-select"
+        :model-value="selectedAggregateInput ? selectedAggregateInput.key : ''"
+        :options="aggregateInputSelectOptions"
+        placeholder="选择输入端口"
+        :aria-label="name"
+        size="xs"
+        :warning="!selectedAggregateInput"
+        :menu-min-width="220"
+        :searchable="aggregateInputSelectOptions.length > 6"
+        search-placeholder="搜索输入端口…"
+        @change="commitAggregateInputRef"
+      />
     </template>
 
     <template v-else>
@@ -374,59 +369,8 @@ function commitAggregateInputRef(event: Event): void {
   font-size: 11px;
   line-height: 1.4;
 }
-.inline-def-select-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
+.inline-def-select {
   width: 100%;
   height: 100%;
-}
-.inline-def-dot {
-  position: absolute;
-  left: 7px;
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  pointer-events: none;
-}
-.inline-def-select-wrap :deep(.inline-def-select) {
-  box-sizing: border-box;
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  height: 100%;
-  padding: 0 20px 0 19px;
-  border-radius: 4px;
-  border: 1px solid rgba(148, 174, 214, 0.18);
-  background: #162032;
-  color: #eaf3fd;
-  font: 11px/20px var(--canvas-mono, monospace);
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.inline-def-select-wrap :deep(.inline-def-select:hover) {
-  background: #1c2940;
-  border-color: rgba(148, 174, 214, 0.32);
-}
-.inline-def-select-wrap :deep(.inline-def-select:focus-visible) {
-  outline: 1px solid #38e8ff;
-  border-color: #38e8ff;
-}
-.inline-def-select-wrap.unbound :deep(.inline-def-select) {
-  border-color: rgba(246, 189, 75, 0.42);
-  color: #fad88e;
-}
-.inline-def-select-wrap :deep(.inline-def-select option) {
-  background: #0e1420;
-  color: #eaf3fd;
-}
-.inline-def-caret {
-  position: absolute;
-  right: 7px;
-  font-size: 10px;
-  color: #8ca1bc;
-  pointer-events: none;
 }
 </style>

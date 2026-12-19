@@ -65,6 +65,7 @@ export interface VisibleNodeCategory {
   readonly id: string
   readonly domain: NodeDomainId
   readonly name: string
+  readonly shortName: string
   readonly accent: string
   readonly layout: 'list' | 'grid'
   readonly kinds: readonly Kind[]
@@ -151,6 +152,7 @@ export const EFFECTIVE_NODE_CATEGORIES: readonly NodeCategorySpec[] =
           id: 'extra-uncategorized',
           domain: 'math',
           name: '扩展节点',
+          shortName: '扩展',
           layout: 'list',
           defaultFoldedInAll: false,
           kinds: uncategorizedKinds,
@@ -273,6 +275,7 @@ export function filterNodeCategoriesForMode(
         id: cat.id,
         domain: cat.domain,
         name: cat.name,
+        shortName: cat.shortName,
         accent: NODE_DOMAIN_BY_ID[cat.domain].accent,
         layout: cat.layout,
         kinds: matched,
@@ -307,6 +310,7 @@ export function filterNodeCategoriesForMode(
       id: 'custom-aggregate',
       domain: 'aggregate',
       name: '自定义节点',
+      shortName: '自定义',
       accent: NODE_DOMAIN_BY_ID.aggregate.accent,
       layout: 'list',
       kinds: usableAggs.map(agg => aggregateKindOf(agg.id)),

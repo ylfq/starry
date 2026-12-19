@@ -25,6 +25,7 @@ import { portTypes } from '../editor/PortTypes'
 import { isScalarType, laneType, matrixSize, type MathType, type MatrixType, type VectorType } from '../math'
 import Icon from './Icon.vue'
 import ScrubNumberField from './ScrubNumberField.vue'
+import StudioSelect, { type StudioSelectGroup, type StudioSelectOption } from './StudioSelect.vue'
 import TupleField from './TupleField.vue'
 
 const props = defineProps<{
@@ -182,9 +183,21 @@ const inputRefCounts = computed(() => {
 
 const librarySavedIds = computed(() => new Set(props.libraryAggregates.map(a => a.id)))
 
-function typeOptionLabel(type: MathType): string {
-  const style = portTypes[type]
-  return `${style.shader} · ${style.name}`
+const PORT_TYPE_SELECT_GROUPS: readonly StudioSelectGroup[] = PORT_TYPE_GROUPS.map(grp => ({
+  label: grp.label,
+  options: grp.types.map(t => ({
+    value: t,
+    label: portTypes[t].name,
+    badge: portTypes[t].shader,
+    dotColor: portTypes[t].color,
+  })),
+}))
+
+function previewSourceOptionsForType(type: MathType): readonly StudioSelectOption[] {
+  return previewSourcesForType(type).map(src => ({
+    value: src.value,
+    label: src.label,
+  }))
 }
 
 function axisLabel(index: number): string {
@@ -257,20 +270,18 @@ function commitPortKey(direction: 'input' | 'output', port: AggregatePortDef, ev
   emit('finish')
 }
 
-function changePortType(direction: 'input' | 'output', port: AggregatePortDef, event: Event): void {
+function changePortType(direction: 'input' | 'output', port: AggregatePortDef, nextType: string): void {
   const agg = props.activeAggregate
-  const select = event.currentTarget
-  if (!agg || !(select instanceof HTMLSelectElement)) return
-  emit('update-port', agg.id, direction, port.key, { type: select.value as MathType })
+  if (!agg) return
+  emit('update-port', agg.id, direction, port.key, { type: nextType as MathType })
   emit('finish')
 }
 
-function changePreviewSource(port: AggregatePortDef, event: Event): void {
+function changePreviewSource(port: AggregatePortDef, nextSource: string): void {
   const agg = props.activeAggregate
-  const select = event.currentTarget
-  if (!agg || !(select instanceof HTMLSelectElement)) return
+  if (!agg) return
   emit('update-port', agg.id, 'input', port.key, {
-    previewSource: select.value as AggregatePreviewSource,
+    previewSource: nextSource as AggregatePreviewSource,
   })
   emit('finish')
 }
@@ -578,18 +589,21 @@ function onImportFileChange(event: Event): void {
                       @keydown="blurOnEnter"
                     />
                   </label>
-                  <label class="def-mini-field">
+                  <div class="def-mini-field">
                     <span>类型</span>
-                    <select
-                      :value="port.type"
+                    <StudioSelect
+                      class="port-type-select"
+                      :model-value="port.type"
+                      :groups="PORT_TYPE_SELECT_GROUPS"
                       aria-label="输入端口类型"
+                      align="right"
+                      :menu-min-width="236"
+                      :show-trigger-badge="false"
+                      searchable
+                      search-placeholder="搜索 WGSL 类型…"
                       @change="changePortType('input', port, $event)"
-                    >
-                      <optgroup v-for="grp in PORT_TYPE_GROUPS" :key="grp.label" :label="grp.label">
-                        <option v-for="t in grp.types" :key="t" :value="t">{{ typeOptionLabel(t) }}</option>
-                      </optgroup>
-                    </select>
-                  </label>
+                    />
+                  </div>
                 </div>
 
                 <!-- 悬停描述（悬停节点输入端口、内联选择器或属性栏参数时展示） -->
@@ -695,22 +709,22 @@ function onImportFileChange(event: Event): void {
             </div>
 
                 <!-- 独立预览模拟测试源（仅用于自定义节点独立预览，不影响着色器调用时的纯运算行为） -->
-                <label
+                <div
                   v-if="previewSourcesForType(port.type).length > 1"
                   v-tip="'仅在独立编辑该自定义节点时用于驱动预览视窗，在着色器中调用时完全由外部连线或默认值决定'"
                   class="def-field-row preview-harness-row"
                 >
                   <span>预览模拟</span>
-                  <select
-                    :value="port.previewSource ?? 'default'"
+                  <StudioSelect
+                    class="preview-source-select"
+                    :model-value="port.previewSource ?? 'default'"
+                    :options="previewSourceOptionsForType(port.type)"
                     aria-label="独立预览模拟源"
+                    align="right"
+                    :menu-min-width="180"
                     @change="changePreviewSource(port, $event)"
-                  >
-                    <option v-for="src in previewSourcesForType(port.type)" :key="src.value" :value="src.value">
-                      {{ src.label }}
-                    </option>
-                  </select>
-                </label>
+                  />
+                </div>
 
                 <div v-if="activeAggregate.inputs.length > 1" class="port-order-row">
                   <button
@@ -829,18 +843,21 @@ function onImportFileChange(event: Event): void {
                     @keydown="blurOnEnter"
                   />
                 </label>
-                <label class="def-mini-field">
+                <div class="def-mini-field">
                   <span>类型</span>
-                  <select
-                    :value="port.type"
+                  <StudioSelect
+                    class="port-type-select"
+                    :model-value="port.type"
+                    :groups="PORT_TYPE_SELECT_GROUPS"
                     aria-label="输出端口类型"
+                    align="right"
+                    :menu-min-width="236"
+                    :show-trigger-badge="false"
+                    searchable
+                    search-placeholder="搜索 WGSL 类型…"
                     @change="changePortType('output', port, $event)"
-                  >
-                    <optgroup v-for="grp in PORT_TYPE_GROUPS" :key="grp.label" :label="grp.label">
-                      <option v-for="t in grp.types" :key="t" :value="t">{{ typeOptionLabel(t) }}</option>
-                    </optgroup>
-                  </select>
-                </label>
+                  />
+                </div>
               </div>
 
               <!-- 悬停描述（悬停自定义输出锚点或外部自定义节点输出端口时展示） -->
@@ -1393,22 +1410,12 @@ function onImportFileChange(event: Event): void {
   font-size: 10px;
   color: var(--text-3);
 }
-.def-mini-field select,
-.def-field-row select {
+.port-type-select {
+  width: 100%;
+}
+.preview-source-select {
   flex: 1;
   min-width: 0;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: #080c14;
-  color: var(--text-1);
-  font-size: 11px;
-}
-.def-mini-field select option,
-.def-field-row select option {
-  background: #0e1420;
-  color: var(--text-1);
 }
 .preview-harness-row {
   padding-top: 4px;

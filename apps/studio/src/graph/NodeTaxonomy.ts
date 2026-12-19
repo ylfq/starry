@@ -19,6 +19,8 @@ export interface NodeDomainSpec {
   readonly label: string
   /** 领域标识强调色。 */
   readonly accent: string
+  /** 左侧垂直领域导航轨使用的线性图标名。 */
+  readonly icon: string
 }
 
 /** 节点子分类描述。 */
@@ -26,6 +28,8 @@ export interface NodeCategorySpec {
   readonly id: string
   readonly domain: NodeDomainId
   readonly name: string
+  /** 领域内二级快捷筛选胶囊使用的紧凑短名称。 */
+  readonly shortName: string
   /** 侧边栏排布形态：短名称运算符采用双列紧凑网格 `grid`，长名称节点采用单列 `list`。 */
   readonly layout: 'list' | 'grid'
   /** 在「全部」领域总览下是否默认折叠（低频底层位运算/三角双曲/打包节点默认折叠以保持首屏清爽）。 */
@@ -35,12 +39,12 @@ export interface NodeCategorySpec {
 
 /** 六大顶层功能领域定义。 */
 export const NODE_DOMAINS: readonly NodeDomainSpec[] = [
-  { id: 'io', shortLabel: '接口', label: '数据输入与管线输出', accent: '#38e8ff' },
-  { id: 'space', shortLabel: '空间', label: '空间变换与向量代数', accent: '#818cf8' },
-  { id: 'math', shortLabel: '运算', label: '数学函数与位级逻辑', accent: '#a78bfa' },
-  { id: 'surface', shortLabel: '纹理', label: '噪声计算与色彩处理', accent: '#34d399' },
-  { id: 'shader', shortLabel: '材质', label: '光照与表面着色模型', accent: '#f59e0b' },
-  { id: 'aggregate', shortLabel: '自定义', label: '自定义纯运算节点', accent: '#38bdf8' },
+  { id: 'io', shortLabel: '接口', label: '数据输入与管线输出', accent: '#38e8ff', icon: 'io' },
+  { id: 'space', shortLabel: '空间', label: '空间变换与向量代数', accent: '#818cf8', icon: 'position' },
+  { id: 'math', shortLabel: '运算', label: '数学函数与位级逻辑', accent: '#a78bfa', icon: 'math' },
+  { id: 'surface', shortLabel: '纹理', label: '噪声计算与色彩处理', accent: '#34d399', icon: 'perlinNoise' },
+  { id: 'shader', shortLabel: '材质', label: '光照与表面着色模型', accent: '#f59e0b', icon: 'standardMaterial' },
+  { id: 'aggregate', shortLabel: '自定义', label: '自定义纯运算节点', accent: '#38bdf8', icon: 'aggregate' },
 ] as const
 
 export const NODE_DOMAIN_BY_ID: Readonly<Record<NodeDomainId, NodeDomainSpec>> = Object.freeze(
@@ -54,6 +58,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'io-input',
     domain: 'io',
     name: '参数输入',
+    shortName: '输入',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['uv', 'time', 'value', 'wgsl.value', 'uniform'],
@@ -62,6 +67,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'io-geometry',
     domain: 'io',
     name: '几何流与插值',
+    shortName: '几何',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['position', 'normal', 'tangent', 'vertexColor', 'vertexIndex', 'attribute', 'varying'],
@@ -70,6 +76,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'io-output',
     domain: 'io',
     name: '管线输出',
+    shortName: '输出',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['materialOutput', 'mrtOutput', 'vertexOutput'],
@@ -78,6 +85,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'io-aggregate',
     domain: 'io',
     name: '节点接口',
+    shortName: '节点接口',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['aggregateInput', 'aggregateOutput'],
@@ -88,6 +96,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'space-view',
     domain: 'space',
     name: '视角与表面',
+    shortName: '视角',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['cameraInfo', 'frontFacing', 'fresnel'],
@@ -96,6 +105,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'space-transform',
     domain: 'space',
     name: '空间坐标变换',
+    shortName: '变换',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: [
@@ -114,6 +124,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'space-vector',
     domain: 'space',
     name: '向量与矩阵',
+    shortName: '向量矩阵',
     layout: 'grid',
     defaultFoldedInAll: false,
     kinds: [
@@ -135,6 +146,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'space-construct',
     domain: 'space',
     name: '构造与拆分',
+    shortName: '构造拆分',
     layout: 'grid',
     defaultFoldedInAll: false,
     kinds: ['combine', 'split', 'wgsl.splat', 'combineMatrix', 'splitMatrix'],
@@ -145,6 +157,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-arithmetic',
     domain: 'math',
     name: '四则与代数',
+    shortName: '四则',
     layout: 'grid',
     defaultFoldedInAll: false,
     kinds: ['add', 'subtract', 'product', 'divide', 'wgsl.remainder', 'wgsl.fma', 'wgsl.negate', 'abs', 'wgsl.sign'],
@@ -153,6 +166,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-interp',
     domain: 'math',
     name: '范围与插值',
+    shortName: '插值',
     layout: 'grid',
     defaultFoldedInAll: false,
     kinds: ['mapRange', 'wgsl.clamp', 'wgsl.saturate', 'wgsl.mix', 'wgsl.step', 'wgsl.smoothstep', 'min', 'max'],
@@ -161,6 +175,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-exp',
     domain: 'math',
     name: '指数与对数',
+    shortName: '指对数',
     layout: 'grid',
     defaultFoldedInAll: true,
     kinds: ['wgsl.pow', 'wgsl.sqrt', 'wgsl.inverseSqrt', 'wgsl.exp', 'wgsl.exp2', 'wgsl.log', 'wgsl.log2'],
@@ -169,6 +184,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-trig',
     domain: 'math',
     name: '三角与双曲',
+    shortName: '三角',
     layout: 'grid',
     defaultFoldedInAll: true,
     kinds: [
@@ -193,6 +209,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-round',
     domain: 'math',
     name: '取整与分解',
+    shortName: '取整',
     layout: 'grid',
     defaultFoldedInAll: true,
     kinds: [
@@ -213,6 +230,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-logic',
     domain: 'math',
     name: '比较与逻辑',
+    shortName: '逻辑',
     layout: 'grid',
     defaultFoldedInAll: true,
     kinds: [
@@ -234,6 +252,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-cast',
     domain: 'math',
     name: '类型转换',
+    shortName: '转换',
     layout: 'list',
     defaultFoldedInAll: true,
     kinds: [
@@ -250,6 +269,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-bitwise',
     domain: 'math',
     name: '整数位运算',
+    shortName: '位运算',
     layout: 'grid',
     defaultFoldedInAll: true,
     kinds: [
@@ -275,6 +295,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'math-pack',
     domain: 'math',
     name: '打包与解包',
+    shortName: '打包',
     layout: 'list',
     defaultFoldedInAll: true,
     kinds: [
@@ -302,6 +323,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'surface-noise',
     domain: 'surface',
     name: '程序噪声',
+    shortName: '噪声',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['perlinNoise', 'simplexNoise', 'voronoiNoise', 'valueNoise', 'whiteNoise'],
@@ -310,6 +332,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'surface-texture',
     domain: 'surface',
     name: '纹理与法线',
+    shortName: '纹理法线',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['imageTexture', 'parallaxUV', 'triplanarCoord', 'triplanarBlend', 'heightToNormal', 'normalBlend'],
@@ -318,6 +341,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'surface-color',
     domain: 'surface',
     name: '色彩处理',
+    shortName: '色彩',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: ['ramp', 'hsv', 'mix', 'multiply'],
@@ -328,6 +352,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     id: 'shader-material',
     domain: 'shader',
     name: '材质着色器',
+    shortName: '材质',
     layout: 'list',
     defaultFoldedInAll: false,
     kinds: [

@@ -67,7 +67,6 @@ const emit = defineEmits<{
   'toggle-preview-shape': [id: string]
   'edit-param': [id: string, key: string, value: ParamValue]
   'finish-edit': []
-  'galaxy-change': [active: boolean]
   'enter-aggregate': [aggId: string]
   add: []
   'drop-node': [kind: Kind, x: number, y: number, signature?: string]
@@ -139,7 +138,6 @@ onBeforeUnmount(cancelGalaxySwitchRaf)
 
 const worldOpacity = computed(() => 1 - galaxyProgress.value)
 const isGalaxyInteractive = computed(() => isGalaxyMode.value)
-watch(isGalaxyInteractive, active => emit('galaxy-change', active), { immediate: true })
 // 完全进入星河视界后暂停 WebGPU 缩略图绘制（切回编辑态瞬间恢复，零重编译）
 const thumbnailsSuspended = computed(() => worldOpacity.value <= 0.02)
 
@@ -246,6 +244,11 @@ function onHostPointerDown(event: PointerEvent): void {
 
 function onHostPointerMove(event: PointerEvent): void {
   if (!isGalaxyInteractive.value) return
+  // 拖拽平移画布期间抑制恒星悬停命中，避免指针扫过星体时触发外环/缩放瞬闪与浮窗跳动
+  if (event.buttons !== 0) {
+    galaxyRef.value?.handleSurfacePointerLeave()
+    return
+  }
   galaxyRef.value?.handleSurfacePointerMove(localPointOf(event))
 }
 
@@ -257,7 +260,7 @@ function onHostPointerLeave(): void {
 function onHostClick(event: MouseEvent): void {
   if (!isGalaxyInteractive.value) return
   const target = event.target instanceof Element ? event.target : null
-  if (target?.closest('.canvas-tools, .galaxy-banner, button')) return
+  if (target?.closest('.canvas-tools, button')) return
   if (downClient && Math.hypot(event.clientX - downClient.x, event.clientY - downClient.y) > 5) {
     downClient = null
     return
@@ -269,7 +272,7 @@ function onHostClick(event: MouseEvent): void {
 function onHostDblClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null
   if (isGalaxyInteractive.value) {
-    if (target?.closest('.canvas-tools, .galaxy-banner, button')) return
+    if (target?.closest('.canvas-tools, button')) return
     galaxyRef.value?.handleSurfaceDblClick(localPointOf(event))
     return
   }

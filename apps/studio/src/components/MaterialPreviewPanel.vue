@@ -10,9 +10,11 @@ import { computed, ref } from 'vue'
 import { isMaterialOutputKind, type AggregatePortDef, type OutputKind } from '../graph'
 import { PREVIEW_CHANNELS, type PreviewChannel, type PreviewMode } from '../gpu'
 import { buildCustomPropertyTip } from '../editor/PortDescriptions'
+import { portTypes } from '../editor/PortTypes'
 import { AGGREGATE_SHAPE_CHOICES, PBR_SHAPE_CHOICES, PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
 import EnvIntensityControl from './EnvIntensityControl.vue'
 import Icon from './Icon.vue'
+import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
 import TexturePreview from './TexturePreview.vue'
 
 const props = defineProps<{
@@ -82,25 +84,36 @@ const globalClockTip = buildCustomPropertyTip({
   description: '显示或直接输入当前播放秒数以定位到指定动画帧（驱动时间节点或已启用模拟时钟的自定义输入端口）',
 })
 
-function onResolutionChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    emit('update:resolution', Number(select.value))
-  }
+const resolutionOptions: readonly StudioSelectOption[] = PREVIEW_RESOLUTIONS.map(s => ({
+  value: String(s),
+  label: `${s} px`,
+}))
+
+const channelOptions: readonly StudioSelectOption[] = PREVIEW_CHANNELS.map(ch => ({
+  value: ch.id,
+  label: ch.label,
+}))
+
+const aggregateOutputOptions = computed<readonly StudioSelectOption[]>(() =>
+  (props.aggregateOutputs ?? []).map(port => ({
+    value: port.key,
+    label: `输出 · ${port.label}`,
+    badge: portTypes[port.type].short,
+    description: port.description?.trim() || port.key,
+    dotColor: portTypes[port.type].color,
+  })),
+)
+
+function onResolutionChange(nextValue: string): void {
+  emit('update:resolution', Number(nextValue))
 }
 
-function onChannelChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    emit('update:channel', select.value as PreviewChannel)
-  }
+function onChannelChange(nextValue: string): void {
+  emit('update:channel', nextValue as PreviewChannel)
 }
 
-function onAggregatePortChange(event: Event): void {
-  const select = event.currentTarget
-  if (select instanceof HTMLSelectElement) {
-    emit('update:aggregateOutputPort', select.value)
-  }
+function onAggregatePortChange(nextKey: string): void {
+  emit('update:aggregateOutputPort', nextKey)
 }
 
 function onTimeInputChange(event: Event): void {
@@ -199,7 +212,7 @@ function onTimeInputEnter(event: KeyboardEvent): void {
         </button>
       </div>
 
-      <div class="preview-controls">
+      <div class="preview-controls" :class="{ 'is-3d': is3DMaterialOutput }">
         <div
           class="segmented"
           :class="{ 'compact-shapes': is3DMaterialOutput }"
@@ -219,46 +232,68 @@ function onTimeInputEnter(event: KeyboardEvent): void {
           </button>
         </div>
 
-        <label v-port-tip="resolutionTip" class="select-wrap">
-          <select :value="resolution" aria-label="输出分辨率" @change="onResolutionChange">
-            <option v-for="s in PREVIEW_RESOLUTIONS" :key="s" :value="s">{{ s }} px</option>
-          </select>
-          <Icon name="chevron" :size="11" />
-        </label>
+        <div v-if="!is3DMaterialOutput" v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
+          <StudioSelect
+            class="resolution-select"
+            :model-value="String(resolution)"
+            :options="resolutionOptions"
+            aria-label="输出分辨率"
+            align="right"
+            :menu-min-width="104"
+            mono
+            @change="onResolutionChange"
+          />
+        </div>
       </div>
 
       <div v-if="isAggregatePreview && (aggregateOutputs?.length ?? 0) > 1" class="pbr-env-toolbar">
-        <label v-port-tip="aggregatePortTip" class="select-wrap pbr-select">
-          <select
-            :value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
+        <div v-port-tip="aggregatePortTip" class="select-wrap pbr-select">
+          <StudioSelect
+            class="pbr-channel-select"
+            :model-value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
+            :options="aggregateOutputOptions"
             aria-label="自定义输出预览端口"
+            :menu-min-width="200"
             @change="onAggregatePortChange"
-          >
-            <option v-for="port in aggregateOutputs" :key="port.key" :value="port.key">
-              输出 · {{ port.label }} ({{ port.key }})
-            </option>
-          </select>
-          <Icon name="chevron" :size="11" />
-        </label>
+          />
+        </div>
       </div>
 
       <div v-if="is3DMaterialOutput" class="pbr-env-toolbar">
-        <label
+        <div
           v-if="activeOutputKind === 'mrtOutput'"
           v-port-tip="mrtChannelTip"
           class="select-wrap pbr-select"
         >
-          <select :value="channel" aria-label="MRT 检视目标" @change="onChannelChange">
-            <option v-for="ch in PREVIEW_CHANNELS" :key="ch.id" :value="ch.id">{{ ch.label }}</option>
-          </select>
-          <Icon name="chevron" :size="11" />
-        </label>
+          <StudioSelect
+            class="pbr-channel-select"
+            :model-value="channel"
+            :options="channelOptions"
+            aria-label="MRT 检视目标"
+            :menu-min-width="200"
+            @change="onChannelChange"
+          />
+        </div>
 
-        <EnvIntensityControl
-          :model-value="envIntensity"
-          compact
-          @update:model-value="emit('update:envIntensity', $event)"
-        />
+        <div class="pbr-env-row">
+          <EnvIntensityControl
+            :model-value="envIntensity"
+            compact
+            @update:model-value="emit('update:envIntensity', $event)"
+          />
+          <div v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
+            <StudioSelect
+              class="resolution-select"
+              :model-value="String(resolution)"
+              :options="resolutionOptions"
+              aria-label="输出分辨率"
+              align="right"
+              :menu-min-width="104"
+              mono
+              @change="onResolutionChange"
+            />
+          </div>
+        </div>
       </div>
 
       <div v-if="hasTimeNode" class="playback" role="group" aria-label="动画播放控制">
@@ -339,9 +374,15 @@ function onTimeInputEnter(event: KeyboardEvent): void {
   font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--accent-border);
 }
+.preview-controls.is-3d .segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
 .compact-shapes button {
-  padding: 0 5px;
-  gap: 2.5px;
+  justify-content: center;
+  padding: 0 4px;
+  gap: 3px;
   font-size: 11px;
 }
 .pbr-env-toolbar {
@@ -350,7 +391,20 @@ function onTimeInputEnter(event: KeyboardEvent): void {
   gap: 6px;
   margin-top: 6px;
 }
-.pbr-select select {
+.pbr-env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.resolution-wrap {
+  flex-shrink: 0;
+}
+.resolution-select {
+  min-width: 82px;
+  flex-shrink: 0;
+}
+.pbr-channel-select {
   width: 100%;
 }
 .mrt-empty-hint {

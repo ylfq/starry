@@ -156,6 +156,8 @@ const paths: Record<string, string> = {
   galaxy:
     '<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(-28 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(32 12 12)" stroke-dasharray="2.5 2.5"/>',
   fold: '<path d="m7 15 5-5 5 5M7 9l5 5 5-5"/>',
+  grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+  io: '<circle cx="6" cy="12" r="2.6"/><path d="M8.6 12H19m-3.6-3.6L19 12l-3.6 3.6"/><path d="M12.5 5.5h5A2.5 2.5 0 0 1 20 8M12.5 18.5h5a2.5 2.5 0 0 0 2.5-2.5"/>',
   copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M5.5 15.5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.5a2 2 0 0 1 2 2v.5"/>',
   bookmark: '<path d="M6 3.5h12a1 1 0 0 1 1 1v16l-7-4.5-7 4.5v-16a1 1 0 0 1 1-1z"/>',
   edit: '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l4 4"/>',
