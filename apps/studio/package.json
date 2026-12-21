@@ -1,0 +1,24 @@
+{
+  "name": "@starry/studio",
+  "description": "繁星（Starry）WebGPU 程序化纹理节点编辑器主体（WGSL 与 WebGPU 适配装配层）",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@starry/node-canvas": "workspace:*",
+    "@starry/type-solver": "workspace:*",
+    "@types/three": "~0.187.0",
+    "gsap": "^3.15.1",
+    "three": "~0.187.0",
+    "vue": "^3.5.44"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.10",
+    "vite": "^8.3.5"
+  }
+}

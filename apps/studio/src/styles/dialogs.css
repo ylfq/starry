@@ -1,0 +1,184 @@
+/* ============================================================================
+ * 全局提示气泡 Toast、统一原生模态对话框外壳与移动端面板栏基础占位
+ * ============================================================================ */
+
+.toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  background: rgba(12, 20, 34, 0.96);
+  color: #e6fbff;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 14px;
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.6),
+    var(--accent-glow);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.toast svg {
+  color: var(--accent);
+}
+
+/* 原生 `<dialog>` 统一深空黑曜石外壳，复用于 StudioDialogs 与 TupleField */
+.studio-dialog {
+  margin: auto;
+  border: 1px solid var(--border-strong);
+  background: #0d1320;
+  color: var(--text-1);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 28px 90px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(56, 232, 255, 0.08);
+}
+
+.studio-dialog::backdrop {
+  background: rgba(4, 7, 13, 0.84);
+}
+
+.dialog {
+  width: min(440px, calc(100vw - 28px));
+  padding: 0;
+}
+
+.dialog-inner {
+  padding: 20px 22px;
+}
+
+.dialog-inner header,
+.document-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.dialog-inner h2 {
+  font-size: 17px;
+}
+
+.dialog-inner p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-2);
+  margin: 11px 0;
+}
+
+.shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border-subtle);
+  padding: 7px 0;
+  font-size: 12px;
+  color: #d6e2f2;
+}
+
+.dialog-resolution {
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 12px 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dialog-resolution-select {
+  min-width: 126px;
+}
+
+.dialog-choice {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 11px 13px;
+  margin-top: 8px;
+  color: var(--accent);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.14s ease;
+}
+
+.dialog-choice:hover:enabled {
+  background: var(--raised);
+  border-color: var(--accent-border);
+  transform: translateY(-1px);
+}
+
+.dialog-choice span {
+  flex: 1;
+}
+
+.dialog-choice strong,
+.dialog-choice small {
+  display: block;
+}
+
+.dialog-choice strong {
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.dialog-choice small {
+  font-size: 10.5px;
+  color: var(--text-2);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.rename-label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 14px 0;
+}
+
+.rename-label input {
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--border-strong);
+  background: #070a10;
+  border-radius: var(--radius-sm);
+  color: var(--text-1);
+}
+
+.document-controls button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.document-controls button:hover:not(.primary) {
+  background: var(--raised);
+  border-color: var(--border-strong);
+}
+
+.document-controls button.primary {
+  background: linear-gradient(135deg, #4df0ff 0%, #1ec8e8 100%);
+  border-color: transparent;
+  color: #04131c;
+}
+
+.mobile-tabs {
+  display: none;
+}

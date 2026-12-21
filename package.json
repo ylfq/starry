@@ -1,0 +1,20 @@
+{
+  "name": "starry",
+  "description": "繁星（Starry）— 基于通用位掩码类型求解器与节点画布的 WebGPU 程序化纹理编辑器工作区",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev": "pnpm --filter @starry/studio dev",
+    "typecheck": "vue-tsc -b",
+    "build": "pnpm typecheck && pnpm --filter @starry/studio build",
+    "preview": "pnpm --filter @starry/studio preview"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@vue/tsconfig": "^0.9.1",
+    "typescript": "~6.0.3",
+    "vue-tsc": "^3.3.13"
+  }
+}

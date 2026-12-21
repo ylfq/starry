@@ -1,0 +1,244 @@
+/* ============================================================================
+ * 全局响应式断点、低高度紧凑布局与系统减少动态偏好（位于样式层叠最末尾）
+ * ============================================================================ */
+
+/* 超宽桌面端：适当放大侧栏呼吸感 */
+@media (min-width: 1600px) {
+  .preview-section:not(.expanded),
+  .properties {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+  .library-item:not(.is-compact) {
+    height: 32px;
+  }
+}
+
+/* 中等桌面端（≤1140px）：收紧左右侧栏宽度 */
+@media (max-width: 1140px) {
+  .workbench {
+    grid-template-columns: 244px minmax(0, 1fr) 280px;
+  }
+  .workbench.left-collapsed {
+    grid-template-columns: 0px minmax(0, 1fr) 280px;
+  }
+  .workbench.right-collapsed {
+    grid-template-columns: 244px minmax(0, 1fr) 0px;
+  }
+  .domain-rail {
+    width: 48px;
+  }
+  .saved {
+    display: none;
+  }
+}
+
+/* 窄屏侧栏双列网格退化为单列，保证节点中文名完整可读 */
+@media (min-width: 731px) and (max-width: 1140px) {
+  .group-items.is-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 紧凑平板端（≤880px）：隐藏次要计数与模式胶囊 */
+@media (max-width: 880px) {
+  .workbench {
+    grid-template-columns: 222px minmax(0, 1fr) 244px;
+  }
+  .workbench.left-collapsed {
+    grid-template-columns: 0px minmax(0, 1fr) 244px;
+  }
+  .workbench.right-collapsed {
+    grid-template-columns: 222px minmax(0, 1fr) 0px;
+  }
+  .domain-rail {
+    width: 46px;
+  }
+  .domain-section-desc {
+    display: none;
+  }
+  .preview-section:not(.expanded),
+  .properties {
+    padding: 12px 11px;
+  }
+  .graph-count {
+    display: none;
+  }
+  .workspace-tools .separator {
+    display: none;
+  }
+  .segmented button {
+    padding: 0 5px;
+  }
+  .doc-mode-chip {
+    display: none;
+  }
+}
+
+/* 移动端单面板切换模式（≤730px） */
+@media (max-width: 730px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 8px;
+    height: 46px;
+  }
+  .brand {
+    padding-right: 8px;
+    gap: 6px;
+  }
+  .brand img {
+    width: 25px;
+    height: 25px;
+  }
+  .wordmark strong {
+    font-size: 15px;
+  }
+  .wordmark small {
+    display: none;
+  }
+  .breadcrumb {
+    gap: 0;
+  }
+  .saved,
+  .top-icon-btn,
+  .panel-toggle-btn {
+    display: none !important;
+  }
+  .document-button .doc-title-text {
+    max-width: 96px;
+  }
+  .view-tab {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .tab-count {
+    display: none;
+  }
+  .top-actions {
+    gap: 4px;
+  }
+  .export-button {
+    height: 28px;
+    padding: 0 9px;
+  }
+  .mobile-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    flex: none;
+    border-bottom: 1px solid var(--border);
+    background: #0a0e16;
+    height: 40px;
+  }
+  .mobile-tabs button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  .mobile-tabs button.active {
+    color: var(--accent);
+    background: rgba(56, 232, 255, 0.06);
+    box-shadow: inset 0 -2px var(--accent);
+  }
+  .workbench,
+  .workbench.left-collapsed,
+  .workbench.right-collapsed,
+  .workbench.left-collapsed.right-collapsed {
+    display: block;
+    position: relative;
+  }
+  .workbench > .workspace,
+  .workbench > .library-panel,
+  .workbench > .inspector-panel {
+    height: 100%;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+  .workbench:not([data-mobile='graph']) > .workspace,
+  .workbench:not([data-mobile='library']) > .library-panel,
+  .workbench:not([data-mobile='inspector']) > .inspector-panel {
+    display: none;
+  }
+  .library-panel,
+  .inspector-panel {
+    border: 0;
+  }
+  .library-panel .library-item {
+    height: 38px;
+  }
+  .library-item.is-compact {
+    min-height: 36px;
+    padding-left: 9px;
+  }
+  .inspector-panel {
+    display: block;
+    overflow-y: auto;
+  }
+  .properties {
+    overflow-y: visible;
+  }
+  .preview-section:not(.expanded),
+  .properties {
+    padding: 16px;
+  }
+  .preview-frame {
+    max-height: 42vh;
+    aspect-ratio: 1.3;
+  }
+  .expanded .preview-frame {
+    max-height: none;
+  }
+  .segmented button {
+    height: 27px;
+    padding: 0 9px;
+  }
+  .transport,
+  .time-reset {
+    height: 32px;
+    width: 32px;
+  }
+  .icon-button {
+    width: 30px;
+    height: 30px;
+  }
+  .toast {
+    width: max-content;
+    max-width: 90vw;
+    bottom: 16px;
+  }
+  .preview-section.expanded {
+    width: calc(100vw - 20px);
+    height: min(680px, calc(100dvh - 24px));
+    padding: 0;
+    border-radius: 12px;
+  }
+}
+
+/* 矮屏桌面端（高度 ≤660px）：允许右侧整栏滚动避免视窗挤压属性区 */
+@media (max-height: 660px) and (min-width: 731px) {
+  .inspector-panel {
+    display: block;
+    overflow-y: auto;
+  }
+  .properties {
+    overflow-y: visible;
+  }
+  .preview-frame {
+    aspect-ratio: 1.65;
+  }
+}
+
+/* 尊重系统「减弱动态效果」无障碍偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *:before,
+  *:after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
