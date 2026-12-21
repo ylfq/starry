@@ -23,8 +23,6 @@ import {
   clamp,
   cos,
   deltaTime,
-  dFdx,
-  dFdy,
   div,
   dot,
   element,
@@ -131,6 +129,7 @@ import {
 import { gpuIntrinsic, gpuMath } from './MathOps'
 import type { AnalyticThumbSphere } from './AnalyticThumbSphere'
 import { evaluateMaterialShade, type EnvPmremSampler } from './MaterialLighting'
+import { dpdxFineFloat, dpdyFineFloat } from './ThreeBsdfPort'
 import type { TextureAssetStore } from './TextureAssetStore'
 import type { UniformStore } from './UniformStore'
 
@@ -172,8 +171,6 @@ const matColumn = element as unknown as (matrix: Node, index: Node) => Node
 const asNode = (v: Node | number): Node => (typeof v === 'number' ? float(v) : v)
 const binary = (op: (a: Node, b: Node) => Node) => (a: Node | number, b: Node | number) => op(asNode(a), asNode(b))
 const unary = (op: (a: Node) => Node) => (a: Node | number) => op(asNode(a))
-const dFdxOf = dFdx as unknown as (a: Node) => Node
-const dFdyOf = dFdy as unknown as (a: Node) => Node
 const selectOf = select as unknown as (cond: Node, ifTrue: Node, ifFalse: Node) => Node
 const remapOf = remap as unknown as (v: Node, iLo: Node, iHi: Node, oLo: Node, oHi: Node) => Node
 const remapClampOf = remapClamp as unknown as (v: Node, iLo: Node, iHi: Node, oLo: Node, oHi: Node) => Node
@@ -685,8 +682,8 @@ export function createTslOps(
       return attribute(safeName, tslTypeOf(type))
     },
     builtin: kind => resolveBuiltin(kind, stage, sphereFrame, vertexProbe?.positionLocal),
-    dpdx: v => (allowDerivatives ? dFdxOf(asNode(v)) : mulOp(v, 0)),
-    dpdy: v => (allowDerivatives ? dFdyOf(asNode(v)) : mulOp(v, 0)),
+    dpdx: v => (allowDerivatives ? dpdxFineFloat(asNode(v)) : mulOp(v, 0)),
+    dpdy: v => (allowDerivatives ? dpdyFineFloat(asNode(v)) : mulOp(v, 0)),
     sampleTexture: (assetId, uvNode, options) =>
       buildTextureSample(assets, assetId, uvNode, options, stage, sphereFrame),
     parallaxUV: (uvNode, heightNode, depthNode) => {

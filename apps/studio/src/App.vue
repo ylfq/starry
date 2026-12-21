@@ -36,6 +36,13 @@ import {
   type DocumentState,
 } from './editor/DocumentCodec'
 import { resolveNodeDrivenStates } from './editor/DrivenValues'
+import {
+  ADAPTIVE_RESOLUTION_VALUE,
+  isFixedPreviewResolution,
+  isPreviewResolutionSetting,
+  type FixedPreviewResolution,
+  type PreviewResolutionSetting,
+} from './editor/PreviewShapes'
 import { useGraphEditor } from './editor/useGraphEditor'
 import { usePlayback } from './editor/usePlayback'
 import { useStudioShortcuts } from './editor/useStudioShortcuts'
@@ -160,6 +167,8 @@ const pipelineShortBadge = computed(() => {
 })
 
 const ENV_INTENSITY_STORAGE_KEY = 'starry.preview.envIntensity.v1'
+const PREVIEW_RESOLUTION_STORAGE_KEY = 'starry.preview.resolution.v1'
+const EXPORT_RESOLUTION_STORAGE_KEY = 'starry.export.resolution.v1'
 
 function loadInitialEnvIntensity(): number {
   try {
@@ -174,12 +183,40 @@ function loadInitialEnvIntensity(): number {
   return 1
 }
 
+function loadInitialPreviewResolution(): PreviewResolutionSetting {
+  try {
+    const raw = localStorage.getItem(PREVIEW_RESOLUTION_STORAGE_KEY)
+    if (raw === ADAPTIVE_RESOLUTION_VALUE) return ADAPTIVE_RESOLUTION_VALUE
+    if (raw !== null) {
+      const parsed = Number(raw)
+      if (isPreviewResolutionSetting(parsed)) return parsed
+    }
+  } catch {
+    /* 禁用本地存储时默认启用自适应分辨率 */
+  }
+  return ADAPTIVE_RESOLUTION_VALUE
+}
+
+function loadInitialExportResolution(): FixedPreviewResolution {
+  try {
+    const raw = localStorage.getItem(EXPORT_RESOLUTION_STORAGE_KEY)
+    if (raw !== null) {
+      const parsed = Number(raw)
+      if (isFixedPreviewResolution(parsed)) return parsed
+    }
+  } catch {
+    /* 禁用本地存储时回退默认烘焙尺寸 1024 */
+  }
+  return 1024
+}
+
 const mode = ref<PreviewMode>(activeMode.value === 'aggregate' ? 'plane' : 'sphere')
 const lastShaderPreviewMode = ref<PreviewMode>('sphere')
 const previewChannel = ref<PreviewChannel>('target0')
 const aggregateOutputPort = ref('')
 const envIntensity = ref<number>(loadInitialEnvIntensity())
-const resolution = ref(1024)
+const previewResolution = ref<PreviewResolutionSetting>(loadInitialPreviewResolution())
+const exportResolution = ref<FixedPreviewResolution>(loadInitialExportResolution())
 const expanded = ref(false)
 const leftCollapsed = ref(false)
 const rightCollapsed = ref(false)
@@ -285,6 +322,20 @@ watch(
   },
   { immediate: true },
 )
+watch(previewResolution, val => {
+  try {
+    localStorage.setItem(PREVIEW_RESOLUTION_STORAGE_KEY, String(val))
+  } catch {
+    /* 忽略无痕/受限存储异常 */
+  }
+})
+watch(exportResolution, val => {
+  try {
+    localStorage.setItem(EXPORT_RESOLUTION_STORAGE_KEY, String(val))
+  } catch {
+    /* 忽略无痕/受限存储异常 */
+  }
+})
 watch(seconds, t => gpu.setSeconds(t), { immediate: true })
 
 // 在着色器模式与聚合节点模式切换时，保持预览几何体模式与右侧检查器页签一致合理
@@ -750,7 +801,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       <aside class="inspector-panel">
         <MaterialPreviewPanel
           :mode="mode"
-          :resolution="resolution"
+          :resolution="previewResolution"
           :expanded="expanded"
           :has-time-node="hasTimeNode"
           :playing="playing"
@@ -764,7 +815,7 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
           :aggregate-outputs="activeAggregate?.outputs"
           :aggregate-output-port="aggregateOutputPort"
           @update:mode="mode = $event"
-          @update:resolution="resolution = $event"
+          @update:resolution="previewResolution = $event"
           @update:expanded="expanded = $event"
           @update:channel="previewChannel = $event"
           @update:env-intensity="envIntensity = $event"
@@ -904,14 +955,14 @@ onBeforeUnmount(() => clearTimeout(toastTimer))
       ref="dialogs"
       :doc="doc"
       :active-mode="activeMode"
-      :resolution="resolution"
+      :resolution="exportResolution"
       :has-time-node="hasTimeNode"
       :gpu-status="gpuStatus"
       :has-mrt-output="hasMrtOutput"
       :export-png-action="exportPngAction"
       :export-mrt-zip-action="exportMrtZipAction"
       :export-tsl-action="exportTslAction"
-      @update:resolution="resolution = $event"
+      @update:resolution="exportResolution = $event"
       @rename="renameDocument"
       @import="importDocument"
       @new-aggregate="createNewAggregateDoc"

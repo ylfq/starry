@@ -50,7 +50,7 @@ export {
 export { ReadoutKernel } from './ReadoutKernel'
 export { exportGraphPNG, exportMrtArchiveZip, renderGraphBlob, renderGraphPixels } from './TextureExporter'
 export { downloadTslModuleFile, generateTslModuleCode } from './TslCodeExporter'
-export { GPUService, gpuServiceKey } from './GPUService'
+export { GPUService, gpuServiceKey, type MainDrawReason, type MainFrameMetrics } from './GPUService'
 export type { MainViewConfig } from './SurfaceRegistry'
 export { ShowcaseProgramPool, type CompiledShowcaseProgram } from './ShowcaseProgramPool'
 export { ShowcaseRenderer, type ShowcaseSurfaceOptions } from './ShowcaseRenderer'

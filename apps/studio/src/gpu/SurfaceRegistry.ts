@@ -28,6 +28,8 @@ export interface MainViewConfig {
   zoom?: number
   exposure?: number
   envIntensity?: number
+  /** 为真时标记本次配置变更来自用户主动交互（如三维拖拽、滚轮缩放），用于自适应分辨率性能采样分类。 */
+  interactive?: boolean
 }
 
 /** 材质主预览渲染表面状态。 */

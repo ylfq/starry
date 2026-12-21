@@ -824,6 +824,24 @@ export class GPUContext {
     await renderer.compileAsync(scene, camera)
   }
 
+  /** 异步监听当前已提交 WebGPU 队列完成事件（供自适应分辨率评估真实 GPU 帧耗时，不可用时返回 `null`）。 */
+  onQueueSubmittedWorkDone(): Promise<void> | null {
+    const renderer = this.renderer
+    if (!renderer || this.status.value !== 'ready') return null
+    const backend = (
+      renderer as unknown as {
+        backend?: { device?: { queue?: { onSubmittedWorkDone?: () => Promise<void> } } }
+      }
+    ).backend
+    const queue = backend?.device?.queue
+    if (!queue || typeof queue.onSubmittedWorkDone !== 'function') return null
+    try {
+      return queue.onSubmittedWorkDone()
+    } catch {
+      return null
+    }
+  }
+
   /** 彻底销毁渲染器、HDR 源贴图、PMREM 环境贴图、几何体与占位材质。 */
   async dispose(): Promise<void> {
     if (this.disposed) return

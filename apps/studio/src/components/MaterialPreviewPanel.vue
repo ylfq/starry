@@ -9,9 +9,18 @@ import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import { isMaterialOutputKind, type AggregatePortDef, type OutputKind } from '../graph'
 import { PREVIEW_CHANNELS, type PreviewChannel, type PreviewMode } from '../gpu'
+import { computeBasePreviewSize, type PreviewResolutionMetrics } from '../editor/AdaptiveResolution'
 import { buildCustomPropertyTip } from '../editor/PortDescriptions'
 import { portTypes } from '../editor/PortTypes'
-import { AGGREGATE_SHAPE_CHOICES, PBR_SHAPE_CHOICES, PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
+import {
+  ADAPTIVE_RESOLUTION_VALUE,
+  AGGREGATE_SHAPE_CHOICES,
+  isFixedPreviewResolution,
+  PBR_SHAPE_CHOICES,
+  PREVIEW_RESOLUTIONS,
+  type FixedPreviewResolution,
+  type PreviewResolutionSetting,
+} from '../editor/PreviewShapes'
 import EnvIntensityControl from './EnvIntensityControl.vue'
 import Icon from './Icon.vue'
 import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
@@ -19,7 +28,7 @@ import TexturePreview from './TexturePreview.vue'
 
 const props = defineProps<{
   mode: PreviewMode
-  resolution: number
+  resolution: PreviewResolutionSetting
   expanded: boolean
   hasTimeNode: boolean
   playing: boolean
@@ -36,7 +45,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:mode': [mode: PreviewMode]
-  'update:resolution': [resolution: number]
+  'update:resolution': [resolution: PreviewResolutionSetting]
   'update:expanded': [expanded: boolean]
   'update:channel': [channel: PreviewChannel]
   'update:envIntensity': [value: number]
@@ -47,8 +56,16 @@ const emit = defineEmits<{
 }>()
 
 const collapsed = ref(false)
+const liveMetrics = ref<PreviewResolutionMetrics | null>(null)
 const is3DMaterialOutput = computed(() => isMaterialOutputKind(props.activeOutputKind))
 const isAggregatePreview = computed(() => props.activeOutputKind === 'aggregateOutput')
+const isAutoResolution = computed(() => props.resolution === ADAPTIVE_RESOLUTION_VALUE)
+const showEmptyHint = computed(
+  () =>
+    is3DMaterialOutput.value &&
+    !props.materialColorConnected &&
+    (props.activeOutputKind === 'materialOutput' || props.channel === 'target0'),
+)
 const shapeChoices = computed(() => (is3DMaterialOutput.value ? PBR_SHAPE_CHOICES : AGGREGATE_SHAPE_CHOICES))
 
 const outputPillMeta: Record<OutputKind, { short: string; title: string }> = {
@@ -56,10 +73,62 @@ const outputPillMeta: Record<OutputKind, { short: string; title: string }> = {
   mrtOutput: { short: 'MRT', title: '预览「MRT 材质输出」节点' },
 }
 
-const resolutionTip = buildCustomPropertyTip({
-  label: '渲染与导出分辨率',
-  typeId: 'uint',
-  description: '设置实时预览表面与 PNG 方形图像离屏导出的像素尺寸',
+const resolutionTip = computed(() => {
+  const m = liveMetrics.value
+  const liveDesc = m
+    ? m.isScaledDown
+      ? `当前实时渲染 ${m.width}×${m.height} px（动态 ${Math.round(m.scale * 100)}%，满清 ${m.baseWidth}×${m.baseHeight} px）。`
+      : `当前实时渲染 ${m.width}×${m.height} px。`
+    : ''
+
+  if (isAutoResolution.value) {
+    return buildCustomPropertyTip({
+      label: '预览渲染分辨率',
+      typeId: 'enum',
+      codeLabel: 'Auto',
+      color: '#38E8FF',
+      description: `${liveDesc}按视窗尺寸与 DPR 启用最高 2× SSAA 超采样抗锯齿，仅在持续高负载时单向降采样保流畅，静止后恢复满清（PNG / MRT 烘焙尺寸在导出弹窗中独立设置）`,
+    })
+  }
+  return buildCustomPropertyTip({
+    label: '预览渲染分辨率',
+    typeId: 'uint',
+    description: `${liveDesc}锁定实时预览最长边像素尺寸，按视窗比例渲染（PNG / MRT 烘焙尺寸在导出弹窗中独立设置）`,
+  })
+})
+
+const resolutionBadgeText = computed(() => {
+  const m = liveMetrics.value
+  if (!m) return ''
+  const dims = `${m.width}×${m.height}`
+  return isAutoResolution.value && m.isScaledDown ? `${dims} · ${Math.round(m.scale * 100)}%` : dims
+})
+
+const resolutionBadgeTip = computed(() => {
+  const m = liveMetrics.value
+  if (!m) return undefined
+  if (!isAutoResolution.value) {
+    return {
+      text: `固定预览分辨率 · ${props.resolution} px`,
+      hint: `实际渲染 ${m.width}×${m.height} px（视窗 ${m.cssWidth}×${m.cssHeight}）`,
+      placement: 'top' as const,
+    }
+  }
+  const dprLabel = Number.isInteger(m.dpr) ? `${m.dpr}x` : `${m.dpr.toFixed(2).replace(/0$/, '')}x`
+  const ssaaLabel = m.ssaaRatio > 1.05 ? `${Number(m.ssaaRatio.toFixed(1))}× SSAA · ` : ''
+  if (m.isScaledDown) {
+    const modeTitle = m.reason === 'interactive' ? '交互动态降采样中' : '性能动态缩放中'
+    return {
+      text: `自适应分辨率 · ${modeTitle}`,
+      hint: `当前 ${m.width}×${m.height} px（${Math.round(m.scale * 100)}% · 满清 ${m.baseWidth}×${m.baseHeight}）`,
+      placement: 'top' as const,
+    }
+  }
+  return {
+    text: m.ssaaRatio > 1.05 ? '自适应分辨率 · 超采样满清' : '自适应分辨率 · 视窗满清',
+    hint: `实际渲染 ${m.width}×${m.height} px（${ssaaLabel}容器 ${m.cssWidth}×${m.cssHeight} · DPR ${dprLabel}）`,
+    placement: 'top' as const,
+  }
 })
 
 const mrtChannelTip = buildCustomPropertyTip({
@@ -84,10 +153,33 @@ const globalClockTip = buildCustomPropertyTip({
   description: '显示或直接输入当前播放秒数以定位到指定动画帧（驱动时间节点或已启用模拟时钟的自定义输入端口）',
 })
 
-const resolutionOptions: readonly StudioSelectOption[] = PREVIEW_RESOLUTIONS.map(s => ({
-  value: String(s),
-  label: `${s} px`,
-}))
+const fixedResolutionMeta: Record<FixedPreviewResolution, { badge: string; description: string }> = {
+  256: { badge: '极速', description: '锁定预览长边 256 px，最低 GPU 负载' },
+  512: { badge: '轻量', description: '锁定预览长边 512 px，兼顾流畅与细节' },
+  1024: { badge: '高清', description: '锁定预览长边 1024 px，细腻材质检视' },
+  2048: { badge: '超清', description: '锁定预览长边 2048 px，超采样锐利检视' },
+}
+
+const resolutionOptions = computed<readonly StudioSelectOption[]>(() => {
+  const m = liveMetrics.value
+  const autoTarget = m ? computeBasePreviewSize(m.cssWidth, m.cssHeight, m.dpr, ADAPTIVE_RESOLUTION_VALUE) : null
+  const autoOption: StudioSelectOption = {
+    value: ADAPTIVE_RESOLUTION_VALUE,
+    label: '自适应',
+    badge: autoTarget ? `${autoTarget.width}×${autoTarget.height}` : 'Auto',
+    dotColor: '#38e8ff',
+    description: '贴合视窗尺寸与 DPR，重负载或交互时动态缩放保流畅',
+  }
+  return [
+    autoOption,
+    ...PREVIEW_RESOLUTIONS.map(s => ({
+      value: String(s),
+      label: `${s} px`,
+      badge: fixedResolutionMeta[s].badge,
+      description: fixedResolutionMeta[s].description,
+    })),
+  ]
+})
 
 const channelOptions: readonly StudioSelectOption[] = PREVIEW_CHANNELS.map(ch => ({
   value: ch.id,
@@ -105,7 +197,14 @@ const aggregateOutputOptions = computed<readonly StudioSelectOption[]>(() =>
 )
 
 function onResolutionChange(nextValue: string): void {
-  emit('update:resolution', Number(nextValue))
+  if (nextValue === ADAPTIVE_RESOLUTION_VALUE) {
+    emit('update:resolution', ADAPTIVE_RESOLUTION_VALUE)
+    return
+  }
+  const parsed = Number(nextValue)
+  if (isFixedPreviewResolution(parsed)) {
+    emit('update:resolution', parsed)
+  }
 }
 
 function onChannelChange(nextValue: string): void {
@@ -175,16 +274,30 @@ function onTimeInputEnter(event: KeyboardEvent): void {
 
     <template v-if="!collapsed || expanded">
       <div class="preview-frame">
-        <TexturePreview :resolution="resolution" :mode="mode" :env-intensity="envIntensity" />
+        <TexturePreview
+          :resolution="resolution"
+          :mode="mode"
+          :playing="playing"
+          :env-intensity="envIntensity"
+          @update:metrics="liveMetrics = $event"
+        />
 
-        <div
-          v-if="
-            is3DMaterialOutput &&
-            !materialColorConnected &&
-            (activeOutputKind === 'materialOutput' || channel === 'target0')
-          "
-          class="mrt-empty-hint"
+        <span
+          v-if="resolutionBadgeText"
+          v-tip="resolutionBadgeTip"
+          class="preview-res-badge"
+          :class="{
+            'is-auto': isAutoResolution,
+            'is-scaled': isAutoResolution && liveMetrics?.isScaledDown,
+            'at-top-right': showEmptyHint,
+          }"
+          @pointerdown.stop
         >
+          <i class="res-dot" aria-hidden="true" />
+          <span>{{ resolutionBadgeText }}</span>
+        </span>
+
+        <div v-if="showEmptyHint" class="mrt-empty-hint">
           <Icon name="link" :size="14" />
           <span>
             {{
@@ -237,10 +350,11 @@ function onTimeInputEnter(event: KeyboardEvent): void {
             class="resolution-select"
             :model-value="String(resolution)"
             :options="resolutionOptions"
-            aria-label="输出分辨率"
+            aria-label="预览分辨率"
             align="right"
-            :menu-min-width="104"
-            mono
+            :menu-min-width="216"
+            :show-trigger-badge="false"
+            :mono="!isAutoResolution"
             @change="onResolutionChange"
           />
         </div>
@@ -286,10 +400,11 @@ function onTimeInputEnter(event: KeyboardEvent): void {
               class="resolution-select"
               :model-value="String(resolution)"
               :options="resolutionOptions"
-              aria-label="输出分辨率"
+              aria-label="预览分辨率"
               align="right"
-              :menu-min-width="104"
-              mono
+              :menu-min-width="216"
+              :show-trigger-badge="false"
+              :mono="!isAutoResolution"
               @change="onResolutionChange"
             />
           </div>
@@ -403,6 +518,59 @@ function onTimeInputEnter(event: KeyboardEvent): void {
 .resolution-select {
   min-width: 82px;
   flex-shrink: 0;
+}
+.preview-res-badge {
+  position: absolute;
+  left: 9px;
+  bottom: 9px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  /* 覆盖在实时 WebGPU 预览画布之上，禁用 backdrop-filter 避免每帧触发交换链模糊回读 */
+  background: rgba(10, 15, 24, 0.88);
+  border: 1px solid rgba(148, 174, 214, 0.24);
+  color: #cfe0f5;
+  font: 550 10px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  user-select: none;
+  cursor: default;
+  transition:
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.preview-res-badge.at-top-right {
+  left: auto;
+  bottom: auto;
+  top: 8px;
+  right: 8px;
+}
+.preview-res-badge .res-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #7c93b5;
+  flex-shrink: 0;
+}
+.preview-res-badge.is-auto {
+  border-color: rgba(56, 232, 255, 0.28);
+  color: #def8ff;
+}
+.preview-res-badge.is-auto .res-dot {
+  background: #38e8ff;
+  box-shadow: 0 0 6px rgba(56, 232, 255, 0.72);
+}
+.preview-res-badge.is-scaled {
+  border-color: rgba(246, 189, 75, 0.42);
+  color: #ffe3a3;
+}
+.preview-res-badge.is-scaled .res-dot {
+  background: #f6bd4b;
+  box-shadow: 0 0 6px rgba(246, 189, 75, 0.75);
 }
 .pbr-channel-select {
   width: 100%;

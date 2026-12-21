@@ -8,7 +8,11 @@
 import { nextTick, ref } from 'vue'
 import type { GPUStatus } from '../gpu'
 import { parseDocument, serializeDocumentWithAssets, type DocumentState } from '../editor/DocumentCodec'
-import { PREVIEW_RESOLUTIONS } from '../editor/PreviewShapes'
+import {
+  isFixedPreviewResolution,
+  PREVIEW_RESOLUTIONS,
+  type FixedPreviewResolution,
+} from '../editor/PreviewShapes'
 import Icon from './Icon.vue'
 import StudioSelect, { type StudioSelectOption } from './StudioSelect.vue'
 
@@ -18,7 +22,7 @@ export type DialogKind = 'help' | 'export' | 'document'
 const props = defineProps<{
   doc: DocumentState
   activeMode: 'shader' | 'aggregate'
-  resolution: number
+  resolution: FixedPreviewResolution
   hasTimeNode: boolean
   gpuStatus: GPUStatus
   hasMrtOutput: boolean
@@ -28,7 +32,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:resolution': [size: number]
+  'update:resolution': [size: FixedPreviewResolution]
   rename: [name: string]
   import: [doc: DocumentState]
   'new-aggregate': []
@@ -101,7 +105,10 @@ const exportResolutionOptions: readonly StudioSelectOption[] = PREVIEW_RESOLUTIO
 }))
 
 function onResolutionChange(nextValue: string): void {
-  emit('update:resolution', Number(nextValue))
+  const parsed = Number(nextValue)
+  if (isFixedPreviewResolution(parsed)) {
+    emit('update:resolution', parsed)
+  }
 }
 
 async function handleExportPNG(): Promise<void> {
