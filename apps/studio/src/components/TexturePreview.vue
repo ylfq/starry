@@ -6,7 +6,7 @@
  * 滚轮缩放（zoom）、方向键微调与双击复位。
  */
 
-import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ADAPTIVE_IDLE_SETTLE_MS,
   AdaptiveResolutionController,
@@ -39,6 +39,13 @@ const emit = defineEmits<{
 
 const frame = ref<HTMLDivElement>()
 const canvasEl = ref<HTMLCanvasElement>()
+const squareCssSide = ref(0)
+const isFixedSquare = computed(() => props.resolution !== ADAPTIVE_RESOLUTION_VALUE)
+const canvasStyle = computed<Record<string, string> | undefined>(() => {
+  if (!isFixedSquare.value || squareCssSide.value <= 0) return undefined
+  const px = `${squareCssSide.value}px`
+  return { width: px, height: px }
+})
 const gpu = inject(gpuServiceKey)
 if (!gpu) throw new Error('缺少 GPUService 上下文')
 
@@ -111,6 +118,7 @@ function syncSurface(interactive = false): void {
 
   const dpr = window.devicePixelRatio || 1
   const isAuto = props.resolution === ADAPTIVE_RESOLUTION_VALUE
+  squareCssSide.value = isAuto ? 0 : Math.max(1, Math.floor(Math.min(cssWidth, cssHeight)))
   const base = computeBasePreviewSize(cssWidth, cssHeight, dpr, props.resolution)
 
   // 视窗发生大幅尺寸跳变（如展开/收起大图预览）时重置历史耗时基线，以满清状态重新评估负载
@@ -235,13 +243,19 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   gpu.detachMain(canvasEl.value)
 })
+
+function resetView(): void {
+  orbit.reset(true)
+}
+
+defineExpose({ resetView })
 </script>
 
 <template>
   <div
     ref="frame"
     class="texture-preview"
-    :class="{ globe: is3DPreviewMode(mode) }"
+    :class="{ globe: is3DPreviewMode(mode), 'is-square': isFixedSquare }"
     role="img"
     :aria-label="is3DPreviewMode(mode) ? '三维材质预览，拖动旋转、滚轮缩放、双击复位' : '平面纹理预览'"
     v-tip="is3DPreviewMode(mode) ? { text: '三维视窗交互', hint: '拖动旋转 · 滚轮缩放 · 双击复位相机', placement: 'top' } : undefined"
@@ -255,13 +269,14 @@ onBeforeUnmount(() => {
     @dblclick="orbit.onDblClick"
     @keydown="orbit.onKeydown"
   >
-    <canvas ref="canvasEl" />
+    <canvas ref="canvasEl" :style="canvasStyle" />
   </div>
 </template>
 
 <style scoped>
 .texture-preview {
-  display: block;
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -269,10 +284,19 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: radial-gradient(circle at 50% 42%, #101827 0%, #070a10 100%);
 }
+.texture-preview.is-square {
+  background: radial-gradient(circle at 50% 50%, #0d1422 0%, #060910 100%);
+}
 .texture-preview canvas {
   display: block;
   width: 100%;
   height: 100%;
+}
+.texture-preview.is-square canvas {
+  flex: none;
+  box-shadow:
+    0 0 0 1px rgba(148, 174, 214, 0.2),
+    0 12px 32px rgba(0, 0, 0, 0.45);
 }
 .texture-preview.globe {
   cursor: grab;

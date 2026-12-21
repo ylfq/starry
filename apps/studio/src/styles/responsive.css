@@ -4,7 +4,7 @@
 
 /* 超宽桌面端：适当放大侧栏呼吸感 */
 @media (min-width: 1600px) {
-  .preview-section,
+  .preview-section:not(.expanded),
   .properties {
     padding-left: 18px;
     padding-right: 18px;
@@ -57,7 +57,7 @@
   .domain-section-desc {
     display: none;
   }
-  .preview-section,
+  .preview-section:not(.expanded),
   .properties {
     padding: 12px 11px;
   }
@@ -181,7 +181,7 @@
   .properties {
     overflow-y: visible;
   }
-  .preview-section,
+  .preview-section:not(.expanded),
   .properties {
     padding: 16px;
   }
@@ -211,7 +211,10 @@
     bottom: 16px;
   }
   .preview-section.expanded {
-    inset: 4vh 3vw;
+    width: calc(100vw - 20px);
+    height: min(680px, calc(100dvh - 24px));
+    padding: 0;
+    border-radius: 12px;
   }
 }
 

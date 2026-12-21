@@ -271,24 +271,24 @@ const wgslDustFrag = wgslFn<Record<string, Node>>(
       return vec3<f32>(0.0);
     }
 
-    // 2D 能量守恒高斯核：保证亚像素平移与连续缩放期间每颗微星的总光通量恒定（误差 < 0.1%）
-    let fluxCore = (sigma0 * sigma0) / (sigmaEff * sigmaEff);
-    let halo0 = max(rad * 0.58, 0.25);
+    // 平滑能量补偿高斯核：保持物理像素核防闪烁宽度，同时避免小半径微星峰值亮度被平方衰减过度压暗
+    let fluxCore = pow(sigma0 / sigmaEff, 1.35);
+    let halo0 = max(rad * 0.62, 0.28);
     let haloEff = sqrt(halo0 * halo0 + minSigma * minSigma);
-    let fluxHalo = (halo0 * halo0) / (haloEff * haloEff);
+    let fluxHalo = pow(halo0 / haloEff, 1.35);
 
-    let core = exp(-r2Px / (2.0 * sigmaEff * sigmaEff)) * 1.18 * fluxCore
-             + exp(-r2Px / (2.0 * haloEff * haloEff)) * 0.24 * fluxHalo;
+    let core = exp(-r2Px / (2.0 * sigmaEff * sigmaEff)) * 1.68 * fluxCore
+             + exp(-r2Px / (2.0 * haloEff * haloEff)) * 0.38 * fluxHalo;
 
     var cross = 0.0;
     if (crossAmp > 0.015) {
       let ax = sqrt(dxy.x * dxy.x + (0.65 * pxCss) * (0.65 * pxCss));
       let ay = sqrt(dxy.y * dxy.y + (0.65 * pxCss) * (0.65 * pxCss));
-      let rayW0 = max(rad * 0.085, 0.14);
+      let rayW0 = max(rad * 0.092, 0.16);
       let rayMin = 1.0 * pxCss;
       let rayWEff = sqrt(rayW0 * rayW0 + rayMin * rayMin);
-      let rayScale = rayW0 / rayWEff;
-      let rayLen = max(rad * 0.44, 1.6 * pxCss);
+      let rayScale = pow(rayW0 / rayWEff, 0.72);
+      let rayLen = max(rad * 0.48, 1.8 * pxCss);
       cross = (
         exp(-(dxy.y * dxy.y) / (rayWEff * rayWEff)) * exp(-ax / rayLen) +
         exp(-(dxy.x * dxy.x) / (rayWEff * rayWEff)) * exp(-ay / rayLen)
@@ -296,7 +296,7 @@ const wgslDustFrag = wgslFn<Record<string, Node>>(
     }
 
     let edgeWin = 1.0 - qn2;
-    return dustCol * ((core + cross * 0.78) * edgeWin * edgeWin);
+    return dustCol * ((core + cross * 1.05) * edgeWin * edgeWin);
   }`,
 )
 
@@ -416,7 +416,7 @@ const wgslMeteorFrag = wgslFn<Record<string, Node>>(
     let headWEff = sqrt(headW0 * headW0 + (1.0 * pxCss) * (1.0 * pxCss));
     let headSpark = exp(-pow((u - 0.91) / 0.055, 2.0)) * exp(-(vPx * vPx) / (headWEff * headWEff)) * (headW0 / headWEff) * 0.55;
     let tint = mix(vec3<f32>(0.22, 0.66, 1.0), vec3<f32>(0.94, 0.99, 1.0), pow(u, 1.8));
-    let intensity = ((tailCurve * headSoft) * (crossCore + crossHalo) + headSpark) * env * 0.28;
+    let intensity = ((tailCurve * headSoft) * (crossCore + crossHalo) + headSpark) * env * 0.38;
     return tint * intensity;
   }`,
 )
@@ -663,20 +663,20 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       let say = abs(snxy.y);
       let theta = atan2(snxy.y, snxy.x);
 
-      let coreSigma0 = mix(0.025, 0.03, isMajor);
+      let coreSigma0 = mix(0.029, 0.035, isMajor);
       let coreSigmaMin = 0.78 * pxSn;
       let coreSigma = sqrt(coreSigma0 * coreSigma0 + coreSigmaMin * coreSigmaMin);
-      let coreEnergy = (coreSigma0 * coreSigma0) / (coreSigma * coreSigma);
+      let coreEnergy = pow(coreSigma0 / coreSigma, 1.35);
       let core = exp(-sr2 / (2.0 * coreSigma * coreSigma)) * coreEnergy * breathe;
 
       // 菱形星辉：对 |x|、|y| 尖点与衰减半径同时执行像素足迹正则化，消除小缩放下的中心尖峰闪烁
-      let diaScale0 = mix(0.1, 0.125, isMajor);
+      let diaScale0 = mix(0.112, 0.14, isMajor);
       let diaEps = 0.85 * pxSn;
       let saxD = sqrt(sax * sax + diaEps * diaEps);
       let sayD = sqrt(say * say + diaEps * diaEps);
       let astroidSmooth = pow(sqrt(saxD) + sqrt(sayD), 2.0) - 4.0 * diaEps;
       let diaScale = sqrt(diaScale0 * diaScale0 + (0.95 * pxSn) * (0.95 * pxSn));
-      let diamond = exp(-astroidSmooth / diaScale) * (diaScale0 / diaScale) * sWin * breathe;
+      let diamond = exp(-astroidSmooth / diaScale) * pow(diaScale0 / diaScale, 0.8) * sWin * breathe;
 
       // 日冕角向微扰仅在远离中心的高于奈奎斯特半径处渐入，避免中心 1-2px 处 atan2 跳变引起闪烁
       let angAtten = smoothstep(2.0 * pxSn, 6.5 * pxSn, sr);
@@ -685,18 +685,18 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
         0.84 + 0.18 * sin(theta * 8.0 + timeSec * 1.6 + phase) * cos(theta * 13.0 - timeSec * 1.2),
         angAtten,
       );
-      let haloScale0 = mix(0.1, 0.128, isMajor);
+      let haloScale0 = mix(0.115, 0.145, isMajor);
       let haloScale = sqrt(haloScale0 * haloScale0 + (0.95 * pxSn) * (0.95 * pxSn));
       let haloNorm = sr / haloScale;
-      let haloFlux = (haloScale0 * haloScale0) / (haloScale * haloScale);
-      let corona = (mix(0.15, 0.24, isMajor) * haloFlux / pow(1.0 + haloNorm * haloNorm, 2.25)) * rayMod * sWin;
+      let haloFlux = pow(haloScale0 / haloScale, 1.4);
+      let corona = (mix(0.22, 0.34, isMajor) * haloFlux / pow(1.0 + haloNorm * haloNorm, 2.15)) * rayMod * sWin;
 
       let airyBase = mix(0.26, 0.23, isMajor);
-      let airyW0 = 0.023;
+      let airyW0 = 0.025;
       let airyWEff = sqrt(airyW0 * airyW0 + spikeMinW * spikeMinW);
       var airyChromatic = vec3<f32>(0.0);
       if (abs(sr - airyBase) < max(0.085, airyWEff * 3.4)) {
-        let airyAmp = mix(0.038, 0.072, isMajor) * (airyW0 / airyWEff) * sWin;
+        let airyAmp = mix(0.056, 0.105, isMajor) * pow(airyW0 / airyWEff, 0.78) * sWin;
         let dR = (sr - (airyBase - 0.011)) / airyWEff;
         let dG = (sr - airyBase) / airyWEff;
         let dB = (sr - (airyBase + 0.011)) / airyWEff;
@@ -707,67 +707,67 @@ const wgslStarFrag = wgslFn<Record<string, Node>>(
       }
 
       var spike = 0.0;
-      let spikeLen = mix(0.78, 0.94, isMajor);
-      let spikeDecay = mix(2.85, 2.25, isMajor);
-      let baseW = mix(0.021, 0.025, isMajor);
+      let spikeLen = mix(0.84, 0.96, isMajor);
+      let spikeDecay = mix(2.5, 1.98, isMajor);
+      let baseW = mix(0.024, 0.029, isMajor);
       let saxS = sqrt(sax * sax + axEps * axEps);
       let sayS = sqrt(say * say + axEps * axEps);
       if (sr < spikeLen) {
         let tx = max(0.0, 1.0 - saxS / spikeLen);
-        let wx0 = max(0.004, baseW * pow(tx, 1.9));
+        let wx0 = max(0.0045, baseW * pow(tx, 1.85));
         let wxEff = sqrt(wx0 * wx0 + spikeMinW * spikeMinW);
-        spike = spike + exp(-saxS * spikeDecay) * tx * exp(-pow(say / wxEff, 2.0)) * (wx0 / wxEff);
+        spike = spike + exp(-saxS * spikeDecay) * tx * exp(-pow(say / wxEff, 2.0)) * pow(wx0 / wxEff, 0.72);
 
         let ty = max(0.0, 1.0 - sayS / spikeLen);
-        let wy0 = max(0.004, baseW * pow(ty, 1.9));
+        let wy0 = max(0.0045, baseW * pow(ty, 1.85));
         let wyEff = sqrt(wy0 * wy0 + spikeMinW * spikeMinW);
-        spike = spike + exp(-sayS * spikeDecay) * ty * exp(-pow(sax / wyEff, 2.0)) * (wy0 / wyEff);
+        spike = spike + exp(-sayS * spikeDecay) * ty * exp(-pow(sax / wyEff, 2.0)) * pow(wy0 / wyEff, 0.72);
       }
 
       var diag = 0.0;
-      let diagLen = mix(0.38, 0.52, isMajor);
+      let diagLen = mix(0.42, 0.56, isMajor);
       if (sr < diagLen) {
         let d1 = abs(snxy.x + snxy.y) * 0.70710678;
         let d2 = abs(snxy.x - snxy.y) * 0.70710678;
         let d1S = sqrt(d1 * d1 + axEps * axEps);
         let d2S = sqrt(d2 * d2 + axEps * axEps);
         let td1 = max(0.0, 1.0 - d2S / diagLen);
-        let wd10 = max(0.004, 0.014 * td1 * td1);
+        let wd10 = max(0.0045, 0.016 * td1 * td1);
         let wd1Eff = sqrt(wd10 * wd10 + spikeMinW * spikeMinW);
-        diag = diag + exp(-d2S * 4.3) * td1 * exp(-pow(d1 / wd1Eff, 2.0)) * (wd10 / wd1Eff);
+        diag = diag + exp(-d2S * 3.9) * td1 * exp(-pow(d1 / wd1Eff, 2.0)) * pow(wd10 / wd1Eff, 0.72);
 
         let td2 = max(0.0, 1.0 - d1S / diagLen);
-        let wd20 = max(0.004, 0.014 * td2 * td2);
+        let wd20 = max(0.0045, 0.016 * td2 * td2);
         let wd2Eff = sqrt(wd20 * wd20 + spikeMinW * spikeMinW);
-        diag = diag + exp(-d1S * 4.3) * td2 * exp(-pow(d2 / wd2Eff, 2.0)) * (wd20 / wd2Eff);
+        diag = diag + exp(-d1S * 3.9) * td2 * exp(-pow(d2 / wd2Eff, 2.0)) * pow(wd20 / wd2Eff, 0.72);
       }
 
       var jwstHex = 0.0;
-      if (isMajor > 0.5 && sr < 0.66) {
+      if (isMajor > 0.5 && sr < 0.7) {
         let p60a = abs(snxy.x * 0.5 + snxy.y * 0.8660254);
         let a60a = abs(-snxy.x * 0.8660254 + snxy.y * 0.5);
         let a60aS = sqrt(a60a * a60a + axEps * axEps);
-        let th1 = max(0.0, 1.0 - a60aS / 0.66);
-        let wh10 = max(0.0038, 0.013 * th1 * th1);
+        let th1 = max(0.0, 1.0 - a60aS / 0.7);
+        let wh10 = max(0.0042, 0.015 * th1 * th1);
         let wh1Eff = sqrt(wh10 * wh10 + spikeMinW * spikeMinW);
-        jwstHex = jwstHex + exp(-a60aS * 3.6) * th1 * exp(-pow(p60a / wh1Eff, 2.0)) * (wh10 / wh1Eff);
+        jwstHex = jwstHex + exp(-a60aS * 3.3) * th1 * exp(-pow(p60a / wh1Eff, 2.0)) * pow(wh10 / wh1Eff, 0.72);
 
         let p60b = abs(snxy.x * 0.5 - snxy.y * 0.8660254);
         let a60b = abs(snxy.x * 0.8660254 + snxy.y * 0.5);
         let a60bS = sqrt(a60b * a60b + axEps * axEps);
-        let th2 = max(0.0, 1.0 - a60bS / 0.66);
-        let wh20 = max(0.0038, 0.013 * th2 * th2);
+        let th2 = max(0.0, 1.0 - a60bS / 0.7);
+        let wh20 = max(0.0042, 0.015 * th2 * th2);
         let wh2Eff = sqrt(wh20 * wh20 + spikeMinW * spikeMinW);
-        jwstHex = jwstHex + exp(-a60bS * 3.6) * th2 * exp(-pow(p60b / wh2Eff, 2.0)) * (wh20 / wh2Eff);
+        jwstHex = jwstHex + exp(-a60bS * 3.3) * th2 * exp(-pow(p60b / wh2Eff, 2.0)) * pow(wh20 / wh2Eff, 0.72);
       }
 
       let srSmooth = sqrt(sr2 + axEps * axEps);
       let spikeShimmer = 0.93 + 0.07 * sin(timeSec * 3.0 + srSmooth * 10.0 + phase);
-      let totalSpikes = (spike * mix(0.95, 1.2, isMajor) + diag * 0.45 + jwstHex * 0.34) * spikeShimmer;
+      let totalSpikes = (spike * mix(1.18, 1.48, isMajor) + diag * 0.62 + jwstHex * 0.48) * spikeShimmer;
 
-      let hotWhite = vec3<f32>(1.0, 0.99, 0.97) * (core * 1.55 + diamond * 0.32 + spike * 0.22);
-      let midGlow = glowCol.xyz * (diamond * 0.82 + totalSpikes * 0.82 + corona * 0.95);
-      let outerTint = tintCol.xyz * (corona * 0.65 + totalSpikes * 0.36);
+      let hotWhite = vec3<f32>(1.0, 0.99, 0.97) * (core * 2.45 + diamond * 0.52 + spike * 0.36);
+      let midGlow = glowCol.xyz * (diamond * 1.18 + totalSpikes * 1.24 + corona * 1.32);
+      let outerTint = tintCol.xyz * (corona * 0.9 + totalSpikes * 0.54);
 
       col = col + hotWhite + midGlow + outerTint + airyChromatic;
     }
@@ -1257,7 +1257,7 @@ export class GalaxyGpuRenderer {
       const crossGain = hasStarCross ? Math.min(1, (magCurve - 0.28) * 1.45 + 0.25) : 0
       const baseRad = (0.95 + magCurve * 2.45 + rng() * 0.36) * (0.8 + nearBias * 0.34)
       const radiusPx = hasStarCross ? baseRad * 1.24 : baseRad
-      const amp = (0.028 + magCurve * 0.185 + rng() * 0.028) * (0.78 + nearBias * 0.36)
+      const amp = (0.052 + magCurve * 0.285 + rng() * 0.042) * (0.82 + nearBias * 0.38)
       const phase = rng() * Math.PI * 2
       const twinkleFreq = 0.78 + Math.pow(rng(), 1.15) * 3.65
       const twinkleDepth = 0.34 + rng() * 0.5
@@ -1344,7 +1344,7 @@ export class GalaxyGpuRenderer {
         const driftWorld = 110 + rng() * 250
         const driftRate = 0.075 + rng() * 0.135
         const radiusPx = 1.05 + mag * 1.75 + rng() * 0.3
-        const amp = 0.045 + mag * 0.165
+        const amp = 0.068 + mag * 0.22
         // 围绕 Z = 0 星座平面赋予 [-0.82, +2.18] 的微立体深度偏移，使星团尘埃具备真实三维体包络感
         const sparkAlpha = -0.82 + Math.pow(rng(), 1.1) * 3.0
         const base = count * 4
