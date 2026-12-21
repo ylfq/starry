@@ -1,6 +1,11 @@
 # 繁星（Starry）
 
+[![CI](https://github.com/ylfq/starry/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ylfq/starry/actions/workflows/ci.yml)
+[![Deploy to GitHub Pages](https://github.com/ylfq/starry/actions/workflows/deploy-pages.yml/badge.svg?branch=main)](https://github.com/ylfq/starry/actions/workflows/deploy-pages.yml)
+
 繁星（Starry）是一个基于 Vue 3、Three.js TSL 与 WebGPU 的程序化纹理节点编辑器。从「琥珀流纹」开始，调整噪声和颜色，即可在平面或球体上实时预览结果。
+
+- **在线体验（GitHub Pages）**：https://ylfq.github.io/starry/
 
 ## 运行环境与本地启动
 

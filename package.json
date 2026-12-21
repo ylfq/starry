@@ -2,7 +2,7 @@
   "name": "starry",
   "description": "繁星（Starry）— 基于通用位掩码类型求解器与节点画布的 WebGPU 程序化纹理编辑器工作区",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "scripts": {
