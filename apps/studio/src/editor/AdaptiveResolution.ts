@@ -81,8 +81,8 @@ function snapEvenPixel(raw: number, min: number, max: number): number {
 
 /**
  * 根据预览容器 CSS 尺寸、屏幕 DPR 与当前分辨率设置计算 100% 满清基准物理像素尺寸：
- * - `'auto'`：以物理像素的 2× 线性超采样（SSAA）为目标，受 `AUTO_MAX_EFFECTIVE_DPR`、`AUTO_MAX_PIXELS` 与 `AUTO_MAX_EDGE` 约束；
- * - 固定数值档位（`256 | 512 | 1024 | 2048`）：按容器宽高比将长边锁定至所选像素尺寸。
+ * - `'auto'`：按容器实际宽高比以最高 2× 线性超采样（SSAA）贴合视窗，受 `AUTO_MAX_EFFECTIVE_DPR`、`AUTO_MAX_PIXELS` 与 `AUTO_MAX_EDGE` 约束；
+ * - 固定数值档位（`256 | 512 | 1024 | 2048`）：严格输出 `N × N` 方形渲染缓冲，匹配 1:1 方形预览画布与烘焙贴图比例。
  */
 export function computeBasePreviewSize(
   cssWidth: number,
@@ -110,15 +110,12 @@ export function computeBasePreviewSize(
     }
   }
 
-  const maxCss = Math.max(cssWidth, cssHeight)
-  const ratio = setting / maxCss
-  const width = cssWidth >= cssHeight ? setting : Math.max(1, Math.round(cssWidth * ratio))
-  const height = cssHeight >= cssWidth ? setting : Math.max(1, Math.round(cssHeight * ratio))
+  const squareCssSide = Math.max(1, Math.min(cssWidth, cssHeight))
   return {
-    width,
-    height,
-    effectiveDpr: width / cssWidth,
-    ssaaRatio: width / Math.max(1, cssWidth * safeDpr),
+    width: setting,
+    height: setting,
+    effectiveDpr: setting / squareCssSide,
+    ssaaRatio: setting / Math.max(1, squareCssSide * safeDpr),
   }
 }
 

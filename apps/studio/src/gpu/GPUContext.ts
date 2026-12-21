@@ -668,7 +668,9 @@ export class GPUContext {
       if (usePbr3D) {
         const pitch = Math.max(-1.45, Math.min(1.45, options?.pitch ?? 0.22))
         const zoom = Math.max(0.45, Math.min(2.6, options?.zoom ?? 1))
-        const radius = 3.15 / zoom
+        // 竖屏/窄比例视窗下按水平视场自动拉远相机，保证球体与多面体完整居中不被左右裁切
+        const aspectFit = aspect < 1 ? 1 / Math.max(0.55, aspect) : 1
+        const radius = (3.15 / zoom) * aspectFit
         const cosPitch = Math.cos(pitch)
         // 相机绕世界原点轨道环绕，使模型的 positionWorld 与 normalWorld 保持真实世界方向与 HDR 环境反射对应
         this.perspCamera.aspect = aspect

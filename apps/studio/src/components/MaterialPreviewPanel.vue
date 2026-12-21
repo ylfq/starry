@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
- * 右侧栏顶部的实时着色器与自定义聚合节点预览视窗组件。
- * 统一承载 3D 常规材质输出、MRT 多目标材质输出以及聚合节点纯运算独立预览，
- * 提供视窗折叠/大图展开、几何体切换、聚合输出端口切换、环境光强度与全局动画时钟控制。
+ * 右侧栏顶部与放大沉浸态共享的实时着色器与自定义聚合节点预览视窗组件。
+ * 统一承载 3D 常规材质输出、MRT 多目标材质输出以及聚合节点纯运算独立预览：
+ * - 侧栏态保持紧凑折叠、单字几何体分段条与实时像素角标；
+ * - 放大态切换为居中宽画幅工作室检视弹窗（真遮罩点击关闭、顶栏元数据/端口切换/视角复位/关闭、
+ *   全出血舞台与底部比例均衡的统一控制坞），切换过程复用同一 WebGPU `<canvas>` 零重建闪屏。
  */
 
 import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import { isMaterialOutputKind, type AggregatePortDef, type OutputKind } from '../graph'
-import { PREVIEW_CHANNELS, type PreviewChannel, type PreviewMode } from '../gpu'
+import { is3DPreviewMode, PREVIEW_CHANNELS, type PreviewChannel, type PreviewMode } from '../gpu'
 import { computeBasePreviewSize, type PreviewResolutionMetrics } from '../editor/AdaptiveResolution'
 import { buildCustomPropertyTip } from '../editor/PortDescriptions'
 import { portTypes } from '../editor/PortTypes'
@@ -56,10 +58,12 @@ const emit = defineEmits<{
 }>()
 
 const collapsed = ref(false)
+const texturePreviewRef = ref<InstanceType<typeof TexturePreview>>()
 const liveMetrics = ref<PreviewResolutionMetrics | null>(null)
 const is3DMaterialOutput = computed(() => isMaterialOutputKind(props.activeOutputKind))
 const isAggregatePreview = computed(() => props.activeOutputKind === 'aggregateOutput')
 const isAutoResolution = computed(() => props.resolution === ADAPTIVE_RESOLUTION_VALUE)
+const is3DModeActive = computed(() => is3DPreviewMode(props.mode))
 const showEmptyHint = computed(
   () =>
     is3DMaterialOutput.value &&
@@ -67,6 +71,26 @@ const showEmptyHint = computed(
     (props.activeOutputKind === 'materialOutput' || props.channel === 'target0'),
 )
 const shapeChoices = computed(() => (is3DMaterialOutput.value ? PBR_SHAPE_CHOICES : AGGREGATE_SHAPE_CHOICES))
+
+const headerTitle = computed(() =>
+  isAggregatePreview.value
+    ? '自定义节点视窗'
+    : props.activeOutputKind === 'mrtOutput'
+      ? 'MRT 材质视窗'
+      : '3D 材质视窗',
+)
+
+const headerIcon = computed(() =>
+  isAggregatePreview.value
+    ? 'aggregate'
+    : props.activeOutputKind === 'mrtOutput'
+      ? 'mrtOutput'
+      : 'materialOutput',
+)
+
+const headerPipelineTag = computed(() =>
+  isAggregatePreview.value ? 'PURE COMPUTE' : props.activeOutputKind === 'mrtOutput' ? '3D MRT' : '3D PBR',
+)
 
 const outputPillMeta: Record<OutputKind, { short: string; title: string }> = {
   materialOutput: { short: '材质', title: '预览常规「材质输出」节点' },
@@ -93,24 +117,43 @@ const resolutionTip = computed(() => {
   return buildCustomPropertyTip({
     label: '预览渲染分辨率',
     typeId: 'uint',
-    description: `${liveDesc}锁定实时预览最长边像素尺寸，按视窗比例渲染（PNG / MRT 烘焙尺寸在导出弹窗中独立设置）`,
+    description: `${liveDesc}锁定 ${props.resolution}×${props.resolution} 方形预览画布（1:1 比例，PNG / MRT 烘焙尺寸在导出弹窗中独立设置）`,
   })
+})
+
+const quadFrameStyle = computed<Record<string, string> | undefined>(() => {
+  const m = liveMetrics.value
+  if (isAutoResolution.value || !m) return undefined
+  const side = Math.min(m.cssWidth, m.cssHeight)
+  const insetX = Math.max(0, Math.round((m.cssWidth - side) / 2))
+  const insetY = Math.max(0, Math.round((m.cssHeight - side) / 2))
+  return {
+    '--quad-inset-x': `${insetX}px`,
+    '--quad-inset-y': `${insetY}px`,
+  }
 })
 
 const resolutionBadgeText = computed(() => {
   const m = liveMetrics.value
   if (!m) return ''
   const dims = `${m.width}×${m.height}`
-  return isAutoResolution.value && m.isScaledDown ? `${dims} · ${Math.round(m.scale * 100)}%` : dims
+  if (isAutoResolution.value && m.isScaledDown) {
+    return `${dims} · ${Math.round(m.scale * 100)}%`
+  }
+  if (props.expanded && isAutoResolution.value && m.ssaaRatio > 1.05) {
+    return `${dims} · ${Number(m.ssaaRatio.toFixed(1))}× SSAA`
+  }
+  return dims
 })
 
 const resolutionBadgeTip = computed(() => {
   const m = liveMetrics.value
   if (!m) return undefined
   if (!isAutoResolution.value) {
+    const squareSide = Math.min(m.cssWidth, m.cssHeight)
     return {
-      text: `固定预览分辨率 · ${props.resolution} px`,
-      hint: `实际渲染 ${m.width}×${m.height} px（视窗 ${m.cssWidth}×${m.cssHeight}）`,
+      text: `固定方形分辨率 · ${props.resolution}×${props.resolution} px`,
+      hint: `1:1 方形画布（显示尺寸 ${squareSide}×${squareSide} CSS px）`,
       placement: 'top' as const,
     }
   }
@@ -154,10 +197,10 @@ const globalClockTip = buildCustomPropertyTip({
 })
 
 const fixedResolutionMeta: Record<FixedPreviewResolution, { badge: string; description: string }> = {
-  256: { badge: '极速', description: '锁定预览长边 256 px，最低 GPU 负载' },
-  512: { badge: '轻量', description: '锁定预览长边 512 px，兼顾流畅与细节' },
-  1024: { badge: '高清', description: '锁定预览长边 1024 px，细腻材质检视' },
-  2048: { badge: '超清', description: '锁定预览长边 2048 px，超采样锐利检视' },
+  256: { badge: '1:1 · 极速', description: '锁定 256×256 方形画布，最低 GPU 负载' },
+  512: { badge: '1:1 · 轻量', description: '锁定 512×512 方形画布，兼顾流畅与细节' },
+  1024: { badge: '1:1 · 高清', description: '锁定 1024×1024 方形画布，精细材质检视' },
+  2048: { badge: '1:1 · 超清', description: '锁定 2048×2048 方形画布，超采样锐利检视' },
 }
 
 const resolutionOptions = computed<readonly StudioSelectOption[]>(() => {
@@ -226,11 +269,28 @@ function onTimeInputEnter(event: KeyboardEvent): void {
   const input = event.currentTarget
   if (input instanceof HTMLInputElement) input.blur()
 }
+
+function resetCamera(): void {
+  texturePreviewRef.value?.resetView()
+}
 </script>
 
 <template>
-  <section class="preview-section" :class="{ expanded, 'is-collapsed': collapsed && !expanded }">
-    <header class="sub-head">
+  <div
+    v-if="expanded"
+    class="expanded-backdrop"
+    aria-hidden="true"
+    @click="emit('update:expanded', false)"
+  />
+
+  <section
+    class="preview-section"
+    :class="{ expanded, 'is-collapsed': collapsed && !expanded }"
+    :role="expanded ? 'dialog' : undefined"
+    :aria-modal="expanded ? 'true' : undefined"
+    :aria-label="expanded ? `${headerTitle} 沉浸检视` : undefined"
+  >
+    <header class="sub-head" :class="{ 'expanded-head': expanded }">
       <div class="title-pair">
         <button
           v-if="!expanded"
@@ -242,39 +302,94 @@ function onTimeInputEnter(event: KeyboardEvent): void {
         >
           <Icon name="chevron" :size="12" :class="{ folded: collapsed }" />
         </button>
-        <h2>
-          {{
-            isAggregatePreview
-              ? '自定义节点视窗'
-              : activeOutputKind === 'mrtOutput'
-                ? 'MRT 材质视窗'
-                : '3D 材质视窗'
-          }}
-        </h2>
+        <span v-else class="expanded-head-icon" aria-hidden="true">
+          <Icon :name="headerIcon" :size="14" />
+        </span>
+        <h2>{{ headerTitle }}</h2>
+        <span v-if="expanded" class="expanded-mode-chip">{{ headerPipelineTag }}</span>
       </div>
 
-      <div
-        v-if="!isAggregatePreview && presentOutputs.length > 1"
-        class="output-target-pills"
-        role="group"
-        aria-label="切换预览终点"
-      >
-        <button
-          v-for="kind in presentOutputs"
-          :key="kind"
-          v-tip="outputPillMeta[kind].title"
-          type="button"
-          :class="{ active: activeOutputKind === kind }"
-          @click="emit('select-output', kind)"
+      <div class="head-actions">
+        <div
+          v-if="!isAggregatePreview && presentOutputs.length > 1"
+          class="output-target-pills"
+          role="group"
+          aria-label="切换预览终点"
         >
-          {{ outputPillMeta[kind].short }}
+          <button
+            v-for="kind in presentOutputs"
+            :key="kind"
+            v-tip="outputPillMeta[kind].title"
+            type="button"
+            :class="{ active: activeOutputKind === kind }"
+            @click="emit('select-output', kind)"
+          >
+            {{ outputPillMeta[kind].short }}
+          </button>
+        </div>
+
+        <div
+          v-if="expanded && activeOutputKind === 'mrtOutput'"
+          v-port-tip="mrtChannelTip"
+          class="select-wrap expanded-head-select"
+        >
+          <StudioSelect
+            class="pbr-channel-select"
+            :model-value="channel"
+            :options="channelOptions"
+            aria-label="MRT 检视目标"
+            align="right"
+            :menu-min-width="200"
+            @change="onChannelChange"
+          />
+        </div>
+
+        <div
+          v-if="expanded && isAggregatePreview && (aggregateOutputs?.length ?? 0) > 1"
+          v-port-tip="aggregatePortTip"
+          class="select-wrap expanded-head-select"
+        >
+          <StudioSelect
+            class="pbr-channel-select"
+            :model-value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
+            :options="aggregateOutputOptions"
+            aria-label="自定义输出预览端口"
+            align="right"
+            :menu-min-width="200"
+            @change="onAggregatePortChange"
+          />
+        </div>
+
+        <button
+          v-if="expanded && is3DModeActive"
+          v-tip="'复位三维相机视角（或双击画布）'"
+          type="button"
+          class="expanded-head-btn"
+          aria-label="复位三维相机视角"
+          @click="resetCamera"
+        >
+          <Icon name="reset" :size="13" />
+          <span>复位视角</span>
+        </button>
+
+        <button
+          v-if="expanded"
+          v-tip="{ text: '关闭放大预览', shortcut: 'Esc', placement: 'bottom' }"
+          type="button"
+          class="expanded-close-btn"
+          aria-label="收起预览"
+          @click="emit('update:expanded', false)"
+        >
+          <kbd>ESC</kbd>
+          <Icon name="close" :size="14" />
         </button>
       </div>
     </header>
 
     <template v-if="!collapsed || expanded">
-      <div class="preview-frame">
+      <div class="preview-frame" :style="quadFrameStyle">
         <TexturePreview
+          ref="texturePreviewRef"
           :resolution="resolution"
           :mode="mode"
           :playing="playing"
@@ -297,6 +412,10 @@ function onTimeInputEnter(event: KeyboardEvent): void {
           <span>{{ resolutionBadgeText }}</span>
         </span>
 
+        <span v-if="expanded && is3DModeActive && !showEmptyHint" class="expanded-stage-hint" aria-hidden="true">
+          拖动旋转 · 滚轮缩放 · 双击复位
+        </span>
+
         <div v-if="showEmptyHint" class="mrt-empty-hint">
           <Icon name="link" :size="14" />
           <span>
@@ -316,86 +435,119 @@ function onTimeInputEnter(event: KeyboardEvent): void {
         </template>
 
         <button
-          v-tip="expanded ? '收起预览' : '放大预览'"
+          v-if="!expanded"
+          v-tip="'放大预览'"
           class="expand-button"
-          :aria-label="expanded ? '收起预览' : '放大预览'"
-          @click="emit('update:expanded', !expanded)"
+          aria-label="放大预览"
+          @click="emit('update:expanded', true)"
         >
-          <Icon :name="expanded ? 'close' : 'expand'" :size="13" />
+          <Icon name="expand" :size="13" />
         </button>
       </div>
 
-      <div class="preview-controls" :class="{ 'is-3d': is3DMaterialOutput }">
-        <div
-          class="segmented"
-          :class="{ 'compact-shapes': is3DMaterialOutput }"
-          :aria-label="is3DMaterialOutput ? '三维预览模型' : '预览形状'"
-        >
-          <button
-            v-for="shape in shapeChoices"
-            :key="shape.id"
-            v-tip="shape.title"
-            type="button"
-            :class="{ active: mode === shape.id }"
-            :aria-pressed="mode === shape.id"
-            @click="emit('update:mode', shape.id)"
+      <!-- ── 放大沉浸检视态：统一底部工作室控制坞 ── -->
+      <footer v-if="expanded" class="expanded-dock">
+        <div class="expanded-dock-main">
+          <div
+            class="segmented expanded-shapes"
+            role="group"
+            :aria-label="is3DMaterialOutput ? '三维预览模型' : '预览形状'"
           >
-            <Icon :name="shape.icon" :size="12" />
-            {{ shape.shortLabel }}
+            <button
+              v-for="shape in shapeChoices"
+              :key="shape.id"
+              v-tip="{ text: shape.title, placement: 'top' }"
+              type="button"
+              :class="{ active: mode === shape.id }"
+              :aria-pressed="mode === shape.id"
+              @click="emit('update:mode', shape.id)"
+            >
+              <Icon :name="shape.icon" :size="13" />
+              <span>{{ shape.label }}</span>
+            </button>
+          </div>
+
+          <div class="expanded-dock-right">
+            <div v-if="is3DMaterialOutput" class="expanded-env-wrap">
+              <EnvIntensityControl
+                :model-value="envIntensity"
+                compact
+                @update:model-value="emit('update:envIntensity', $event)"
+              />
+            </div>
+
+            <span v-if="is3DMaterialOutput" class="dock-sep" aria-hidden="true" />
+
+            <div v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
+              <StudioSelect
+                class="resolution-select expanded-res-select"
+                :model-value="String(resolution)"
+                :options="resolutionOptions"
+                aria-label="预览分辨率"
+                align="right"
+                :menu-min-width="216"
+                :show-trigger-badge="false"
+                :mono="!isAutoResolution"
+                @change="onResolutionChange"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div v-if="hasTimeNode" class="playback expanded-playback" role="group" aria-label="动画播放控制">
+          <button
+            v-tip="playing ? '暂停动画' : '播放动画'"
+            class="transport"
+            :aria-label="playing ? '暂停动画' : '播放动画'"
+            @click="emit('play', !playing)"
+          >
+            <Icon :name="playing ? 'pause' : 'play'" :size="13" />
+          </button>
+          <span class="playback-label">全局时钟</span>
+          <label v-port-tip="globalClockTip" class="time-readout">
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              aria-label="动画时间（秒）"
+              :value="seconds.toFixed(2)"
+              @focus="emit('play', false)"
+              @change="onTimeInputChange"
+              @keydown.enter="onTimeInputEnter"
+            />
+            <span>s</span>
+          </label>
+          <button v-tip="'暂停并归零'" class="time-reset" aria-label="暂停并归零" @click="emit('seek', 0)">
+            <Icon name="rewind" :size="13" />
           </button>
         </div>
 
-        <div v-if="!is3DMaterialOutput" v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
-          <StudioSelect
-            class="resolution-select"
-            :model-value="String(resolution)"
-            :options="resolutionOptions"
-            aria-label="预览分辨率"
-            align="right"
-            :menu-min-width="216"
-            :show-trigger-badge="false"
-            :mono="!isAutoResolution"
-            @change="onResolutionChange"
-          />
-        </div>
-      </div>
+        <p v-if="lastError" class="inline-error">{{ lastError }}</p>
+      </footer>
 
-      <div v-if="isAggregatePreview && (aggregateOutputs?.length ?? 0) > 1" class="pbr-env-toolbar">
-        <div v-port-tip="aggregatePortTip" class="select-wrap pbr-select">
-          <StudioSelect
-            class="pbr-channel-select"
-            :model-value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
-            :options="aggregateOutputOptions"
-            aria-label="自定义输出预览端口"
-            :menu-min-width="200"
-            @change="onAggregatePortChange"
-          />
-        </div>
-      </div>
+      <!-- ── 侧栏紧凑态：保留原精简控件布局 ── -->
+      <template v-else>
+        <div class="preview-controls" :class="{ 'is-3d': is3DMaterialOutput }">
+          <div
+            class="segmented"
+            :class="{ 'compact-shapes': is3DMaterialOutput }"
+            :aria-label="is3DMaterialOutput ? '三维预览模型' : '预览形状'"
+          >
+            <button
+              v-for="shape in shapeChoices"
+              :key="shape.id"
+              v-tip="shape.title"
+              type="button"
+              :class="{ active: mode === shape.id }"
+              :aria-pressed="mode === shape.id"
+              @click="emit('update:mode', shape.id)"
+            >
+              <Icon :name="shape.icon" :size="12" />
+              {{ shape.shortLabel }}
+            </button>
+          </div>
 
-      <div v-if="is3DMaterialOutput" class="pbr-env-toolbar">
-        <div
-          v-if="activeOutputKind === 'mrtOutput'"
-          v-port-tip="mrtChannelTip"
-          class="select-wrap pbr-select"
-        >
-          <StudioSelect
-            class="pbr-channel-select"
-            :model-value="channel"
-            :options="channelOptions"
-            aria-label="MRT 检视目标"
-            :menu-min-width="200"
-            @change="onChannelChange"
-          />
-        </div>
-
-        <div class="pbr-env-row">
-          <EnvIntensityControl
-            :model-value="envIntensity"
-            compact
-            @update:model-value="emit('update:envIntensity', $event)"
-          />
-          <div v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
+          <div v-if="!is3DMaterialOutput" v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
             <StudioSelect
               class="resolution-select"
               :model-value="String(resolution)"
@@ -409,44 +561,116 @@ function onTimeInputEnter(event: KeyboardEvent): void {
             />
           </div>
         </div>
-      </div>
 
-      <div v-if="hasTimeNode" class="playback" role="group" aria-label="动画播放控制">
-        <button
-          v-tip="playing ? '暂停动画' : '播放动画'"
-          class="transport"
-          :aria-label="playing ? '暂停动画' : '播放动画'"
-          @click="emit('play', !playing)"
-        >
-          <Icon :name="playing ? 'pause' : 'play'" :size="13" />
-        </button>
-        <span class="playback-label">全局时钟</span>
-        <label v-port-tip="globalClockTip" class="time-readout">
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            aria-label="动画时间（秒）"
-            :value="seconds.toFixed(2)"
-            @focus="emit('play', false)"
-            @change="onTimeInputChange"
-            @keydown.enter="onTimeInputEnter"
-          />
-          <span>s</span>
-        </label>
-        <button v-tip="'暂停并归零'" class="time-reset" aria-label="暂停并归零" @click="emit('seek', 0)">
-          <Icon name="rewind" :size="13" />
-        </button>
-      </div>
+        <div v-if="isAggregatePreview && (aggregateOutputs?.length ?? 0) > 1" class="pbr-env-toolbar">
+          <div v-port-tip="aggregatePortTip" class="select-wrap pbr-select">
+            <StudioSelect
+              class="pbr-channel-select"
+              :model-value="aggregateOutputPort ?? aggregateOutputs?.[0]?.key ?? ''"
+              :options="aggregateOutputOptions"
+              aria-label="自定义输出预览端口"
+              :menu-min-width="200"
+              @change="onAggregatePortChange"
+            />
+          </div>
+        </div>
 
-      <p v-if="lastError" class="inline-error">{{ lastError }}</p>
+        <div v-if="is3DMaterialOutput" class="pbr-env-toolbar">
+          <div
+            v-if="activeOutputKind === 'mrtOutput'"
+            v-port-tip="mrtChannelTip"
+            class="select-wrap pbr-select"
+          >
+            <StudioSelect
+              class="pbr-channel-select"
+              :model-value="channel"
+              :options="channelOptions"
+              aria-label="MRT 检视目标"
+              :menu-min-width="200"
+              @change="onChannelChange"
+            />
+          </div>
+
+          <div class="pbr-env-row">
+            <EnvIntensityControl
+              :model-value="envIntensity"
+              compact
+              @update:model-value="emit('update:envIntensity', $event)"
+            />
+            <div v-port-tip="resolutionTip" class="select-wrap resolution-wrap">
+              <StudioSelect
+                class="resolution-select"
+                :model-value="String(resolution)"
+                :options="resolutionOptions"
+                aria-label="预览分辨率"
+                align="right"
+                :menu-min-width="216"
+                :show-trigger-badge="false"
+                :mono="!isAutoResolution"
+                @change="onResolutionChange"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div v-if="hasTimeNode" class="playback" role="group" aria-label="动画播放控制">
+          <button
+            v-tip="playing ? '暂停动画' : '播放动画'"
+            class="transport"
+            :aria-label="playing ? '暂停动画' : '播放动画'"
+            @click="emit('play', !playing)"
+          >
+            <Icon :name="playing ? 'pause' : 'play'" :size="13" />
+          </button>
+          <span class="playback-label">全局时钟</span>
+          <label v-port-tip="globalClockTip" class="time-readout">
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              aria-label="动画时间（秒）"
+              :value="seconds.toFixed(2)"
+              @focus="emit('play', false)"
+              @change="onTimeInputChange"
+              @keydown.enter="onTimeInputEnter"
+            />
+            <span>s</span>
+          </label>
+          <button v-tip="'暂停并归零'" class="time-reset" aria-label="暂停并归零" @click="emit('seek', 0)">
+            <Icon name="rewind" :size="13" />
+          </button>
+        </div>
+
+        <p v-if="lastError" class="inline-error">{{ lastError }}</p>
+      </template>
     </template>
   </section>
 </template>
 
 <style scoped>
+.expanded-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+  background: rgba(4, 7, 13, 0.84);
+  animation: preview-backdrop-in 0.16s ease;
+}
+@keyframes preview-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .preview-section.is-collapsed {
   padding-bottom: 10px;
+}
+.head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 .fold-preview-btn {
   width: 20px;
@@ -543,11 +767,22 @@ function onTimeInputEnter(event: KeyboardEvent): void {
     border-color 0.14s ease,
     color 0.14s ease;
 }
+.expanded .preview-res-badge {
+  left: 14px;
+  bottom: 14px;
+  height: 24px;
+  padding: 0 8.5px;
+  font-size: 10.5px;
+}
 .preview-res-badge.at-top-right {
   left: auto;
   bottom: auto;
   top: 8px;
   right: 8px;
+}
+.expanded .preview-res-badge.at-top-right {
+  top: 12px;
+  right: 14px;
 }
 .preview-res-badge .res-dot {
   width: 5px;
@@ -605,19 +840,221 @@ function onTimeInputEnter(event: KeyboardEvent): void {
   z-index: 2;
 }
 .q-tl {
-  top: 7px;
-  left: 8px;
+  top: calc(var(--quad-inset-y, 0px) + 7px);
+  left: calc(var(--quad-inset-x, 0px) + 8px);
 }
 .q-tr {
-  top: 7px;
+  top: calc(var(--quad-inset-y, 0px) + 7px);
   left: calc(50% + 6px);
 }
 .q-bl {
   top: calc(50% + 6px);
-  left: 8px;
+  left: calc(var(--quad-inset-x, 0px) + 8px);
 }
 .q-br {
   top: calc(50% + 6px);
   left: calc(50% + 6px);
+}
+
+/* ── 放大沉浸检视态专属顶栏、舞台浮标与统一控制坞 ── */
+.expanded-head {
+  flex: none;
+  height: 46px;
+  padding: 0 14px 0 16px;
+  background: linear-gradient(180deg, #111827 0%, #0c121e 100%);
+  border-bottom: 1px solid var(--border);
+}
+.expanded-head .title-pair {
+  gap: 9px;
+}
+.expanded-head h2 {
+  font-size: 13.5px;
+  font-weight: 640;
+  letter-spacing: 0.02em;
+}
+.expanded-head-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  flex-shrink: 0;
+}
+.expanded-mode-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 174, 214, 0.08);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font: 600 9.5px/1.3 var(--mono);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.expanded-head .output-target-pills button {
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.expanded-head-select {
+  width: 190px;
+}
+.expanded-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.expanded-head-btn:hover {
+  background: var(--raised);
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+.expanded-close-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 8px 0 7px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.expanded-close-btn kbd {
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.04em;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: #080c14;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+}
+.expanded-close-btn:hover {
+  background: rgba(255, 107, 125, 0.12);
+  border-color: rgba(255, 107, 125, 0.36);
+  color: #ffe3e7;
+}
+.expanded-close-btn:hover kbd {
+  border-color: rgba(255, 107, 125, 0.32);
+  color: #ffc2cb;
+}
+.expanded-stage-hint {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 2;
+  padding: 4px 9px;
+  border-radius: var(--radius-xs);
+  background: rgba(10, 15, 24, 0.84);
+  border: 1px solid rgba(148, 174, 214, 0.18);
+  color: var(--text-2);
+  font: 10.5px/1.3 var(--mono);
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  user-select: none;
+}
+.expanded-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 16px 12px;
+  background: linear-gradient(180deg, #0e1523 0%, #0a0f19 100%);
+  border-top: 1px solid var(--border);
+}
+.expanded-dock-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.expanded-shapes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2.5px;
+  border-radius: var(--radius-sm);
+}
+.expanded-shapes button {
+  height: 26px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.expanded-dock-right {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+  min-width: 0;
+}
+.expanded-env-wrap {
+  width: 218px;
+  min-width: 168px;
+}
+.dock-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.expanded-res-select {
+  min-width: 92px;
+}
+.expanded-playback {
+  margin-top: 0;
+  min-height: 32px;
+  padding: 3px 8px;
+}
+@media (max-width: 820px) {
+  .expanded-head {
+    height: auto;
+    min-height: 44px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .expanded-mode-chip,
+  .expanded-head-btn span,
+  .expanded-close-btn kbd,
+  .expanded-stage-hint {
+    display: none;
+  }
+  .expanded-head-select {
+    width: 156px;
+  }
+  .expanded-dock {
+    padding: 10px 12px;
+  }
+  .expanded-dock-right {
+    width: 100%;
+    margin-left: 0;
+  }
+  .expanded-env-wrap {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
 </style>

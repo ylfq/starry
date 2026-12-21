@@ -125,26 +125,47 @@
   min-width: 0;
 }
 
-/* 材质预览大图展开浮层 */
+/* 材质预览大图展开浮层（居中宽画幅影院视窗） */
 .preview-section.expanded {
   position: fixed;
   z-index: 25;
-  inset: 5vh max(5vw, calc((100vw - 780px) / 2));
+  inset: 0;
+  margin: auto;
+  width: min(1120px, calc(100vw - 48px));
+  height: min(760px, calc(100dvh - 48px));
   display: flex;
   flex-direction: column;
-  background: #0d1320;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  padding: 16px 18px;
+  background: #0b101b;
+  border: 1px solid rgba(148, 174, 214, 0.26);
+  border-radius: 14px;
+  padding: 0;
+  overflow: hidden;
   box-shadow:
-    0 28px 90px rgba(0, 0, 0, 0.8),
-    0 0 0 150vmax rgba(4, 7, 13, 0.84);
+    0 32px 96px rgba(0, 0, 0, 0.84),
+    0 0 0 1px rgba(56, 232, 255, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: preview-modal-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes preview-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .expanded .preview-frame {
   flex: 1;
   min-height: 0;
   aspect-ratio: auto;
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .expanded .preview-controls {
