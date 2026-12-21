@@ -18,8 +18,27 @@ export interface PreviewShapeChoice {
   readonly title: string
 }
 
-/** 预览与离屏烘焙支持的方形像素分辨率档位。 */
+/** 预览与离屏烘焙支持的方形/固定目标像素分辨率档位。 */
 export const PREVIEW_RESOLUTIONS = [256, 512, 1024, 2048] as const
+
+/** 固定像素分辨率档位联合类型。 */
+export type FixedPreviewResolution = (typeof PREVIEW_RESOLUTIONS)[number]
+
+/** 自适应分辨率模式标识符。 */
+export const ADAPTIVE_RESOLUTION_VALUE = 'auto' as const
+
+/** 实时输出预览分辨率配置：`'auto'` 表示视窗与性能双自适应，数值表示锁定长边像素目标。 */
+export type PreviewResolutionSetting = typeof ADAPTIVE_RESOLUTION_VALUE | FixedPreviewResolution
+
+/** 判断给定值是否为受支持的固定像素分辨率档位。 */
+export function isFixedPreviewResolution(value: unknown): value is FixedPreviewResolution {
+  return typeof value === 'number' && (PREVIEW_RESOLUTIONS as readonly number[]).includes(value)
+}
+
+/** 判断给定值是否为合法的实时预览分辨率配置。 */
+export function isPreviewResolutionSetting(value: unknown): value is PreviewResolutionSetting {
+  return value === ADAPTIVE_RESOLUTION_VALUE || isFixedPreviewResolution(value)
+}
 
 /** 3D 材质着色器模式下的全部预览几何体选项。 */
 export const PBR_SHAPE_CHOICES: readonly PreviewShapeChoice[] = [

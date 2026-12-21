@@ -1,66 +1,237 @@
 <script setup lang="ts">
 /**
  * 工作室主材质实时预览画布组件。
- * 将内部 `<canvas>` 挂载至全局 `GPUService` 主表面，支持容器尺寸自适应、
- * 三维几何体的双轴轨道旋转（yaw + pitch）、滚轮缩放（zoom）、方向键微调与双击复位。
+ * 将内部 `<canvas>` 挂载至全局 `GPUService` 主表面，支持容器尺寸与 DPR 自适应、
+ * 基于 WebGPU 帧耗时的动态分辨率缩放与静止满清恢复、三维几何体双轴轨道旋转（yaw + pitch）、
+ * 滚轮缩放（zoom）、方向键微调与双击复位。
  */
 
 import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { gpuServiceKey, is3DPreviewMode, type PreviewMode } from '../gpu'
+import {
+  ADAPTIVE_IDLE_SETTLE_MS,
+  AdaptiveResolutionController,
+  applyDynamicResolutionScale,
+  computeBasePreviewSize,
+  type PreviewResolutionMetrics,
+} from '../editor/AdaptiveResolution'
+import { ADAPTIVE_RESOLUTION_VALUE, type PreviewResolutionSetting } from '../editor/PreviewShapes'
 import { useSphereRotation } from '../editor/useSphereRotation'
+import { gpuServiceKey, is3DPreviewMode, type PreviewMode } from '../gpu'
 
 const props = withDefaults(
   defineProps<{
-    resolution: number
+    resolution: PreviewResolutionSetting
     mode: PreviewMode
+    playing?: boolean
     exposure?: number
     envIntensity?: number
   }>(),
   {
+    playing: false,
     exposure: 1,
     envIntensity: 1,
   },
 )
+
+const emit = defineEmits<{
+  'update:metrics': [metrics: PreviewResolutionMetrics]
+}>()
 
 const frame = ref<HTMLDivElement>()
 const canvasEl = ref<HTMLCanvasElement>()
 const gpu = inject(gpuServiceKey)
 if (!gpu) throw new Error('缺少 GPUService 上下文')
 
+const adaptive = new AdaptiveResolutionController()
+
 let observer: ResizeObserver | undefined
+let dprMedia: MediaQueryList | null = null
+let unsubMainFrame: (() => void) | null = null
+let settleTimer = 0
+let lastBaseWidth = 0
+let lastBaseHeight = 0
+let lastMetricsStamp = ''
+
+function clearSettleTimer(): void {
+  if (settleTimer) {
+    window.clearTimeout(settleTimer)
+    settleTimer = 0
+  }
+}
+
+function scheduleSettle(delayMs = ADAPTIVE_IDLE_SETTLE_MS): void {
+  clearSettleTimer()
+  if (props.resolution !== ADAPTIVE_RESOLUTION_VALUE) return
+  settleTimer = window.setTimeout(() => {
+    settleTimer = 0
+    if (props.resolution !== ADAPTIVE_RESOLUTION_VALUE || orbit.dragging.value) return
+    if (!props.playing || adaptive.reason === 'interactive' || adaptive.isInteracting) {
+      if (adaptive.settleToFull()) {
+        syncSurface(false)
+      }
+    }
+  }, delayMs)
+}
 
 const orbit = useSphereRotation({
   container: frame,
   enabled: () => is3DPreviewMode(props.mode),
   keyStep: 0.16,
-  onChange: () => syncSurface(),
+  onChange: (_yaw, reason) => {
+    if (props.resolution === ADAPTIVE_RESOLUTION_VALUE) {
+      if (reason === 'drag-start') {
+        clearSettleTimer()
+        adaptive.beginInteraction()
+      } else if (reason === 'drag-move') {
+        clearSettleTimer()
+      } else if (reason === 'wheel' || reason === 'key') {
+        clearSettleTimer()
+        adaptive.beginInteraction()
+        scheduleSettle(ADAPTIVE_IDLE_SETTLE_MS)
+      } else if (reason === 'drag-end' || reason === 'reset') {
+        adaptive.endInteraction()
+        scheduleSettle()
+      }
+    }
+    syncSurface(reason === 'drag-move' || reason === 'wheel' || reason === 'key')
+  },
 })
 
-function syncSurface(): void {
+function reportMetrics(metrics: PreviewResolutionMetrics): void {
+  const stamp = `${metrics.width}|${metrics.height}|${metrics.baseWidth}|${metrics.baseHeight}|${metrics.cssWidth}|${metrics.cssHeight}|${metrics.dpr.toFixed(2)}|${metrics.ssaaRatio.toFixed(2)}|${metrics.scale.toFixed(3)}|${metrics.reason}`
+  if (stamp === lastMetricsStamp) return
+  lastMetricsStamp = stamp
+  emit('update:metrics', metrics)
+}
+
+function syncSurface(interactive = false): void {
   if (!frame.value || !canvasEl.value) return
-  const { clientWidth: w, clientHeight: h } = frame.value
-  if (w <= 0 || h <= 0) return
-  // 渲染器已启用 4x 硬件 MSAA，将内部 DPR 上限控制在 1.5 可大幅降低高分屏像素填充与带宽占用
-  const ratio = Math.min(window.devicePixelRatio || 1, 1.5, props.resolution / Math.max(w, h))
-  const width = Math.max(1, Math.round(w * ratio))
-  const height = Math.max(1, Math.round(h * ratio))
+  const { clientWidth: cssWidth, clientHeight: cssHeight } = frame.value
+  if (cssWidth <= 0 || cssHeight <= 0) return
+
+  const dpr = window.devicePixelRatio || 1
+  const isAuto = props.resolution === ADAPTIVE_RESOLUTION_VALUE
+  const base = computeBasePreviewSize(cssWidth, cssHeight, dpr, props.resolution)
+
+  // 视窗发生大幅尺寸跳变（如展开/收起大图预览）时重置历史耗时基线，以满清状态重新评估负载
+  if (
+    isAuto &&
+    !orbit.dragging.value &&
+    lastBaseWidth > 0 &&
+    (Math.abs(base.width - lastBaseWidth) > 96 || Math.abs(base.height - lastBaseHeight) > 96)
+  ) {
+    clearSettleTimer()
+    adaptive.reset(false)
+  }
+  lastBaseWidth = base.width
+  lastBaseHeight = base.height
+
+  let width = base.width
+  let height = base.height
+  let scale = 1
+  let reason: PreviewResolutionMetrics['reason'] = 'fixed'
+
+  if (isAuto) {
+    const scaled = applyDynamicResolutionScale(base.width, base.height, adaptive.scale)
+    width = scaled.width
+    height = scaled.height
+    scale = scaled.appliedScale
+    reason = scale < 0.999 ? adaptive.reason : 'viewport'
+  }
+
   gpu!.attachMain(canvasEl.value, width, height, props.mode, orbit.yaw.value, {
     pitch: orbit.pitch.value,
     zoom: orbit.zoom.value,
     exposure: props.exposure,
     envIntensity: props.envIntensity,
+    interactive,
+  })
+
+  reportMetrics({
+    width,
+    height,
+    baseWidth: base.width,
+    baseHeight: base.height,
+    cssWidth: Math.round(cssWidth),
+    cssHeight: Math.round(cssHeight),
+    dpr,
+    ssaaRatio: base.ssaaRatio * scale,
+    scale,
+    isScaledDown: isAuto && scale < 0.999,
+    reason,
   })
 }
 
-watch([() => props.mode, () => props.resolution, () => props.exposure, () => props.envIntensity], syncSurface)
+function handleDprChange(): void {
+  watchDpr()
+  syncSurface(false)
+}
+
+function watchDpr(): void {
+  dprMedia?.removeEventListener('change', handleDprChange)
+  dprMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+  dprMedia.addEventListener('change', handleDprChange)
+}
+
+watch(
+  () => props.resolution,
+  () => {
+    clearSettleTimer()
+    adaptive.reset(false)
+    syncSurface(false)
+  },
+)
+
+watch(
+  () => props.playing,
+  isPlaying => {
+    if (!isPlaying && props.resolution === ADAPTIVE_RESOLUTION_VALUE && adaptive.isScaledDown && !orbit.dragging.value) {
+      scheduleSettle(60)
+    }
+  },
+)
+
+watch([() => props.mode, () => props.exposure, () => props.envIntensity], () => syncSurface(false))
 
 onMounted(() => {
-  observer = new ResizeObserver(syncSurface)
+  observer = new ResizeObserver(() => syncSurface(false))
   if (frame.value) observer.observe(frame.value)
-  syncSurface()
+  watchDpr()
+
+  unsubMainFrame = gpu.onMainFrame(frameMetrics => {
+    if (props.resolution !== ADAPTIVE_RESOLUTION_VALUE) return
+    const changed = adaptive.recordFrame({
+      now: frameMetrics.timestamp,
+      cpuMs: frameMetrics.cpuMs,
+      rafDelayMs: frameMetrics.rafDelayMs,
+      workMs: frameMetrics.workMs,
+      intervalMs: frameMetrics.intervalMs,
+      reason: frameMetrics.reason,
+      programSwitched: frameMetrics.programSwitched,
+      playing: props.playing,
+    })
+    if (changed) {
+      syncSurface(false)
+    }
+    if (adaptive.isScaledDown) {
+      if (!orbit.dragging.value && (!props.playing || adaptive.reason === 'interactive')) {
+        scheduleSettle()
+      }
+    } else if (!orbit.dragging.value && frameMetrics.reason === 'interactive') {
+      // 参数滑块等非指针轨道交互结束后及时释放单向锁，恢复后续动画期自适应能力
+      scheduleSettle()
+    }
+  })
+
+  syncSurface(false)
 })
 
 onBeforeUnmount(() => {
+  clearSettleTimer()
+  dprMedia?.removeEventListener('change', handleDprChange)
+  dprMedia = null
+  unsubMainFrame?.()
+  unsubMainFrame = null
   observer?.disconnect()
   gpu.detachMain(canvasEl.value)
 })

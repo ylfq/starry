@@ -53,6 +53,25 @@ function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 /** 动画播放期间标量读数 GPU→CPU 回读最小时间间隔（10Hz，显著减少管线同步等待）。 */
 const ANIMATED_READOUT_INTERVAL_MS = 100
 
+/** 主预览单帧绘制的触发来源分类。 */
+export type MainDrawReason = 'animation' | 'interactive' | 'static'
+
+/** 主预览单帧渲染耗时与尺寸遥测数据（供自适应分辨率控制器消费）。 */
+export interface MainFrameMetrics {
+  readonly timestamp: number
+  readonly cpuMs: number
+  /** 请求 `requestAnimationFrame` 到实际进入渲染回调的调度等待时长（ms，不受稀疏输入间隔干扰）。 */
+  readonly rafDelayMs: number
+  /** 真实估算 GPU/CPU 渲染耗时；当上一帧 WebGPU 队列探针仍在等待完成时为 `null` 以避免低估。 */
+  readonly workMs: number | null
+  /** 仅在连续动画播放帧间有效；交互/静态按需重绘时恒为 `null`，避免把慢速拖动或滚轮间隔误判为卡顿。 */
+  readonly intervalMs: number | null
+  readonly reason: MainDrawReason
+  readonly width: number
+  readonly height: number
+  readonly programSwitched: boolean
+}
+
 /** 工作室全局 GPU 渲染与回读调度服务。 */
 export class GPUService {
   readonly ctx = new GPUContext()
@@ -93,6 +112,12 @@ export class GPUService {
   private storeNeedsSync = false
   private readoutsDirty = false
   private lastAnimatedReadoutMs = 0
+  private mainDirtyFromAnimation = false
+  private mainDirtyFromInteraction = false
+  private lastAnimDrawMs = 0
+  private wakeScheduledAt = 0
+  private mainGpuProbeInFlight = false
+  private readonly mainFrameListeners = new Set<(metrics: MainFrameMetrics) => void>()
   private rafId = 0
   private disposed = false
 
@@ -117,6 +142,11 @@ export class GPUService {
       this.lastReadoutKey = ''
       this.storeNeedsSync = true
       this.readoutsDirty = true
+      this.mainDirtyFromAnimation = false
+      this.mainDirtyFromInteraction = false
+      this.lastAnimDrawMs = 0
+      this.wakeScheduledAt = 0
+      this.mainGpuProbeInFlight = false
       this.surfaces.syncCompilingSet(this.programs)
       this.wake()
     })
@@ -199,6 +229,7 @@ export class GPUService {
     if (this.surfaces.main) {
       this.surfaces.main.envIntensity = clamped
       this.surfaces.main.dirty = true
+      this.mainDirtyFromInteraction = true
       shouldWake = true
     }
 
@@ -248,7 +279,7 @@ export class GPUService {
       uniforms: (uniforms ?? []).map(cloneMaterialUniformDef),
       attributes: (attributes ?? []).map(cloneMaterialAttributeDef),
     }
-    let shouldWake = this.markAffectedDirty(this.syncMaterialUniformNodes())
+    let shouldWake = this.markAffectedDirty(this.syncMaterialUniformNodes(), true)
 
     const nextStamp = materialDefsStructuralStamp(this.materialDefs)
     if (nextStamp !== this.materialDefsStamp) {
@@ -282,7 +313,7 @@ export class GPUService {
     this.aggregates = (aggregates ?? []).map(cloneAggregateDef)
     const activeChanged = this.activeAggregateId !== activeAggregateId
     this.activeAggregateId = activeAggregateId
-    let shouldWake = this.markAffectedDirty(this.syncAggregateNodes())
+    let shouldWake = this.markAffectedDirty(this.syncAggregateNodes(), true)
 
     const nextStamp = `${activeAggregateId ?? ''}|${aggregateDefsStructuralStamp(this.aggregates, activeAggregateId)}`
     if (nextStamp !== this.aggregatesStamp || activeChanged) {
@@ -362,14 +393,21 @@ export class GPUService {
   }
 
   /** 根据发生参数变动的节点集合，沿着有向边向下游传播脏标记。 */
-  private markAffectedDirty(changedNodes: ReadonlySet<string>): boolean {
+  private markAffectedDirty(changedNodes: ReadonlySet<string>, interactive = false): boolean {
     if (changedNodes.size === 0) return false
     const affected = affectedDescendants(this.index, changedNodes)
-    let shouldWake = this.surfaces.markAffectedDirty(affected, this.outputNode()?.id)
+    const outputId = this.outputNode()?.id
+    let shouldWake = this.surfaces.markAffectedDirty(affected, outputId)
     const vertId = this.vertexOutputNode()?.id
+    const hitMain = Boolean(
+      this.surfaces.main && ((outputId && affected.has(outputId)) || (vertId && affected.has(vertId))),
+    )
     if (this.surfaces.main && vertId && affected.has(vertId)) {
       this.surfaces.main.dirty = true
       shouldWake = true
+    }
+    if (interactive && hitMain) {
+      this.mainDirtyFromInteraction = true
     }
     if (this.readoutPlan.items.some(it => affected.has(it.nodeId))) {
       this.readoutsDirty = true
@@ -416,7 +454,7 @@ export class GPUService {
     }
     let shouldWake = this.refreshProgramKeys()
     const changed = this.store.sync(this.graph, this.index.nodes)
-    if (this.markAffectedDirty(changed)) shouldWake = true
+    if (this.markAffectedDirty(changed, true)) shouldWake = true
     if (shouldWake) {
       this.surfaces.syncCompilingSet(this.programs)
       this.wake()
@@ -429,6 +467,9 @@ export class GPUService {
     const delta = Math.abs(seconds - this.seconds)
     this.seconds = seconds
     let anyDirty = this.surfaces.markAnimatedDirty()
+    if (this.surfaces.main?.animated) {
+      this.mainDirtyFromAnimation = true
+    }
     if (this.readoutPlan.hasAnimatedReadout) {
       const now = performance.now()
       const isJump = delta >= 0.25 || seconds === 0
@@ -461,6 +502,20 @@ export class GPUService {
     }
   }
 
+  /** 订阅主预览帧渲染耗时与尺寸遥测回调（返回取消订阅函数）。 */
+  onMainFrame(listener: (metrics: MainFrameMetrics) => void): () => void {
+    this.mainFrameListeners.add(listener)
+    return () => {
+      this.mainFrameListeners.delete(listener)
+    }
+  }
+
+  private emitMainFrameMetrics(metrics: MainFrameMetrics): void {
+    for (const listener of this.mainFrameListeners) {
+      listener(metrics)
+    }
+  }
+
   /** 挂载材质主预览画布。 */
   attachMain(
     canvas: HTMLCanvasElement,
@@ -473,6 +528,7 @@ export class GPUService {
     if (
       this.surfaces.attachMain(canvas, width, height, mode, yaw, this.mainProgramKey(), this.isMainAnimated(), view)
     ) {
+      if (view?.interactive) this.mainDirtyFromInteraction = true
       this.wake()
     }
   }
@@ -480,6 +536,7 @@ export class GPUService {
   /** 更新主预览画布尺寸、几何体模式、轨道姿态或照明环境。 */
   configureMain(width: number, height: number, mode: PreviewMode, yaw: number, view?: MainViewConfig): void {
     if (this.surfaces.configureMain(width, height, mode, yaw, view)) {
+      if (view?.interactive) this.mainDirtyFromInteraction = true
       this.wake()
     }
   }
@@ -487,6 +544,13 @@ export class GPUService {
   /** 卸载材质主预览画布。 */
   detachMain(canvas?: HTMLCanvasElement): void {
     this.surfaces.detachMain(canvas)
+    if (!this.surfaces.main) {
+      this.mainDirtyFromAnimation = false
+      this.mainDirtyFromInteraction = false
+      this.lastAnimDrawMs = 0
+      this.wakeScheduledAt = 0
+      this.mainGpuProbeInFlight = false
+    }
   }
 
   /** 挂载节点缩略图画布。 */
@@ -606,6 +670,7 @@ export class GPUService {
   /** 按需注册单次动画帧回调（不空转）。 */
   private wake(): void {
     if (this.disposed || this.rafId || this.ctx.status.value !== 'ready') return
+    this.wakeScheduledAt = performance.now()
     this.rafId = window.requestAnimationFrame(() => {
       this.rafId = 0
       this.tick()
@@ -615,6 +680,10 @@ export class GPUService {
   /** 单帧调度：按 主预览(0) → 选中缩略图(1) → 可见缩略图(2) → 数值读数 的顺序执行绘制与预编译。 */
   private tick(): void {
     if (this.disposed || this.ctx.status.value !== 'ready') return
+
+    const tickStart = performance.now()
+    const rafDelayMs = this.wakeScheduledAt > 0 ? Math.max(0, tickStart - this.wakeScheduledAt) : 0
+    this.wakeScheduledAt = 0
 
     if (this.storeNeedsSync) {
       this.storeNeedsSync = false
@@ -639,6 +708,16 @@ export class GPUService {
         this.buildMainProgram(snapshotIndex, outId, channel, mainKey),
       )
       if (ready) {
+        const reason: MainDrawReason = this.mainDirtyFromInteraction
+          ? 'interactive'
+          : this.mainDirtyFromAnimation
+            ? 'animation'
+            : 'static'
+        this.mainDirtyFromInteraction = false
+        this.mainDirtyFromAnimation = false
+
+        const programSwitched = main.activeProgramKey !== mainKey
+        const drawStart = performance.now()
         if (ready.sphere) ready.sphere.value = main.mode !== 'plane' ? 1 : 0
         this.ctx.drawSurface(main.target, main.width, main.height, ready.material, main.mode, main.yaw, {
           pitch: main.pitch,
@@ -647,8 +726,63 @@ export class GPUService {
           envIntensity: main.envIntensity,
           pbrScene: ready.pbrScene,
         })
+        const drawEnd = performance.now()
+        const cpuMs = drawEnd - drawStart
+        // 仅在连续动画播放时统计相邻帧间隔；交互与静态按需绘制受用户输入节奏决定，不作为帧率依据
+        const intervalMs =
+          reason === 'animation' && this.lastAnimDrawMs > 0 && drawEnd - this.lastAnimDrawMs < 500
+            ? drawEnd - this.lastAnimDrawMs
+            : null
+        if (reason === 'animation') {
+          this.lastAnimDrawMs = drawEnd
+        } else {
+          this.lastAnimDrawMs = 0
+        }
         main.activeProgramKey = mainKey
         main.dirty = false
+
+        if (this.mainFrameListeners.size > 0) {
+          const width = main.width
+          const height = main.height
+          const gpuDone = !this.mainGpuProbeInFlight ? this.ctx.onQueueSubmittedWorkDone() : null
+          if (gpuDone) {
+            this.mainGpuProbeInFlight = true
+            const probeEpoch = this.ctx.epoch
+            void gpuDone
+              .then(() => {
+                this.mainGpuProbeInFlight = false
+                if (this.disposed || this.ctx.epoch !== probeEpoch) return
+                const finishNow = performance.now()
+                this.emitMainFrameMetrics({
+                  timestamp: finishNow,
+                  cpuMs,
+                  rafDelayMs,
+                  workMs: Math.max(cpuMs, finishNow - drawStart),
+                  intervalMs,
+                  reason,
+                  width,
+                  height,
+                  programSwitched,
+                })
+              })
+              .catch(() => {
+                this.mainGpuProbeInFlight = false
+              })
+          } else {
+            this.emitMainFrameMetrics({
+              timestamp: drawEnd,
+              cpuMs,
+              rafDelayMs,
+              // 若上一帧 WebGPU 队列完成探针仍在飞行，仅透传 CPU/rAF 调度耗时避免稀释负载均值
+              workMs: this.mainGpuProbeInFlight ? null : cpuMs,
+              intervalMs,
+              reason,
+              width,
+              height,
+              programSwitched,
+            })
+          }
+        }
       }
     }
 
@@ -697,6 +831,7 @@ export class GPUService {
       this.rafId = 0
     }
     this.surfaces.disposeAll()
+    this.mainFrameListeners.clear()
     this.programs.clear()
     this.readoutKernel.dispose()
     this.assets.dispose()

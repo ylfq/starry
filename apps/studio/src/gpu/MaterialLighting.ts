@@ -13,8 +13,6 @@ import {
   cameraViewMatrix,
   cameraWorldMatrix,
   clamp,
-  dFdx,
-  dFdy,
   exp2,
   faceDirection,
   float,
@@ -53,6 +51,10 @@ import {
   brdfSheen,
   buildAnisotropyFrame,
   computeMultiscattering,
+  dpdxFineFloat,
+  dpdxFineVec3,
+  dpdyFineFloat,
+  dpdyFineVec3,
   environmentBrdf,
   eonDirectionalAlbedo,
   evalThreeIridescence,
@@ -98,11 +100,11 @@ function perturbBumpView(
 ): Node<'vec3'> {
   const h = floatOf(heightNode)
   const scale = floatOf(bumpScaleNode)
-  const dHx = dFdx(h).mul(scale)
-  const dHy = dFdy(h).mul(scale)
+  const dHx = dpdxFineFloat(h).mul(scale)
+  const dHy = dpdyFineFloat(h).mul(scale)
 
-  const vSigmaX = dFdx(surfPos).normalize()
-  const vSigmaY = dFdy(surfPos).normalize()
+  const vSigmaX = dpdxFineVec3(surfPos).normalize()
+  const vSigmaY = dpdyFineVec3(surfPos).normalize()
   const vN = baseNormal.normalize()
 
   const r1 = vSigmaY.cross(vN)
@@ -368,7 +370,13 @@ export function evaluateMaterialShade(
   // ── 5 & 6. MeshStandardMaterial & MeshPhysicalMaterial (`PhysicalLightingModel.js`) ──
   else {
     const metalness = clamp(floatOf(spec.metallic), 0.0, 1.0)
-    const roughness = getThreeRoughness(clamp(floatOf(spec.roughness), 0.0, 1.0), !isThumb, geomNormalView)
+    const hasPerturbedNormal = Boolean(spec.normal || spec.height)
+    const roughness = getThreeRoughness(
+      clamp(floatOf(spec.roughness), 0.0, 1.0),
+      !isThumb,
+      geomNormalView,
+      hasPerturbedNormal ? nView : undefined,
+    )
     const diffuseContribution = diffuseColor.mul(metalness.oneMinus())
 
     // MeshStandardNodeMaterial.setupSpecular vs MeshPhysicalNodeMaterial.setupSpecular
@@ -430,12 +438,17 @@ export function evaluateMaterialShade(
     let ccNormalView: Node<'vec3'> = nView
     if (isPhys && spec.clearcoat) {
       clearcoatWeight = clamp(floatOf(spec.clearcoat), 0.0, 1.0)
-      const ccRoughRaw = spec.clearcoatRoughness ? clamp(floatOf(spec.clearcoatRoughness), 0.0, 1.0) : float(0.0)
-      clearcoatRoughness = getThreeRoughness(ccRoughRaw, !isThumb, geomNormalView)
       if (spec.clearcoatNormal) {
         const ccScale = spec.clearcoatNormalScale ? floatOf(spec.clearcoatNormalScale) : float(1.0)
         ccNormalView = applyTangentNormal(spec.clearcoatNormal, ccScale, geomNormalView, sphereFrame)
       }
+      const ccRoughRaw = spec.clearcoatRoughness ? clamp(floatOf(spec.clearcoatRoughness), 0.0, 1.0) : float(0.0)
+      clearcoatRoughness = getThreeRoughness(
+        ccRoughRaw,
+        !isThumb,
+        geomNormalView,
+        spec.clearcoatNormal || hasPerturbedNormal ? ccNormalView : undefined,
+      )
     }
 
     // Sheen (MeshPhysicalNodeMaterial lines 455-463: `sheen = sheenColor * sheenWeight`)

@@ -44,6 +44,7 @@ import {
   V_GGX_SmithCorrelated_Anisotropic,
   vec2,
   vec3,
+  wgslFn,
 } from 'three/tsl'
 import type { Node } from 'three/webgpu'
 
@@ -51,8 +52,38 @@ const EPS = 1e-6
 const PI = Math.PI
 const RECIPROCAL_PI = 1 / Math.PI
 
+const floatOf = float as unknown as (v: Node | number) => Node<'float'>
 const selectVec2 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec2'>
 const selectVec3 = select as unknown as (c: Node, t: Node, f: Node) => Node<'vec3'>
+
+const wgslDpdxFine = wgslFn<{ v: Node }>('fn starry_dpdx_fine(v: f32) -> f32 { return dpdxFine(v); }')
+const wgslDpdyFine = wgslFn<{ v: Node }>('fn starry_dpdy_fine(v: f32) -> f32 { return dpdyFine(v); }')
+const wgslDpdxFineVec3 = wgslFn<{ v: Node }>(
+  'fn starry_dpdx_fine3(v: vec3<f32>) -> vec3<f32> { return dpdxFine(v); }',
+)
+const wgslDpdyFineVec3 = wgslFn<{ v: Node }>(
+  'fn starry_dpdy_fine3(v: vec3<f32>) -> vec3<f32> { return dpdyFine(v); }',
+)
+
+/** 单像素细粒度水平屏幕偏导（WGSL `dpdxFine`，消除默认 `dpdx` 在 2×2 像素块上的阶梯锯齿）。 */
+export function dpdxFineFloat(v: Node): Node<'float'> {
+  return wgslDpdxFine({ v: floatOf(v) }) as unknown as Node<'float'>
+}
+
+/** 单像素细粒度垂直屏幕偏导（WGSL `dpdyFine`，消除默认 `dpdy` 在 2×2 像素块上的阶梯锯齿）。 */
+export function dpdyFineFloat(v: Node): Node<'float'> {
+  return wgslDpdyFine({ v: floatOf(v) }) as unknown as Node<'float'>
+}
+
+/** 单像素细粒度三维向量水平屏幕偏导（WGSL `dpdxFine`）。 */
+export function dpdxFineVec3(v: Node<'vec3'>): Node<'vec3'> {
+  return wgslDpdxFineVec3({ v }) as unknown as Node<'vec3'>
+}
+
+/** 单像素细粒度三维向量垂直屏幕偏导（WGSL `dpdyFine`）。 */
+export function dpdyFineVec3(v: Node<'vec3'>): Node<'vec3'> {
+  return wgslDpdyFineVec3({ v }) as unknown as Node<'vec3'>
+}
 const selectFloat = select as unknown as (c: Node, t: Node, f: Node) => Node<'float'>
 const matCol = element as unknown as (m: Node, idx: Node) => Node<'vec4'>
 const schlickToF0Native = Schlick_to_F0 as unknown as (args: {
@@ -80,12 +111,13 @@ export function environmentBrdf(
   return specularColor.mul(preSampledDfg.x).add(vec3(specularF90).mul(preSampledDfg.y))
 }
 
-// ── 2. 粗糙度几何抗锯齿 (getGeometryRoughness.js + getRoughness.js，带 2D 缩略图安全门控) ──
+// ── 2. 粗糙度几何与着色法线高光抗锯齿 (getGeometryRoughness + Tokuyoshi/Kaplanyan Specular AA) ──
 
 export function getThreeRoughness(
   roughnessInput: Node<'float'>,
   is3DFragment: boolean,
   geomNormalView?: Node<'vec3'>,
+  shadingNormalView?: Node<'vec3'>,
 ): Node<'float'> {
   if (!is3DFragment) {
     return clamp(roughnessInput.max(0.045), 0.045, 1.0)
@@ -93,7 +125,16 @@ export function getThreeRoughness(
   const refNormal = geomNormalView ?? normalViewGeometry
   const dxy = max(abs(dFdx(refNormal)), abs(dFdy(refNormal)))
   const geometryRoughness = max(max(dxy.x, dxy.y), dxy.z)
-  return min(roughnessInput.max(0.045).add(geometryRoughness), 1.0)
+  let effective = min(roughnessInput.max(0.045).add(geometryRoughness), 1.0)
+
+  // 对法线/凹凸贴图扰动后的着色法线执行屏幕空间方差滤波，抑制高频棱边金属高光锯齿且不钝化平坦表面
+  if (shadingNormalView) {
+    const dnX = wgslDpdxFineVec3({ v: shadingNormalView }) as unknown as Node<'vec3'>
+    const dnY = wgslDpdyFineVec3({ v: shadingNormalView }) as unknown as Node<'vec3'>
+    const variance = min(dnX.dot(dnX).add(dnY.dot(dnY)).mul(0.25), 0.18)
+    effective = clamp(sqrt(effective.mul(effective).add(variance)), 0.045, 1.0)
+  }
+  return effective
 }
 
 // ── 3. 直接复用 `three/tsl` 原生 `F_Schlick`、`Schlick_to_F0`、`BRDF_Lambert`、`BRDF_EON` ──
