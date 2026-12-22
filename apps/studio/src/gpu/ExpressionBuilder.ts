@@ -535,9 +535,9 @@ function buildTextureSample(
   const nrm = sphereFrame ? sphereFrame.normal : normalWorld
   const pos = sphereFrame ? sphereFrame.position : positionWorld
   const an = abs(nrm)
-  const wx = pow(an.x, float(4))
-  const wy = pow(an.y, float(4))
-  const wz = pow(an.z, float(4))
+  const wx = pow(an.x.max(0.0001), float(4))
+  const wy = pow(an.y.max(0.0001), float(4))
+  const wz = pow(an.z.max(0.0001), float(4))
   const wSum = wx.add(wy).add(wz).max(0.0001)
   const bx = wx.div(wSum)
   const by = wy.div(wSum)

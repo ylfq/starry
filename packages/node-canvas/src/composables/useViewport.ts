@@ -381,11 +381,15 @@ export function useViewport<TNode extends BaseGraphNode>(
 
   onMounted(() => {
     if (surface.value) {
+      let hasInitialFit = false
       observer = new ResizeObserver(entries => {
         const rect = entries[0]?.contentRect
         if (!rect?.width || !rect.height) return
         bounds.value = { width: rect.width, height: rect.height }
-        fit(false)
+        if (!hasInitialFit) {
+          hasInitialFit = true
+          fit(false)
+        }
       })
       observer.observe(surface.value)
     }

@@ -576,16 +576,23 @@ function serializeParamValue(value: unknown): string {
   return String(value)
 }
 
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i
+
 /**
  * 计算单个自定义节点及其完整内部子图的结构指纹（用于 GPU ProgramCache 与 ReadoutKernel 缓存键）：
  * - `includeParams = true`（已固化/被外层调用时）：包含所有内部节点参数值，因为这些参数在调用期已内联为编译期常量；
- * - `includeParams = false`（正在画布中直接编辑时）：仅保留编译期字符串/布尔开关，确保拖动内部节点滑块时走 `UniformStore` 零重编译。
+ * - `includeParams = false`（正在画布中直接编辑时）：仅保留非颜色的编译期字符串/布尔开关，确保拖动内部节点滑块与拾色器时走 `UniformStore` 零重编译；
+ * - 内置 `memo` 缓存避免菱形嵌套聚合节点造成指数级指纹膨胀。
  */
 export function aggregateFullStructuralStamp(
   def: AggregateNodeDef,
   includeParams = true,
   visited: Set<string> = new Set(),
+  memo: Map<string, string> = new Map(),
 ): string {
+  const memoKey = `${includeParams ? '1' : '0'}:${def.id}`
+  const cached = memo.get(memoKey)
+  if (cached !== undefined) return cached
   if (visited.has(def.id)) return `cycle:${def.id}`
   visited.add(def.id)
   const ins = def.inputs.map(p => `${p.key}:${p.type}:${p.previewSource ?? 'default'}`).join(',')
@@ -596,10 +603,15 @@ export function aggregateFullStructuralStamp(
       if (isAggregateKind(n.kind)) {
         const sub = getAggregateDef(aggregateIdFromKind(n.kind))
         // 嵌套子自定义节点在任意场景下都是已固化调用，始终包含其全部内部常量参数
-        extra = sub ? `{${aggregateFullStructuralStamp(sub, true, new Set(visited))}}` : '{missing}'
+        extra = sub ? `{${aggregateFullStructuralStamp(sub, true, new Set(visited), memo)}}` : '{missing}'
       }
       const paramEntries = Object.entries(n.params)
-        .filter(([, v]) => (includeParams ? v !== undefined : typeof v === 'string' || typeof v === 'boolean'))
+        .filter(([, v]) => {
+          if (includeParams) return v !== undefined
+          if (typeof v === 'boolean') return true
+          // 拾色器十六进制颜色值在编辑期通过 UniformStore 实时更新，不计入编译期结构指纹
+          return typeof v === 'string' && !HEX_COLOR_RE.test(v)
+        })
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([k, v]) => `${k}=${serializeParamValue(v)}`)
         .join(';')
@@ -611,17 +623,20 @@ export function aggregateFullStructuralStamp(
     .map(e => `${e.from}.${e.output ?? ''}->${e.to}.${e.input}`)
     .sort()
     .join('|')
-  return `AGG(${def.id}|I[${ins}]|O[${outs}]|N[${nodesStr}]|E[${edgesStr}])`
+  const result = `AGG(${def.id}|I[${ins}]|O[${outs}]|N[${nodesStr}]|E[${edgesStr}])`
+  memo.set(memoKey, result)
+  return result
 }
 
-/** 计算一组自定义节点定义的整体编译期指纹（对正在直接编辑的活动自定义节点排除其自身实时滑块数值）。 */
+/** 计算一组自定义节点定义的整体编译期指纹（对正在直接编辑的活动自定义节点排除其自身实时滑块与颜色值）。 */
 export function aggregateDefsStructuralStamp(
   aggregates: readonly AggregateNodeDef[] | undefined,
   activeAggregateId?: string | null,
 ): string {
   if (!aggregates || aggregates.length === 0) return ''
+  const memo = new Map<string, string>()
   return aggregates
-    .map(a => aggregateFullStructuralStamp(a, a.id !== activeAggregateId))
+    .map(a => aggregateFullStructuralStamp(a, a.id !== activeAggregateId, new Set(), memo))
     .join('##')
 }
 
@@ -783,7 +798,12 @@ let activeEditorInterface: {
 
 const defaultAnchorOutputDef = buildAggregateOutputDefinition()
 
-const aggregateScopeStack: Map<string, RegisteredAggregate>[] = []
+interface AggregateScopeLayer {
+  readonly map: Map<string, RegisteredAggregate>
+  readonly isolated: boolean
+}
+
+const aggregateScopeStack: AggregateScopeLayer[] = []
 const interfaceScopeStack: { def: AggregateNodeDef; outputDef: NodeDefinition }[] = []
 
 let registryVersion = 0
@@ -861,10 +881,9 @@ export function withAggregateInterface<R>(def: AggregateNodeDef, fn: () => R): R
   }
 }
 
-/** 在同步回调函数内临时叠加一组聚合节点定义（供 Showcase 案例池、导入校验与离线导出隔离使用）。 */
-export function withScopedAggregates<R>(aggregates: readonly AggregateNodeDef[] | undefined, fn: () => R): R {
-  if (!aggregates || aggregates.length === 0) return fn()
+function buildAggregateScopeMap(aggregates: readonly AggregateNodeDef[] | undefined): Map<string, RegisteredAggregate> {
   const layer = new Map<string, RegisteredAggregate>()
+  if (!aggregates) return layer
   for (const def of aggregates) {
     layer.set(def.id, {
       def,
@@ -872,7 +891,27 @@ export function withScopedAggregates<R>(aggregates: readonly AggregateNodeDef[] 
       stamp: aggregateInterfaceStamp(def),
     })
   }
-  aggregateScopeStack.push(layer)
+  return layer
+}
+
+/** 在同步回调函数内临时叠加一组聚合节点定义（供 Showcase 案例池与离线导出使用；未命中时允许回退至外层注册表）。 */
+export function withScopedAggregates<R>(aggregates: readonly AggregateNodeDef[] | undefined, fn: () => R): R {
+  if (!aggregates || aggregates.length === 0) return fn()
+  aggregateScopeStack.push({ map: buildAggregateScopeMap(aggregates), isolated: false })
+  try {
+    return fn()
+  } finally {
+    aggregateScopeStack.pop()
+  }
+}
+
+/**
+ * 在完全隔离的作用域内执行同步回调（供文档导入与反序列化严格校验使用）。
+ * 作用域内仅允许解析当前文档自身声明的 `aggregates`，绝不穿透读取全局编辑器或个人本地聚合库，
+ * 确保缺失自定义节点定义的外部/不兼容文档不会误通过校验。
+ */
+export function withIsolatedAggregates<R>(aggregates: readonly AggregateNodeDef[] | undefined, fn: () => R): R {
+  aggregateScopeStack.push({ map: buildAggregateScopeMap(aggregates), isolated: true })
   try {
     return fn()
   } finally {
@@ -883,8 +922,10 @@ export function withScopedAggregates<R>(aggregates: readonly AggregateNodeDef[] 
 /** 按聚合定义 ID 查询当前作用域或全局注册表中的 `AggregateNodeDef`。 */
 export function getAggregateDef(id: string): AggregateNodeDef | undefined {
   for (let i = aggregateScopeStack.length - 1; i >= 0; i--) {
-    const hit = aggregateScopeStack[i]!.get(id)
+    const layer = aggregateScopeStack[i]!
+    const hit = layer.map.get(id)
     if (hit) return hit.def
+    if (layer.isolated) return undefined
   }
   return activeAggregateMap.get(id)?.def
 }
@@ -897,8 +938,10 @@ export function resolveDynamicAggregateNodeDef(kind: string): NodeDefinition | u
   if (!isAggregateKind(kind)) return undefined
   const id = aggregateIdFromKind(kind)
   for (let i = aggregateScopeStack.length - 1; i >= 0; i--) {
-    const hit = aggregateScopeStack[i]!.get(id)
+    const layer = aggregateScopeStack[i]!
+    const hit = layer.map.get(id)
     if (hit) return hit.nodeDef
+    if (layer.isolated) return undefined
   }
   return activeAggregateMap.get(id)?.nodeDef
 }

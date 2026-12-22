@@ -117,18 +117,29 @@ export async function renderGraphPixels(
   })
 
   const previousSeconds = store.seconds.value
+  let secondsRestored = false
   try {
     store.sync(resolvedGraph, index.nodes)
     store.syncMaterialUniforms(options?.materialDefs?.uniforms)
     store.syncAggregateInputs(options?.activeAggregate)
     store.seconds.value = seconds
     ctx.renderToTarget(material, rt, options?.envIntensity)
+    store.seconds.value = previousSeconds
+    secondsRestored = true
     const raw = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, w, h)
     return new Uint8ClampedArray(raw.buffer, raw.byteOffset, w * h * 4)
   } finally {
-    store.seconds.value = previousSeconds
-    rt.dispose()
-    material.dispose()
+    if (!secondsRestored) store.seconds.value = previousSeconds
+    try {
+      rt.dispose()
+    } catch {
+      /* 忽略设备丢失时的 RenderTarget 释放异常 */
+    }
+    try {
+      material.dispose()
+    } catch {
+      /* 忽略材质释放异常 */
+    }
     store.release(usedUniforms)
   }
 }
@@ -342,35 +353,55 @@ export async function exportMrtArchiveZip(
   const targetManifest: Record<string, { index: number; file: string; encoding: string; connected: boolean }> = {}
 
   const previousSeconds = store.seconds.value
+  let secondsRestored = false
+  const rawAttachments: { spec: MrtBakeTargetSpec; index: number; pixels: Uint8ClampedArray }[] = []
   try {
     store.sync(resolvedGraph, index.nodes)
     store.syncMaterialUniforms(options?.materialDefs?.uniforms)
     store.seconds.value = seconds
-    // 单次 WebGPU 多渲染目标 Pass 同时写出全部 MRT 附件
+    // 单次 WebGPU 多渲染目标 Pass 同时写出全部 MRT 附件，随后立即恢复时钟避免与实时播放竞态
     ctx.renderToTarget(material, rt, options?.envIntensity)
+    store.seconds.value = previousSeconds
+    secondsRestored = true
 
+    // 先完成全部 GPU 回读，以便在耗时的 PNG 编码前立即释放多附件 RenderTarget 显存
     for (let i = 0; i < targetsToBake.length; i++) {
       const spec = targetsToBake[i]!
       const raw = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, w, h, i)
-      const pixels = new Uint8ClampedArray(raw.buffer, raw.byteOffset, w * h * 4)
-      const pngBlob = await encodePixelsToPngBlob(pixels, w, h)
-      const fileName = `${stem}_${spec.suffix}.png`
-      targetManifest[spec.portKey] = {
+      rawAttachments.push({
+        spec,
         index: i,
-        file: fileName,
-        encoding: spec.space,
-        connected: connected.has(spec.portKey),
-      }
-      files.push({
-        name: fileName,
-        data: new Uint8Array(await pngBlob.arrayBuffer()),
+        pixels: new Uint8ClampedArray(raw.buffer, raw.byteOffset, w * h * 4).slice(),
       })
     }
   } finally {
-    store.seconds.value = previousSeconds
-    rt.dispose()
-    material.dispose()
+    if (!secondsRestored) store.seconds.value = previousSeconds
+    try {
+      rt.dispose()
+    } catch {
+      /* 忽略设备丢失时的多附件 RenderTarget 释放异常 */
+    }
+    try {
+      material.dispose()
+    } catch {
+      /* 忽略材质释放异常 */
+    }
     store.release(usedUniforms)
+  }
+
+  for (const item of rawAttachments) {
+    const pngBlob = await encodePixelsToPngBlob(item.pixels, w, h)
+    const fileName = `${stem}_${item.spec.suffix}.png`
+    targetManifest[item.spec.portKey] = {
+      index: item.index,
+      file: fileName,
+      encoding: item.spec.space,
+      connected: connected.has(item.spec.portKey),
+    }
+    files.push({
+      name: fileName,
+      data: new Uint8Array(await pngBlob.arrayBuffer()),
+    })
   }
 
   const manifest = {

@@ -123,7 +123,9 @@ export class ShowcaseProgramPool {
         this.syncState()
       }
     } finally {
-      this.compiling.delete(caseId)
+      if (this.ctx.epoch === startEpoch) {
+        this.compiling.delete(caseId)
+      }
       this.pump()
     }
   }

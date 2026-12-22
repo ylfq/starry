@@ -25,24 +25,42 @@ interface PendingJob {
 }
 
 const MAX_PROGRAMS = 64
-const MAX_CONCURRENT = 2
+const MAX_CONCURRENT = 1
 
-/** 按优先级调度并发预编译与 LRU 淘汰的着色器程序缓存。 */
+/** 按优先级调度异步预编译与 LRU 淘汰的着色器程序缓存。 */
 export class ProgramCache {
   private readonly ready = new Map<string, CompiledProgram>()
   private readonly queued = new Map<string, PendingJob>()
   private readonly inFlight = new Set<string>()
+  private readonly failedKeys = new Set<string>()
   private readonly ctx: GPUContext
   private readonly store: UniformStore
   private readonly onReady: (fullKey: string) => void
+  private readonly onFailed: ((fullKey: string) => void) | undefined
+  private readonly getPinnedKeys: (() => ReadonlySet<string>) | undefined
   /** 清空代次；防止清空前启动的编译任务在完成后污染新缓存。 */
   private generation = 0
   private pumpTimer = 0
 
-  constructor(ctx: GPUContext, store: UniformStore, onReady: (fullKey: string) => void) {
+  constructor(
+    ctx: GPUContext,
+    store: UniformStore,
+    onReady: (fullKey: string) => void,
+    options?: {
+      onFailed?: (fullKey: string) => void
+      getPinnedKeys?: () => ReadonlySet<string>
+    },
+  ) {
     this.ctx = ctx
     this.store = store
     this.onReady = onReady
+    this.onFailed = options?.onFailed
+    this.getPinnedKeys = options?.getPinnedKeys
+  }
+
+  /** 判断指定程序键在当前代次下是否已编译失败（防止动画/交互期间无限重编译循环）。 */
+  isFailed(fullKey: string): boolean {
+    return this.failedKeys.has(fullKey)
   }
 
   /** 读取已编译程序并刷新其 LRU 活跃顺序。 */
@@ -59,7 +77,7 @@ export class ProgramCache {
     const hit = this.get(fullKey)
     if (hit) return hit
 
-    if (this.inFlight.has(fullKey)) return undefined
+    if (this.inFlight.has(fullKey) || this.failedKeys.has(fullKey)) return undefined
 
     const existing = this.queued.get(fullKey)
     if (existing) {
@@ -115,13 +133,19 @@ export class ProgramCache {
         this.disposeEntry(built)
         return
       }
-      this.insert(built)
+      this.insert(built, this.getPinnedKeys?.())
       built = undefined
       this.onReady(job.fullKey)
     } catch {
       if (built) this.disposeEntry(built)
+      if (this.generation === startGen && this.ctx.epoch === startEpoch) {
+        this.failedKeys.add(job.fullKey)
+        this.onFailed?.(job.fullKey)
+      }
     } finally {
-      this.inFlight.delete(job.fullKey)
+      if (this.generation === startGen && this.ctx.epoch === startEpoch) {
+        this.inFlight.delete(job.fullKey)
+      }
       this.schedulePump()
     }
   }
@@ -159,6 +183,8 @@ export class ProgramCache {
       this.pumpTimer = 0
     }
     this.queued.clear()
+    this.inFlight.clear()
+    this.failedKeys.clear()
     for (const entry of this.ready.values()) {
       this.disposeEntry(entry)
     }

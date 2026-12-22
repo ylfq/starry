@@ -116,16 +116,21 @@ function onModalResize(): void {
   })
 }
 
+let syncingItem = false
+
 watch(
   () => props.item.id,
   () => {
+    syncingItem = true
     inspectMode.value = props.initialMode
     orbit.reset()
     syncModalSurface()
+    syncingItem = false
   },
 )
 
 watch(inspectMode, () => {
+  if (syncingItem) return
   orbit.reset()
   syncModalSurface()
 })
@@ -197,6 +202,9 @@ onBeforeUnmount(() => {
           class="inspect-canvas"
           :class="{ ready: renderer.readyIds.value.has(item.id) }"
         />
+        <div v-if="!renderer.readyIds.value.has(item.id)" class="inspect-stage-state" role="status">
+          <span>{{ renderer.failedIds.value.has(item.id) ? '着色器编译失败' : '正在编译 WGSL…' }}</span>
+        </div>
 
         <span v-if="resolutionLabel" class="stage-res-pill">
           <i class="res-dot" aria-hidden="true" />
@@ -235,8 +243,9 @@ onBeforeUnmount(() => {
             >
               <Icon :name="renderer.playing.value ? 'pause' : 'play'" :size="13" />
             </button>
-            <span class="hud-time">{{ renderer.seconds.value.toFixed(2) }} s</span>
+            <span v-if="item.animated" class="hud-time">{{ renderer.seconds.value.toFixed(2) }} s</span>
             <button
+              v-if="item.animated"
               v-tip="{ text: '时间归零', placement: 'top' }"
               type="button"
               class="hud-btn"
@@ -396,6 +405,25 @@ onBeforeUnmount(() => {
 
 .inspect-canvas.ready {
   opacity: 1;
+}
+
+.inspect-stage-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.inspect-stage-state span {
+  font: 11px var(--mono);
+  letter-spacing: 0.05em;
+  color: var(--text-2);
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(7, 10, 16, 0.86);
+  border: 1px solid var(--border);
 }
 
 .stage-res-pill {

@@ -315,7 +315,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
       drag.value = undefined
     }
     if (!options.surface.value?.contains(document.activeElement) && !options.surface.value?.matches(':hover')) return
-    if (event.code === 'Space' && !target?.closest('button')) {
+    if (event.code === 'Space' && !target?.closest('button, [role="spinbutton"], .param-slot')) {
       event.preventDefault()
       spaceDown.value = true
     }

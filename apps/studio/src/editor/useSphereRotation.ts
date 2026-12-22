@@ -86,7 +86,11 @@ export function useSphereRotation(options: SphereRotationOptions) {
       pointerId: event.pointerId,
     }
     dragging.value = true
-    el.setPointerCapture(event.pointerId)
+    try {
+      el.setPointerCapture(event.pointerId)
+    } catch {
+      /* 忽略合成或已释放指针的捕获异常 */
+    }
     options.onChange(yaw.value, 'drag-start', pitch.value, zoom.value)
   }
 

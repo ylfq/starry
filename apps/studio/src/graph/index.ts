@@ -236,6 +236,7 @@ export {
   uniqueAggregatePortKey,
   validateAggregateDag,
   withAggregateInterface,
+  withIsolatedAggregates,
   withScopedAggregates,
   wouldAggregateCreateCycle,
   wrapOpsForAggregate,

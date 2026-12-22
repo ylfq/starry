@@ -5,7 +5,7 @@
  * 协调共享 WebGPU 渲染服务、全局动画时钟、可折叠三栏工作台、快捷键绑定及文档/导出弹窗。
  */
 
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AGGREGATE_INPUT_KIND,
   aggregateKindOf,
@@ -31,7 +31,7 @@ import {
 } from './gpu'
 import { showcaseCases, showcaseDocument, showcaseInfo, type ShowcaseId } from './showcase'
 import {
-  parseAggregateImport,
+  parseAggregateImportDetailed,
   serializeAggregateDocument,
   type DocumentState,
 } from './editor/DocumentCodec'
@@ -90,6 +90,7 @@ const {
   compatibleNodeSignatures,
   outputNodeCount,
   saveStatus,
+  consumeStartupNotice,
   canUndo,
   canRedo,
   undo,
@@ -396,9 +397,10 @@ const currentIsSpatial = computed(() =>
 function notify(message: string): void {
   toast.value = message
   clearTimeout(toastTimer)
+  const duration = message.length > 28 ? 5200 : 2600
   toastTimer = setTimeout(() => {
     toast.value = ''
-  }, 2600)
+  }, duration)
 }
 
 function add(kind: Kind, signature?: string): void {
@@ -424,6 +426,7 @@ function spawnMaterialDefNode(kind: 'uniform' | 'attribute', refId: string): voi
       ? resolveUniformDef(refId, materialUniforms.value)
       : resolveAttributeDef(refId, materialAttributes.value)
   const outcome = addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, undefined, refId)
+  if (outcome.ok) mobile.value = 'graph'
   notify(outcome.ok ? `已添加 ${nodeLabel({ kind })} · ${def?.name ?? ''}` : outcome.reason)
 }
 
@@ -436,6 +439,7 @@ function spawnAggregateInputNode(portKey: string): void {
     undefined,
     portKey,
   )
+  if (outcome.ok) mobile.value = 'graph'
   notify(outcome.ok ? `已添加 自定义输入 · ${port?.label ?? portKey}` : outcome.reason)
 }
 
@@ -457,7 +461,11 @@ function resetCurrent(): void {
 }
 
 function handleUploadAsset(nodeId: string, paramKey: string, record: TextureAssetRecord): void {
-  uploadNodeAsset(nodeId, paramKey, record)
+  const assetId = uploadNodeAsset(nodeId, paramKey, record)
+  if (!assetId) {
+    notify('无法导入贴图：当前项目贴图资产数量已达上限（32 张）或目标节点不存在')
+    return
+  }
   notify(`已导入贴图「${record.name}」`)
 }
 
@@ -471,6 +479,10 @@ function selectOutputTarget(kind: OutputKind): void {
 
 function handleCreateAggregate(): void {
   const created = createAggregate({ enter: true })
+  if (!created) {
+    notify('当前项目自定义节点数量已达上限（64 个），请先清理旧条目')
+    return
+  }
   inspectorTab.value = 'aggregate'
   void nextTick(() => viewport.value?.fit())
   notify(`已新建自定义节点「${created.name}」并进入编辑`)
@@ -494,6 +506,7 @@ function handleSpawnAggregate(id: string): void {
 function handleDuplicateAggregate(id: string): void {
   const copy = duplicateAggregate(id)
   if (copy) notify(`已复制自定义节点「${copy.name}」`)
+  else notify('无法复制：当前项目自定义节点数量已达上限（64 个）')
 }
 
 function handleDeleteAggregate(id: string): void {
@@ -505,8 +518,11 @@ function handleDeleteAggregate(id: string): void {
 
 function handleSaveAggregateToLibrary(id: string): void {
   const target = docAggregates.value.find(a => a.id === id)
-  if (saveAggregateToLibrary(id)) {
+  const res = saveAggregateToLibrary(id)
+  if (res.ok) {
     notify(`已保存「${target?.name ?? '自定义节点'}」到个人自定义节点库`)
+  } else {
+    notify(res.reason)
   }
 }
 
@@ -545,10 +561,28 @@ function handleExportAggregateJson(aggId: string): void {
 
 async function handleImportAggregateJson(file: File): Promise<void> {
   try {
-    if (file.size > 16_000_000) throw new Error('文件过大')
-    const { root, bundle } = parseAggregateImport(await file.text())
-    const imported = importAggregateBundle(root, bundle)
-    notify(`已导入自定义节点「${imported.name}」并存入个人自定义节点库`)
+    if (file.size > 16_000_000) {
+      notify('文件过大（超过 16 MB 上限），已拒绝加载')
+      return
+    }
+    const parsed = parseAggregateImportDetailed(await file.text())
+    if (!parsed.ok) {
+      notify(parsed.error)
+      return
+    }
+    const importRes = importAggregateBundle(parsed.root, parsed.bundle)
+    if (!importRes.ok) {
+      notify(importRes.reason)
+      return
+    }
+    const { imported, libraryWarning } = importRes
+    if (libraryWarning) {
+      notify(`已导入自定义节点「${imported.name}」至当前项目（个人库提示：${libraryWarning}）`)
+    } else if (parsed.conversion.versionIncompatible || parsed.conversion.converted) {
+      notify(`已自动兼容转换并通过全部节点检查，导入自定义节点「${imported.name}」`)
+    } else {
+      notify(`已导入自定义节点「${imported.name}」并存入个人自定义节点库`)
+    }
   } catch (err) {
     notify(err instanceof Error ? err.message : '无法解析自定义节点文件')
   }
@@ -621,7 +655,6 @@ function createNewMaterialDoc(): void {
   const nextDoc: DocumentState = {
     mode: 'shader',
     name: '新建常规 3D 着色器',
-    preset: 'damascus-steel',
     graph: defaultMaterialGraph(),
   }
   replaceDocument(nextDoc)
@@ -634,7 +667,6 @@ function createNewMrtMaterialDoc(): void {
   const nextDoc: DocumentState = {
     mode: 'shader',
     name: '新建 MRT 物理着色器',
-    preset: 'molten-obsidian',
     graph: defaultMrtMaterialGraph(),
   }
   replaceDocument(nextDoc)
@@ -708,6 +740,11 @@ useStudioShortcuts({
     rightCollapsed.value = !rightCollapsed.value
   },
   onToggleGalaxy: () => viewport.value?.toggleGalaxy(),
+})
+
+onMounted(() => {
+  const notice = consumeStartupNotice()
+  if (notice) notify(notice)
 })
 
 onBeforeUnmount(() => clearTimeout(toastTimer))

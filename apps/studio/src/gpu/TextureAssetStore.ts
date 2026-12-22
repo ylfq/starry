@@ -137,6 +137,23 @@ function createBuiltinPixels(id: string, size = BUILTIN_SIZE): Uint8Array {
 }
 
 /** 贴图资产运行时缓存与异步 `Blob` 图片解码器。 */
+/** 构造 2×2 灰格 Canvas 占位图像（供尚未完成异步解码的上传纹理构造常规 `Texture` 实例）。 */
+function createPlaceholderCanvas(): HTMLCanvasElement | undefined {
+  if (typeof document === 'undefined') return undefined
+  const canvas = document.createElement('canvas')
+  canvas.width = 2
+  canvas.height = 2
+  const ctx2d = canvas.getContext('2d')
+  if (ctx2d) {
+    ctx2d.fillStyle = '#a8aeac'
+    ctx2d.fillRect(0, 0, 2, 2)
+    ctx2d.fillStyle = '#707674'
+    ctx2d.fillRect(1, 0, 1, 1)
+    ctx2d.fillRect(0, 1, 1, 1)
+  }
+  return canvas
+}
+
 export class TextureAssetStore {
   private readonly builtinPixels = new Map<string, Uint8Array>()
   private readonly records = new Map<string, TextureAssetRecord>()
@@ -173,8 +190,8 @@ export class TextureAssetStore {
       }
       const prev = this.records.get(id)
       const revChanged = (prev?.rev ?? 0) !== (record.rev ?? 0)
-      const inlineChanged = record.dataUrl !== undefined && prev?.dataUrl !== record.dataUrl
-      if (!prev || revChanged || inlineChanged) {
+      const payloadProvided = record.blob !== undefined || record.dataUrl !== undefined
+      if (!prev || revChanged || payloadProvided) {
         this.records.set(id, {
           name: record.name,
           ...(record.width !== undefined ? { width: record.width } : {}),
@@ -182,6 +199,8 @@ export class TextureAssetStore {
           ...(record.rev !== undefined ? { rev: record.rev } : {}),
         })
         this.decodedImages.delete(id)
+        // 清理可能仍在飞行中的旧版解码令牌，确保修订后的新图片不会被静默丢弃
+        this.loadingTokens.delete(id)
         void this.decodeFromStore(id)
         changed = true
       } else if (prev.name !== record.name) {
@@ -219,14 +238,9 @@ export class TextureAssetStore {
         tex = new Texture(decoded)
         tex.flipY = true
       } else {
-        const placeholder = new DataTexture(
-          new Uint8Array([168, 174, 172, 255, 112, 118, 116, 255, 112, 118, 116, 255, 168, 174, 172, 255]),
-          2,
-          2,
-          RGBAFormat,
-          UnsignedByteType,
-        )
-        tex = placeholder
+        // 使用 2×2 Canvas 占位构造常规 Texture（而非 DataTexture），确保后续原地替换 `tex.image = img` 满足 Three.js 类型契约
+        tex = new Texture(createPlaceholderCanvas())
+        tex.flipY = true
         if (this.records.has(assetId) || peekAssetBlob(assetId)) {
           void this.decodeFromStore(assetId)
         }

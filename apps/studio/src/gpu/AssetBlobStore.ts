@@ -14,15 +14,27 @@ interface StoredBlobEntry {
   updatedAt: number
 }
 
-/** 会话级同步热缓存：当前会话上传或已从 IndexedDB 读取过的贴图立即可得，同时兜底无 IndexedDB 环境。 */
+const MAX_MEM_BLOBS = 32
+
+/** 会话级有界 LRU 同步热缓存：当前会话上传或已从 IndexedDB 读取过的贴图立即可得，同时避免标签页内存无界增长。 */
 const memBlobs = new Map<string, Blob>()
 let dbPromise: Promise<IDBDatabase | null> | null = null
+
+function cacheMemBlob(assetId: string, blob: Blob): void {
+  memBlobs.delete(assetId)
+  memBlobs.set(assetId, blob)
+  while (memBlobs.size > MAX_MEM_BLOBS) {
+    const oldest = memBlobs.keys().next().value
+    if (oldest === undefined) break
+    memBlobs.delete(oldest)
+  }
+}
 
 function openAssetDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
   if (dbPromise) return dbPromise
 
-  dbPromise = new Promise<IDBDatabase | null>(resolve => {
+  const pending = new Promise<IDBDatabase | null>(resolve => {
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION)
       req.onupgradeneeded = () => {
@@ -31,14 +43,32 @@ function openAssetDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' })
         }
       }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => resolve(null)
-      req.onblocked = () => resolve(null)
+      req.onsuccess = () => {
+        const db = req.result
+        db.onclose = () => {
+          if (dbPromise === pending) dbPromise = null
+        }
+        db.onversionchange = () => {
+          db.close()
+          if (dbPromise === pending) dbPromise = null
+        }
+        resolve(db)
+      }
+      req.onerror = () => {
+        if (dbPromise === pending) dbPromise = null
+        resolve(null)
+      }
+      req.onblocked = () => {
+        if (dbPromise === pending) dbPromise = null
+        resolve(null)
+      }
     } catch {
+      if (dbPromise === pending) dbPromise = null
       resolve(null)
     }
   })
-  return dbPromise
+  dbPromise = pending
+  return pending
 }
 
 /** 将 `data:image/...` Base64（或 URL 编码）字符串解码为原生二进制 `Blob`。 */
@@ -85,9 +115,9 @@ export function peekAssetBlob(assetId: string): Blob | undefined {
   return memBlobs.get(assetId)
 }
 
-/** 写入贴图二进制 `Blob`（立即更新内存热缓存，并异步持久化至 IndexedDB）。 */
+/** 写入贴图二进制 `Blob`（立即更新有界内存热缓存，并异步持久化至 IndexedDB）。 */
 export async function putAssetBlob(assetId: string, blob: Blob): Promise<void> {
-  memBlobs.set(assetId, blob)
+  cacheMemBlob(assetId, blob)
   const db = await openAssetDb()
   if (!db) return
 
@@ -105,16 +135,24 @@ export async function putAssetBlob(assetId: string, blob: Blob): Promise<void> {
   })
 }
 
-/** 将内联 DataURL 解码为二进制 `Blob` 后写入热缓存与 IndexedDB。 */
-export function putAssetDataUrl(assetId: string, dataUrl: string): Promise<void> {
-  const blob = dataUrlToBlob(dataUrl)
-  return putAssetBlob(assetId, blob)
+/** 将内联 DataURL 安全解码为二进制 `Blob` 后写入热缓存与 IndexedDB（异常格式安全忽略，不抛出同步异常）。 */
+export async function putAssetDataUrl(assetId: string, dataUrl: string): Promise<void> {
+  let blob: Blob
+  try {
+    blob = dataUrlToBlob(dataUrl)
+  } catch {
+    return
+  }
+  await putAssetBlob(assetId, blob)
 }
 
 /** 读取指定 `assetId` 的二进制 `Blob`（优先命中内存缓存，未命中则从 IndexedDB 异步加载并回填）。 */
 export async function getAssetBlob(assetId: string): Promise<Blob | undefined> {
   const cached = memBlobs.get(assetId)
-  if (cached) return cached
+  if (cached) {
+    cacheMemBlob(assetId, cached)
+    return cached
+  }
 
   const db = await openAssetDb()
   if (!db) return undefined
@@ -126,7 +164,7 @@ export async function getAssetBlob(assetId: string): Promise<Blob | undefined> {
       req.onsuccess = () => {
         const res = req.result as StoredBlobEntry | undefined
         if (res && res.blob instanceof Blob) {
-          memBlobs.set(assetId, res.blob)
+          cacheMemBlob(assetId, res.blob)
           resolve(res.blob)
         } else {
           resolve(undefined)
@@ -155,6 +193,9 @@ export async function pruneAssetBlobsOnStartup(
   maxRetained = 48,
 ): Promise<void> {
   const keep = new Set(activeIds)
+  for (const id of [...memBlobs.keys()]) {
+    if (!keep.has(id)) memBlobs.delete(id)
+  }
   const db = await openAssetDb()
   if (!db) return
 

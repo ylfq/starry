@@ -85,11 +85,13 @@ export class ShowcaseRenderer {
   private pausedForModal = false
   private disposed = false
 
+  private readonly reduceMotion: boolean
+
   constructor(ctx: GPUContext) {
     this.ctx = ctx
-    const reduceMotion =
+    this.reduceMotion =
       typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    this.playing = ref(!reduceMotion)
+    this.playing = ref(!this.reduceMotion)
 
     this.pool = new ShowcaseProgramPool(
       ctx,
@@ -102,6 +104,11 @@ export class ShowcaseRenderer {
     this.unsubRecovered = this.ctx.onRecovered(() => {
       this.pool.reset()
       for (const surface of this.surfaces.values()) {
+        try {
+          this.ctx.detach(surface.target)
+        } catch {
+          /* 忽略旧设备卸载异常 */
+        }
         surface.target = this.ctx.attach(surface.canvas)
         surface.dirty = true
         surface.hasDrawn = false
@@ -348,7 +355,8 @@ export class ShowcaseRenderer {
       if (!this.playing.value) return false
       return program.animated || canSpin
     }
-    // 网格卡片：全部案例在悬停时按需动态渲染（动态着色器推进时间，可旋转 3D 几何体平滑自转）
+    // 网格卡片：悬停时按需动态渲染；遵循系统减少动态偏好（`prefers-reduced-motion`）
+    if (this.reduceMotion) return false
     return surface.hovered && (program.animated || canSpin)
   }
 
@@ -406,7 +414,11 @@ export class ShowcaseRenderer {
     if (shouldStep) {
       dt = this.lastTick > 0 ? Math.min(0.05, Math.max(0, (now - this.lastTick) / 1000)) : 1 / 60
       if (this.pausedForModal) {
-        this.seconds.value += dt
+        const modalSurface = this.surfaces.get('modal')
+        const modalProgram = modalSurface ? this.pool.get(modalSurface.caseId) : undefined
+        if (modalProgram?.animated) {
+          this.seconds.value += dt
+        }
       }
       this.lastTick = now
       this.lastDraw = now

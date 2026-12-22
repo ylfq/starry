@@ -1,3 +1,40 @@
+<script lang="ts">
+import { showcaseCases, showcaseDocument, type ShowcaseId } from '../showcase'
+
+interface ShowcaseGraphStats {
+  readonly nodes: number
+  readonly edges: number
+  readonly aggregates: number
+  readonly hasMrt: boolean
+}
+
+let cachedGraphStats: Map<ShowcaseId, ShowcaseGraphStats> | null = null
+
+function getShowcaseGraphStats(): Map<ShowcaseId, ShowcaseGraphStats> {
+  if (!cachedGraphStats) {
+    cachedGraphStats = new Map(
+      showcaseCases.map(item => {
+        const payload = showcaseDocument(item.id)
+        const aggs = payload.aggregates ?? []
+        const innerNodes = aggs.reduce((acc, agg) => acc + agg.graph.nodes.length, 0)
+        const innerEdges = aggs.reduce((acc, agg) => acc + agg.graph.edges.length, 0)
+        const hasMrt = payload.graph.nodes.some(n => n.kind === 'mrtOutput')
+        return [
+          item.id,
+          {
+            nodes: payload.graph.nodes.length + innerNodes,
+            edges: payload.graph.edges.length + innerEdges,
+            aggregates: aggs.length,
+            hasMrt,
+          },
+        ]
+      }),
+    )
+  }
+  return cachedGraphStats
+}
+</script>
+
 <script setup lang="ts">
 /**
  * 繁星（Starry）着色器案例库主视图。
@@ -10,13 +47,10 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { gpuServiceKey, ShowcaseRenderer, type PreviewMode } from '../gpu'
 import {
   isShowcaseId,
-  showcaseCases,
   showcaseCategories,
-  showcaseDocument,
   showcaseInfo,
   type ShowcaseCase,
   type ShowcaseCategoryId,
-  type ShowcaseId,
 } from '../showcase'
 import { PBR_SHAPE_CHOICES } from '../editor/PreviewShapes'
 import { useShowcaseGrid } from '../editor/useShowcaseGrid'
@@ -97,33 +131,12 @@ const resolvedCardModes = computed<Readonly<Record<ShowcaseId, PreviewMode>>>(()
   return result
 })
 
-const { bindCardStage, bindCardCanvas, hoveredCardId, setCardHovered, clearCardHover } = useShowcaseGrid(
+const { stageBinder, canvasBinder, hoveredCardId, setCardHovered, clearCardHover } = useShowcaseGrid(
   renderer,
   resolvedCardModes,
 )
 
-// 预计算每个案例的主图与聚合子图节点规模，避免渲染期间重复构图
-const graphStats = new Map<
-  ShowcaseId,
-  { nodes: number; edges: number; aggregates: number; hasMrt: boolean }
->(
-  showcaseCases.map(item => {
-    const payload = showcaseDocument(item.id)
-    const aggs = payload.aggregates ?? []
-    const innerNodes = aggs.reduce((acc, agg) => acc + agg.graph.nodes.length, 0)
-    const innerEdges = aggs.reduce((acc, agg) => acc + agg.graph.edges.length, 0)
-    const hasMrt = payload.graph.nodes.some(n => n.kind === 'mrtOutput')
-    return [
-      item.id,
-      {
-        nodes: payload.graph.nodes.length + innerNodes,
-        edges: payload.graph.edges.length + innerEdges,
-        aggregates: aggs.length,
-        hasMrt,
-      },
-    ]
-  }),
-)
+const graphStats = getShowcaseGraphStats()
 
 const dynamicCount = showcaseCases.filter(item => item.animated).length
 const pbrCount = showcaseCases.filter(item => item.category === 'pbr').length
@@ -375,8 +388,8 @@ onBeforeUnmount(() => {
           :failed="renderer.failedIds.value.has(item.id)"
           :hovered="hoveredCardId === item.id"
           :stats="statsOf(item.id)"
-          :bind-stage="el => bindCardStage(item.id, el)"
-          :bind-canvas="el => bindCardCanvas(item.id, el)"
+          :bind-stage="stageBinder(item.id)"
+          :bind-canvas="canvasBinder(item.id)"
           @inspect="openInspect"
           @open="openInStudio"
           @hover="setCardHovered"

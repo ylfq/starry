@@ -58,6 +58,8 @@ export function useShowcaseGrid(
 ) {
   const cardContainers = new Map<ShowcaseId, HTMLElement>()
   const cardCanvases = new Map<ShowcaseId, HTMLCanvasElement>()
+  const stageBinders = new Map<ShowcaseId, (el: Element | ComponentPublicInstance | null) => void>()
+  const canvasBinders = new Map<ShowcaseId, (el: Element | ComponentPublicInstance | null) => void>()
   const appliedModes = new Map<ShowcaseId, PreviewMode>()
   const visibleCards = new Set<ShowcaseId>()
   const hoveredCardId = ref<ShowcaseId | null>(null)
@@ -87,6 +89,7 @@ export function useShowcaseGrid(
   function syncCardSurface(id: ShowcaseId): void {
     const canvas = cardCanvases.get(id)
     if (!canvas) return
+    if (!visibleCards.has(id) && hoveredCardId.value !== id) return
     const { width, height } = measureCard(id)
     const mode = resolveMode(id)
     const pose = poseForCard(id, mode)
@@ -100,7 +103,7 @@ export function useShowcaseGrid(
       zoom: pose.zoom,
       autoSpin: isRotatablePreviewMode(mode),
       hovered: hoveredCardId.value === id,
-      visible: visibleCards.has(id),
+      visible: true,
       priority: 1,
     })
   }
@@ -133,7 +136,8 @@ export function useShowcaseGrid(
   /** 绑定/解绑单张案例卡片的预览舞台容器，用于观测视口可见性与尺寸变化。 */
   function bindCardStage(id: ShowcaseId, el: Element | ComponentPublicInstance | null): void {
     const prev = cardContainers.get(id)
-    if (prev && prev !== el) {
+    if (prev === el) return
+    if (prev) {
       intersectionObserver?.unobserve(prev)
       resizeObserver?.unobserve(prev)
       cardContainers.delete(id)
@@ -146,11 +150,31 @@ export function useShowcaseGrid(
       resizeObserver?.observe(el)
       // 首屏同步判断是否在可视区域内，避免等待首轮观察回调
       const rect = el.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0 && rect.bottom >= -80 && rect.top <= window.innerHeight + 80) {
+      if (rect.width > 0 && rect.height > 0 && rect.bottom >= -200 && rect.top <= window.innerHeight + 200) {
         visibleCards.add(id)
       }
       syncCardSurface(id)
     }
+  }
+
+  /** 返回按 `ShowcaseId` 记忆化的稳定舞台 ref 绑定函数，避免父组件重渲染时重新派发模板 ref。 */
+  function stageBinder(id: ShowcaseId): (el: Element | ComponentPublicInstance | null) => void {
+    let fn = stageBinders.get(id)
+    if (!fn) {
+      fn = el => bindCardStage(id, el)
+      stageBinders.set(id, fn)
+    }
+    return fn
+  }
+
+  /** 返回按 `ShowcaseId` 记忆化的稳定画布 ref 绑定函数。 */
+  function canvasBinder(id: ShowcaseId): (el: Element | ComponentPublicInstance | null) => void {
+    let fn = canvasBinders.get(id)
+    if (!fn) {
+      fn = el => bindCardCanvas(id, el)
+      canvasBinders.set(id, fn)
+    }
+    return fn
   }
 
   /** 绑定/解绑单张案例卡片的 `<canvas>` 表面。 */
@@ -194,18 +218,27 @@ export function useShowcaseGrid(
         for (const entry of entries) {
           const id = (entry.target as HTMLElement).dataset.showcaseId as ShowcaseId | undefined
           if (!id) continue
-          if (entry.isIntersecting) visibleCards.add(id)
-          else visibleCards.delete(id)
-          renderer.update(cardSurfaceKey(id), { visible: entry.isIntersecting })
+          if (entry.isIntersecting) {
+            visibleCards.add(id)
+            syncCardSurface(id)
+          } else {
+            visibleCards.delete(id)
+            // 离开视口且非悬停卡片立即释放高分辨率 WebGPU CanvasTarget，避免多卡同时占用数百 MB 显存
+            if (hoveredCardId.value !== id) {
+              renderer.detach(cardSurfaceKey(id), cardCanvases.get(id))
+            } else {
+              renderer.update(cardSurfaceKey(id), { visible: false })
+            }
+          }
         }
       },
-      { rootMargin: '80px 0px' },
+      { rootMargin: '200px 0px' },
     )
 
     resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
         const id = (entry.target as HTMLElement).dataset.showcaseId as ShowcaseId | undefined
-        if (!id) continue
+        if (!id || !visibleCards.has(id)) continue
         const { width, height } = measureCard(id)
         renderer.update(cardSurfaceKey(id), { width, height })
       }
@@ -222,7 +255,13 @@ export function useShowcaseGrid(
     clearCardHover()
     intersectionObserver?.disconnect()
     resizeObserver?.disconnect()
+    cardContainers.clear()
+    cardCanvases.clear()
+    stageBinders.clear()
+    canvasBinders.clear()
+    appliedModes.clear()
+    visibleCards.clear()
   })
 
-  return { bindCardStage, bindCardCanvas, hoveredCardId, setCardHovered, clearCardHover }
+  return { bindCardStage, bindCardCanvas, stageBinder, canvasBinder, hoveredCardId, setCardHovered, clearCardHover }
 }
