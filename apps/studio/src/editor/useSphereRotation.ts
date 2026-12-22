@@ -16,8 +16,12 @@ export interface SphereRotationOptions {
   enabled: () => boolean
   /** 方向键单次微调弧度，默认 `0.16`。 */
   keyStep?: number
+  /** 默认初始水平角（弧度），默认 `0`。 */
+  initialYaw?: number
   /** 默认初始俯仰角（弧度），默认 `0.22`。 */
   initialPitch?: number
+  /** 可选：读取外部渲染器当前实时水平角（用于自动旋转场景下拖拽/缩放/微调起手零跳变衔接）。 */
+  syncYaw?: () => number
   /** 姿态或拖拽态变化时的同步回调。 */
   onChange: (yaw: number, reason: SphereRotateReason, pitch: number, zoom: number) => void
 }
@@ -31,27 +35,40 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
 }
 
+/** 避免点击或双击视窗内嵌按钮、控件及显式声明 `[data-no-orbit]` 的浮层时被误判为 3D 轨道拖拽。 */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('button, a, input, select, textarea, [data-no-orbit]'))
+}
+
 /** 封装三维视窗双轴指针拖拽、滚轮缩放、双击复位与方向键微调交互。 */
 export function useSphereRotation(options: SphereRotationOptions) {
+  const defaultYaw = options.initialYaw ?? 0
   const defaultPitch = options.initialPitch ?? 0.22
-  const yaw = ref(0)
+  const yaw = ref(defaultYaw)
   const pitch = ref(defaultPitch)
   const zoom = ref(1)
   const dragging = ref(false)
   let drag: { x: number; y: number; startYaw: number; startPitch: number; pointerId: number } | null = null
 
-  /** 重置轨道姿态并清除进行中的指针拖拽状态。 */
-  function reset(notify = false): void {
+  function pullLiveYaw(): void {
+    if (!options.syncYaw) return
+    const live = options.syncYaw()
+    if (Number.isFinite(live)) yaw.value = live
+  }
+
+  /** 重置轨道姿态并清除进行中的指针拖拽状态（可传入目标默认角）。 */
+  function reset(notify = false, pose?: { yaw?: number; pitch?: number }): void {
     drag = null
     dragging.value = false
-    yaw.value = 0
-    pitch.value = defaultPitch
+    yaw.value = pose?.yaw ?? defaultYaw
+    pitch.value = pose?.pitch ?? defaultPitch
     zoom.value = 1
     if (notify) options.onChange(yaw.value, 'reset', pitch.value, zoom.value)
   }
 
   /** 按指定水平/俯仰增量旋转模型并通知外部。 */
   function nudge(deltaYaw: number, deltaPitch = 0): void {
+    pullLiveYaw()
     yaw.value += deltaYaw
     pitch.value = clamp(pitch.value + deltaPitch, MIN_PITCH, MAX_PITCH)
     options.onChange(yaw.value, 'key', pitch.value, zoom.value)
@@ -59,7 +76,8 @@ export function useSphereRotation(options: SphereRotationOptions) {
 
   function startDrag(event: PointerEvent): void {
     const el = options.container.value
-    if (!options.enabled() || event.button !== 0 || !el) return
+    if (!options.enabled() || event.button !== 0 || !el || isInteractiveTarget(event.target)) return
+    pullLiveYaw()
     drag = {
       x: event.clientX,
       y: event.clientY,
@@ -92,6 +110,7 @@ export function useSphereRotation(options: SphereRotationOptions) {
   function onWheel(event: WheelEvent): void {
     if (!options.enabled()) return
     event.preventDefault()
+    pullLiveYaw()
     const factor = Math.exp(-event.deltaY * 0.0014)
     const next = clamp(Number((zoom.value * factor).toFixed(4)), MIN_ZOOM, MAX_ZOOM)
     if (next !== zoom.value) {
@@ -100,8 +119,8 @@ export function useSphereRotation(options: SphereRotationOptions) {
     }
   }
 
-  function onDblClick(): void {
-    if (!options.enabled()) return
+  function onDblClick(event?: MouseEvent): void {
+    if (!options.enabled() || (event && isInteractiveTarget(event.target))) return
     reset(true)
   }
 

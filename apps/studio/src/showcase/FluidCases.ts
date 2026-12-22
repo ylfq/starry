@@ -3,6 +3,7 @@
  * 核心纯运算场均封装为自定义聚合节点，由外层着色器传入 UV 与时间驱动。
  */
 
+import { aggregateKindOf, withScopedAggregates, type AggregateNodeDef } from '../graph'
 import { buildAggregateShaderPayload, GraphBuilder, type ShowcasePayload } from './GraphBuilder'
 
 /** 01 极光域扭曲：双层 3D 单纯形域扭曲驱动 3D 柏林脊状极光帷幕。 */
@@ -94,101 +95,304 @@ export function auroraWarpCase(): ShowcasePayload {
   })
 }
 
-/** 03 熔岩裂晶：3D 单纯形扰动 3D 细胞噪声，在黑曜石裂隙中涌动炽热岩浆脉冲。 */
+/**
+ * 03 熔岩裂晶：纯三维局部坐标构建的深渊黑曜解理晶体 + 缓升 3D 热对流暗红熔脉，
+ * 细微裂纹仅沿主裂谷周围自然分叉并渐隐入深邃黑曜晶壳，外层结合柔光清漆物理材质与克制 RNM 法线。
+ */
 export function moltenCausticsCase(): ShowcasePayload {
   const g = new GraphBuilder()
 
-  const coordIn = g.aggInput('coord', 'uv', 0, -0.3)
-  const timeIn = g.aggInput('time', 'scalar', 0, 1.5)
-  const scale = g.node('product', 1, -1.2, { signature: 'uv', params: { b: [5.2, 5.2] } })
-  const uvSplit = g.node('split', 2, -1.2)
+  const coordIn = g.aggInput('coord', 'color', 0, -0.4)
+  const timeIn = g.aggInput('time', 'scalar', 0, 2.2)
 
-  // 中行低频 3D 扰动：生成有机熔岩断层偏移
-  const lowScale = g.node('product', 1, 0.6, { signature: 'uv', params: { b: [2.3, 2.3] } })
-  const lowSplit = g.node('split', 2, 0.6)
-  const tWarp = g.node('product', 3, 1.5, { params: { b: 0.55 } })
-  const warpCoord = g.node('combine', 4, 0.8, { signature: 'color' })
-  const organic = g.node('simplexNoise', 5, 0.8, { signature: 'color', params: { seed: 4 } })
-  const warpAmt = g.node('wgsl.fma', 6, 0.2, { params: { b: 1.45, c: -0.725 } })
+  // 1. 静态三维构造扭曲：形成自然柔和的火山玻璃折断纹理
+  const warpScale = g.node('product', 1, -1.6, { signature: 'color', params: { b: [1.55, 1.55, 1.55] } })
+  const warpNoiseA = g.node('simplexNoise', 2, -1.9, { signature: 'color', params: { seed: 11 } })
+  const warpShift = g.node('add', 2, -0.9, { signature: 'color', params: { b: [4.3, 2.1, 7.9] } })
+  const warpNoiseB = g.node('simplexNoise', 3, -0.9, { signature: 'color', params: { seed: 27 } })
+  const warpMix = g.node('wgsl.fma', 4, -1.6, { params: { b: 0.46, c: -0.23 } })
+  const warpSub = g.node('wgsl.fma', 4, -0.9, { params: { b: 0.36, c: -0.18 } })
+  const warpVec = g.node('combine', 5, -1.2, { signature: 'color' })
 
-  // 组合 3D Voronoi 采样坐标
-  const warpedX = g.node('add', 7, -1.2)
-  const warpedY = g.node('add', 7, -0.3)
-  const vorCoord = g.node('combine', 8, 0.0, { signature: 'color' })
-  const voronoi = g.node('voronoiNoise', 9, 0.0, { signature: 'color', params: { jitter: 0.92, seed: 1 } })
+  // 2. 双尺度 3D Voronoi 解理晶格：主构造裂谷（1.85）+ 伴生支脉（4.1）
+  const mainScale = g.node('product', 5, -2.3, { signature: 'color', params: { b: [1.85, 1.85, 1.85] } })
+  const mainCoord = g.node('add', 6, -1.8, { signature: 'color' })
+  const vorMain = g.node('voronoiNoise', 7, -1.8, { signature: 'color', params: { jitter: 0.94, seed: 3 } })
 
-  // 三路输出紧贴 Voronoi 右侧同列展开：f1 余烬(上) / f2-f1 裂隙(中) / cell 脉动(下)
-  const ember = g.node('wgsl.fma', 10, -1.3, { params: { b: -0.18, c: 0.2 } })
+  const fineScale = g.node('product', 5, 0.2, { signature: 'color', params: { b: [4.1, 4.1, 4.1] } })
+  const fineCoord = g.node('add', 6, 0.2, { signature: 'color' })
+  const vorFine = g.node('voronoiNoise', 7, 0.2, { signature: 'color', params: { jitter: 0.92, seed: 19 } })
 
-  const edge = g.node('subtract', 10, -0.1)
-  const crackMask = g.node('wgsl.smoothstep', 11, -0.1, { params: { a: 0, b: 0.19 } })
-  const crack = g.node('subtract', 12, -0.1, { params: { a: 1 } })
+  // 3. 细腻主熔核、宽阔柔和深红次表面热晕，以及仅在主裂谷周围分叉渐隐的微裂纹
+  const edgeMain = g.node('subtract', 8, -1.8)
+  const coreMaskInv = g.node('wgsl.smoothstep', 9, -2.2, { params: { a: 0.004, b: 0.044 } })
+  const primaryCore = g.node('subtract', 10, -2.2, { params: { a: 1 } })
+  const primaryCoreWeight = g.node('product', 11, -2.2, { params: { b: 0.78 } })
 
-  const tPulse = g.node('product', 9, 2.2, { params: { b: 4.5 } })
-  const cellPhase = g.node('wgsl.fma', 10, 1.2, { params: { b: 6.283 } })
-  const pulseSin = g.node('sin', 11, 1.2)
-  const pulseAmp = g.node('wgsl.fma', 12, 1.2, { params: { b: 0.22, c: 0.82 } })
-  const glowingCrack = g.node('product', 13, 0.4)
+  const haloMaskInv = g.node('wgsl.smoothstep', 9, -1.2, { params: { a: 0.012, b: 0.25 } })
+  const haloLinear = g.node('subtract', 10, -1.2, { params: { a: 1 } })
+  const primaryHalo = g.node('wgsl.pow', 11, -1.2, { params: { b: 1.85 } })
+  const haloWeight = g.node('product', 12, -1.2, { params: { b: 0.44 } })
 
-  // 汇合热场并映射岩浆色带
-  const heatRaw = g.node('add', 14, -0.2)
-  const heat = g.node('wgsl.saturate', 15, -0.2)
-  const magmaRamp = g.node('ramp', 16, -0.35, {
-    params: { shadow: '#0d090f', mid: '#e0360f', highlight: '#fff5b0', contrast: 1.38 },
+  const edgeFine = g.node('subtract', 8, 0.2)
+  const fineMaskInv = g.node('wgsl.smoothstep', 9, 0.2, { params: { a: 0.003, b: 0.036 } })
+  const microRaw = g.node('subtract', 10, 0.2, { params: { a: 1 } })
+  const microNearMain = g.node('product', 11, 0.2)
+  const microWeight = g.node('product', 12, 0.2, { params: { b: 0.36 } })
+
+  // 4. 缓升 3D 热对流波 + 低频晶胞呼吸脉动（深红余烬与炽橙热心柔和过渡）
+  const waveScale = g.node('product', 5, 1.8, { signature: 'color', params: { b: [1.9, 1.5, 1.9] } })
+  const riseY = g.node('product', 5, 2.7, { params: { b: -0.52 } })
+  const riseZ = g.node('product', 5, 3.5, { params: { b: 0.22 } })
+  const riseVec = g.node('combine', 6, 2.9, { signature: 'color', params: { a: 0 } })
+  const waveCoord = g.node('add', 7, 2.1, { signature: 'color' })
+  const thermalWave = g.node('simplexNoise', 8, 2.1, { signature: 'color', params: { seed: 41 } })
+
+  const tPulse = g.node('product', 7, 3.3, { params: { b: 1.85 } })
+  const cellPhase = g.node('wgsl.fma', 8, 3.2, { params: { b: 6.283 } })
+  const pulseSin = g.node('sin', 9, 3.2)
+  const pulseNorm = g.node('wgsl.fma', 10, 3.2, { params: { b: 0.24, c: 0.72 } })
+  const waveBoost = g.node('wgsl.fma', 10, 2.1, { params: { b: 0.56, c: 0.42 } })
+  const heatMod = g.node('product', 11, 2.5)
+
+  // 5. 汇合深邃熔岩热场 -> 克制饱和的暗血红至熔琥珀色带（杜绝过曝惨白）
+  const mainSum = g.node('add', 13, -1.7)
+  const allVeins = g.node('add', 14, -0.8)
+  const heatedVeins = g.node('product', 15, -0.3)
+  const magmaEnergy = g.node('wgsl.saturate', 16, -0.3)
+  const magmaRamp = g.node('ramp', 17, -0.3, {
+    params: { shadow: '#000000', mid: '#8c1507', highlight: '#ff731c', contrast: 1.32 },
   })
-  const output = g.aggOutput(17, -0.2)
+  const gateScale = g.node('product', 16, 0.8, { params: { b: 3.8 } })
+  const emissiveGate = g.node('wgsl.saturate', 17, 0.8)
+  const pureEmissive = g.node('product', 18, 0.1, { signature: 'color' })
 
-  g.link(coordIn, scale, 'a')
-  g.link(scale, uvSplit, 'a')
+  // 6. 深渊黑曜晶壳基色（沉稳内敛的玄黑至暗熏岩，烘托深层暗红熔脉）
+  const crustTintFactor = g.node('wgsl.mix', 14, -2.6, { params: { c: 0.35 } })
+  const crustRamp = g.node('ramp', 16, -2.6, {
+    params: { shadow: '#05060a', mid: '#0e1018', highlight: '#1d1a24', contrast: 1.15 },
+  })
 
-  g.link(coordIn, lowScale, 'a')
-  g.link(lowScale, lowSplit, 'a')
-  g.link(timeIn, tWarp, 'a')
-  g.link(lowSplit, warpCoord, 'a', 'x')
-  g.link(lowSplit, warpCoord, 'b', 'y')
-  g.link(tWarp, warpCoord, 'c')
-  g.link(warpCoord, organic, 'coord')
+  // 7. 柔和凹陷岩壳高度场：主裂谷平滑下沉 + 主裂缝周边浅刻支脉
+  const mainCliff = g.node('wgsl.smoothstep', 12, -3.5, { params: { a: 0.008, b: 0.18 } })
+  const microDip = g.node('wgsl.fma', 13, 0.8, { params: { b: -0.18, c: 1.0 } })
+  const crustHeight = g.node('product', 15, -3.5)
 
-  g.link(organic, warpAmt, 'a')
-  g.link(uvSplit, warpedX, 'a', 'x')
-  g.link(warpAmt, warpedX, 'b')
-  g.link(uvSplit, warpedY, 'a', 'y')
-  g.link(warpAmt, warpedY, 'b')
-  g.link(warpedX, vorCoord, 'a')
-  g.link(warpedY, vorCoord, 'b')
-  g.link(timeIn, vorCoord, 'c')
-  g.link(vorCoord, voronoi, 'coord')
+  const output = g.aggOutput(19, -1.2)
 
-  g.link(voronoi, edge, 'a', 'f2')
-  g.link(voronoi, edge, 'b', 'f1')
-  g.link(edge, crackMask, 'c')
-  g.link(crackMask, crack, 'b')
+  // 构造扭曲连线
+  g.link(coordIn, warpScale, 'a')
+  g.link(warpScale, warpNoiseA, 'coord')
+  g.link(warpScale, warpShift, 'a')
+  g.link(warpShift, warpNoiseB, 'coord')
+  g.link(warpNoiseA, warpMix, 'a')
+  g.link(warpNoiseB, warpSub, 'a')
+  g.link(warpMix, warpVec, 'a')
+  g.link(warpSub, warpVec, 'b')
+  g.link(warpMix, warpVec, 'c')
+
+  // 双尺度 3D Voronoi 连线
+  g.link(coordIn, mainScale, 'a')
+  g.link(mainScale, mainCoord, 'a')
+  g.link(warpVec, mainCoord, 'b')
+  g.link(mainCoord, vorMain, 'coord')
+
+  g.link(coordIn, fineScale, 'a')
+  g.link(fineScale, fineCoord, 'a')
+  g.link(warpVec, fineCoord, 'b')
+  g.link(fineCoord, vorFine, 'coord')
+
+  // 裂隙、深红热晕与局部伴生支脉连线
+  g.link(vorMain, edgeMain, 'a', 'f2')
+  g.link(vorMain, edgeMain, 'b', 'f1')
+  g.link(edgeMain, coreMaskInv, 'c')
+  g.link(coreMaskInv, primaryCore, 'b')
+  g.link(primaryCore, primaryCoreWeight, 'a')
+
+  g.link(edgeMain, haloMaskInv, 'c')
+  g.link(haloMaskInv, haloLinear, 'b')
+  g.link(haloLinear, primaryHalo, 'a')
+  g.link(primaryHalo, haloWeight, 'a')
+
+  g.link(vorFine, edgeFine, 'a', 'f2')
+  g.link(vorFine, edgeFine, 'b', 'f1')
+  g.link(edgeFine, fineMaskInv, 'c')
+  g.link(fineMaskInv, microRaw, 'b')
+  g.link(microRaw, microNearMain, 'a')
+  g.link(primaryHalo, microNearMain, 'b')
+  g.link(microNearMain, microWeight, 'a')
+
+  // 3D 热对流与脉动连线
+  g.link(coordIn, waveScale, 'a')
+  g.link(timeIn, riseY, 'a')
+  g.link(timeIn, riseZ, 'a')
+  g.link(riseY, riseVec, 'b')
+  g.link(riseZ, riseVec, 'c')
+  g.link(waveScale, waveCoord, 'a')
+  g.link(riseVec, waveCoord, 'b')
+  g.link(waveCoord, thermalWave, 'coord')
+  g.link(thermalWave, waveBoost, 'a')
 
   g.link(timeIn, tPulse, 'a')
-  g.link(voronoi, cellPhase, 'a', 'cell')
+  g.link(vorMain, cellPhase, 'a', 'cell')
   g.link(tPulse, cellPhase, 'c')
   g.link(cellPhase, pulseSin, 'a')
-  g.link(pulseSin, pulseAmp, 'a')
-  g.link(crack, glowingCrack, 'a')
-  g.link(pulseAmp, glowingCrack, 'b')
+  g.link(pulseSin, pulseNorm, 'a')
+  g.link(waveBoost, heatMod, 'a')
+  g.link(pulseNorm, heatMod, 'b')
 
-  g.link(voronoi, ember, 'a', 'f1')
-  g.link(glowingCrack, heatRaw, 'a')
-  g.link(ember, heatRaw, 'b')
-  g.link(heatRaw, heat, 'a')
-  g.link(heat, magmaRamp, 'factor')
-  g.link(magmaRamp, output, 'color')
+  // 自发光输出连线
+  g.link(primaryCoreWeight, mainSum, 'a')
+  g.link(haloWeight, mainSum, 'b')
+  g.link(mainSum, allVeins, 'a')
+  g.link(microWeight, allVeins, 'b')
+  g.link(allVeins, heatedVeins, 'a')
+  g.link(heatMod, heatedVeins, 'b')
+  g.link(heatedVeins, magmaEnergy, 'a')
+  g.link(magmaEnergy, magmaRamp, 'factor')
+  g.link(magmaEnergy, gateScale, 'a')
+  g.link(gateScale, emissiveGate, 'a')
+  g.link(magmaRamp, pureEmissive, 'a')
+  g.link(emissiveGate, pureEmissive, 'b')
 
-  return buildAggregateShaderPayload({
+  // 深渊黑曜晶壳基色与高度场连线
+  g.link(vorMain, crustTintFactor, 'a', 'f1')
+  g.link(warpNoiseA, crustTintFactor, 'b')
+  g.link(crustTintFactor, crustRamp, 'factor')
+
+  g.link(edgeMain, mainCliff, 'c')
+  g.link(microNearMain, microDip, 'a')
+  g.link(mainCliff, crustHeight, 'a')
+  g.link(microDip, crustHeight, 'b')
+
+  g.link(crustRamp, output, 'color')
+  g.link(pureEmissive, output, 'emissive')
+  g.link(crustHeight, output, 'height')
+
+  const aggregate: AggregateNodeDef = {
     id: 'molten-caustics-fx',
     name: '熔岩裂晶场',
-    en: 'Molten Magma Field',
+    en: 'Molten Magma Crystal',
     color: '#ff6e3b',
-    description: '3D 单纯形扰动 3D Voronoi 晶格并调制 F2 − F1 熔浆脉冲裂隙的纯运算自定义节点。',
-    innerGraph: g.build(),
-    timeSpeed: 0.42,
-    material: 'basic',
+    description:
+      '纯三维坐标深渊黑曜解理与局部伴生微脉自定义节点，独立输出黑曜晶壳基色、克制暗红熔浆发光与柔和凹陷高度场。',
+    inputs: [
+      {
+        key: 'coord',
+        label: '三维坐标',
+        type: 'color',
+        defaultValue: [0, 0, 0],
+        previewSource: 'position',
+        description: '输入三维局部空间坐标，无缝包裹任意 3D 晶体与几何体',
+      },
+      {
+        key: 'time',
+        label: '时间',
+        type: 'scalar',
+        defaultValue: 0,
+        previewSource: 'time',
+        description: '驱动裂隙深处 3D 热对流缓升与余烬呼吸脉动',
+      },
+    ],
+    outputs: [
+      {
+        key: 'color',
+        label: '晶壳基色',
+        type: 'color',
+        description: '深渊黑曜石与熏烟火山玻璃晶壳的低反照率基色',
+      },
+      {
+        key: 'emissive',
+        label: '熔浆发光',
+        type: 'color',
+        description: '藏于解理缝隙与伴生支脉深处的暗红至熔琥珀自发光色',
+      },
+      {
+        key: 'height',
+        label: '裂隙高度',
+        type: 'scalar',
+        description: '晶壳平缓凸起（1）与主裂谷凹槽（0）的标量高度场',
+      },
+    ],
+    graph: g.build(),
+  }
+
+  // 外层 3D 深邃黑曜晶体着色器：柔光清漆 + 细腻 RNM 法线 + 克制暗红菲涅尔余辉
+  const outerGraph = withScopedAggregates([aggregate], () => {
+    const outer = new GraphBuilder()
+
+    const pos = outer.node('position', 0, 0)
+    const clock = outer.node('time', 0, 1.0, { params: { speed: 0.56 } })
+    const aggNode = outer.node(aggregateKindOf(aggregate.id), 1.05, 0.15, {
+      id: `${aggregate.id}-1`,
+      preview: true,
+    })
+
+    // 缎面火山玻璃粗糙度与柔光清漆遮罩（避免镜面蓝光抢戏与塑料反光）
+    const roughMap = outer.node('wgsl.fma', 2.2, -0.75, { params: { b: -0.26, c: 0.54 } })
+    const coatMask = outer.node('wgsl.fma', 2.2, 0.15, { params: { b: 0.42, c: 0.02 } })
+
+    // 克制温润的 RNM 双层法线：柔和裂隙斜坡 + 低频暗纹岩肌（无碎亮点噪点）
+    const fissureNormal = outer.node('heightToNormal', 2.2, 1.15, { params: { strength: 1.35 } })
+    const microPos = outer.node('product', 1.05, 2.25, { signature: 'color', params: { b: [7.2, 7.2, 7.2] } })
+    const microGrain = outer.node('simplexNoise', 2.0, 2.25, { signature: 'color', params: { seed: 31 } })
+    const microNormal = outer.node('heightToNormal', 2.95, 2.25, { params: { strength: 0.34 } })
+    const rnmNormal = outer.node('normalBlend', 3.7, 1.45, { params: { weight: 0.42 } })
+
+    // 极克制的深红暗影菲涅尔轮廓微光，保留沉稳暗部体量
+    const rimFresnel = outer.node('fresnel', 2.2, 3.25, {
+      previewShape: 'sphere',
+      params: { power: 5.2, bias: 0.01 },
+    })
+    const rimEmber = outer.node('ramp', 3.2, 3.25, {
+      params: { shadow: '#000000', mid: '#140202', highlight: '#4a0b06', contrast: 1.15 },
+    })
+    const totalEmissive = outer.node('add', 4.2, 2.55, { signature: 'color' })
+
+    const crystalMat = outer.node('physicalMaterial', 5.05, 0.35, {
+      params: {
+        enableClearcoat: true,
+        metallic: 0.08,
+        roughness: 0.3,
+        clearcoat: 0.44,
+        clearcoatRoughness: 0.18,
+        ior: 1.56,
+        normalScale: 0.95,
+        emissiveIntensity: 1.85,
+      },
+    })
+    const matOut = outer.node('materialOutput', 6.15, 0.35, {
+      params: { toneMapped: true },
+    })
+
+    outer.link(pos, aggNode, 'coord')
+    outer.link(clock, aggNode, 'time')
+
+    outer.link(aggNode, roughMap, 'a', 'height')
+    outer.link(aggNode, coatMask, 'a', 'height')
+    outer.link(aggNode, fissureNormal, 'height', 'height')
+
+    outer.link(pos, microPos, 'a')
+    outer.link(microPos, microGrain, 'coord')
+    outer.link(microGrain, microNormal, 'height')
+    outer.link(fissureNormal, rnmNormal, 'base')
+    outer.link(microNormal, rnmNormal, 'detail')
+
+    outer.link(rimFresnel, rimEmber, 'factor')
+    outer.link(aggNode, totalEmissive, 'a', 'emissive')
+    outer.link(rimEmber, totalEmissive, 'b')
+
+    outer.link(aggNode, crystalMat, 'baseColor', 'color')
+    outer.link(roughMap, crystalMat, 'roughness')
+    outer.link(coatMask, crystalMat, 'clearcoat')
+    outer.link(rnmNormal, crystalMat, 'normal')
+    outer.link(totalEmissive, crystalMat, 'emissive')
+    outer.link(crystalMat, matOut, 'color')
+
+    return outer.build()
   })
+
+  return { graph: outerGraph, aggregates: [aggregate] }
 }
 
 /** 04 虹彩液态膜：多层 3D 噪声扭曲 + 解析余弦薄膜干涉全光谱。 */
@@ -285,6 +489,7 @@ export function iridescentSilkCase(): ShowcasePayload {
   g.link(spectrum, lit, 'a')
   g.link(sheen, lit, 'b')
   g.link(lit, output, 'color')
+  g.link(n3, output, 'height')
 
   return buildAggregateShaderPayload({
     id: 'iridescent-silk-fx',
@@ -294,7 +499,18 @@ export function iridescentSilkCase(): ShowcasePayload {
     description: '三层 3D 噪声级联扭曲与解析余弦 RGB 薄膜干涉光谱自定义节点。',
     innerGraph: g.build(),
     timeSpeed: 0.34,
-    material: 'basic',
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: {
+      scale: -0.22,
+      offset: 0.34,
+      metallic: 0.28,
+      normalStrength: 1.35,
+      emissiveIntensity: 0.56,
+      displacementScale: 0.14,
+      displacementMidlevel: 0.5,
+      doubleSide: true,
+    },
   })
 }
 
@@ -386,6 +602,7 @@ export function oceanCausticsCase(): ShowcasePayload {
   g.link(rampLagoon, finalMix, 'b')
   g.link(vorB, finalMix, 'factor', 'f1')
   g.link(finalMix, output, 'color')
+  g.link(caustic, output, 'height')
 
   return buildAggregateShaderPayload({
     id: 'ocean-caustics-fx',
@@ -395,6 +612,17 @@ export function oceanCausticsCase(): ShowcasePayload {
     description: '双层反向漂移 3D Voronoi 折射光丝与聚焦耀斑自定义节点。',
     innerGraph: g.build(),
     timeSpeed: 0.58,
-    material: 'basic',
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: {
+      scale: -0.24,
+      offset: 0.32,
+      metallic: 0.08,
+      normalStrength: 1.15,
+      emissiveIntensity: 0.78,
+      displacementScale: 0.09,
+      displacementMidlevel: 0.35,
+      doubleSide: true,
+    },
   })
 }

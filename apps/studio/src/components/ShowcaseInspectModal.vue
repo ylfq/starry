@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
- * 案例库沉浸式大图预览弹窗。
- * 挂载高优先级 WebGPU 表面（60fps）并自动暂停底层网格重绘，支持平面与多种三维几何体切换、
- * 三维双轴拖拽与滚轮缩放、播放控制、环境光调节、左右切换案例以及一键载入到节点设计台。
+ * 案例库沉浸式高清大图预览弹窗。
+ * 挂载高优先级 WebGPU 表面（60fps + 2× SSAA 超采样）并自动暂停底层网格重绘，
+ * 支持平面与多种三维几何体切换、三维双轴拖拽与滚轮缩放、播放控制、环境光调节、
+ * 左右切换案例以及一键载入到节点设计台。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { is3DPreviewMode, type PreviewMode, type ShowcaseRenderer } from '../gpu'
+import { is3DPreviewMode, isRotatablePreviewMode, type PreviewMode, type ShowcaseRenderer } from '../gpu'
 import type { ShowcaseCase, ShowcaseId } from '../showcase'
-import { PBR_SHAPE_CHOICES } from '../editor/PreviewShapes'
+import { computeBasePreviewSize } from '../editor/AdaptiveResolution'
+import { ADAPTIVE_RESOLUTION_VALUE, PBR_SHAPE_CHOICES } from '../editor/PreviewShapes'
 import { useSphereRotation } from '../editor/useSphereRotation'
 import EnvIntensityControl from './EnvIntensityControl.vue'
 import Icon from './Icon.vue'
@@ -28,9 +30,12 @@ const emit = defineEmits<{
   open: [id: ShowcaseId]
 }>()
 
-const isPbrCase = computed(() => props.item.category === 'pbr' || props.item.category === 'aggregate')
+const isPbrCase = computed(
+  () => props.item.category === 'pbr' || props.item.category === 'aggregate' || props.item.coverMode !== 'plane',
+)
 const shapeChoices = PBR_SHAPE_CHOICES
-const inspectMode = ref<PreviewMode>(props.item.category === 'pbr' ? 'sphere' : props.initialMode)
+const inspectMode = ref<PreviewMode>(props.initialMode)
+const canAutoSpin = (mode: PreviewMode) => isRotatablePreviewMode(mode)
 const outputModelLabel = computed(() => {
   if (props.stats.hasMrt) return 'MRT 多目标物理材质'
   if (props.stats.aggregates > 0) return `自定义节点 (${props.stats.aggregates}) + 3D 着色器`
@@ -39,55 +44,82 @@ const outputModelLabel = computed(() => {
 const envIntensity = ref(1)
 const modalStage = ref<HTMLDivElement>()
 const modalCanvas = ref<HTMLCanvasElement>()
+const modalResolution = ref<{ width: number; height: number; ssaaRatio: number } | null>(null)
 let modalResizeObserver: ResizeObserver | undefined
+
+const resolutionLabel = computed(() => {
+  const m = modalResolution.value
+  if (!m) return ''
+  const dims = `${m.width}×${m.height}`
+  return m.ssaaRatio > 1.05 ? `${dims} · ${Number(m.ssaaRatio.toFixed(1))}× SSAA` : dims
+})
+
+/** 沉浸弹窗 3D 预览默认缩放系数，为带顶点置换的几何体与底部 HUD 留出舒适视觉边距。 */
+const MODAL_3D_BASE_ZOOM = 0.85
 
 const orbit = useSphereRotation({
   container: modalStage,
   enabled: () => is3DPreviewMode(inspectMode.value),
   keyStep: 0.2,
+  syncYaw: () => props.renderer.getSurfaceYaw('modal'),
   onChange: (yaw, reason, pitch, zoom) => {
+    const autoSpinPatch =
+      reason === 'drag-start' || reason === 'drag-move'
+        ? { autoSpin: false }
+        : reason === 'drag-end' || reason === 'reset'
+          ? { autoSpin: canAutoSpin(inspectMode.value) }
+          : {}
     props.renderer.update('modal', {
       yaw,
       pitch,
-      zoom,
-      autoSpin: (reason === 'drag-end' || reason === 'reset') && is3DPreviewMode(inspectMode.value),
+      zoom: zoom * MODAL_3D_BASE_ZOOM,
+      ...autoSpinPatch,
     })
   },
 })
 
-function measureModal(): { width: number; height: number } {
+function measureModal(): { width: number; height: number; ssaaRatio: number } {
   const el = modalStage.value
-  if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return { width: 560, height: 560 }
-  // 配合硬件 4x MSAA，控制 DPR<=1.5 与 800px 上限以降低 60fps 沉浸预览时的显卡负载
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
-  const width = Math.max(240, Math.min(800, Math.round(el.clientWidth * dpr)))
-  const height = Math.max(240, Math.min(800, Math.round(el.clientHeight * dpr)))
-  return { width, height }
+  if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) {
+    return { width: 1024, height: 1024, ssaaRatio: 1 }
+  }
+  const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1
+  const sized = computeBasePreviewSize(el.clientWidth, el.clientHeight, rawDpr || 1, ADAPTIVE_RESOLUTION_VALUE)
+  return { width: sized.width, height: sized.height, ssaaRatio: sized.ssaaRatio }
 }
 
 function syncModalSurface(): void {
   if (!modalCanvas.value) return
-  const { width, height } = measureModal()
+  const measured = measureModal()
+  modalResolution.value = measured
   props.renderer.attach('modal', props.item.id, modalCanvas.value, {
-    width,
-    height,
+    width: measured.width,
+    height: measured.height,
     mode: inspectMode.value,
     yaw: orbit.yaw.value,
     pitch: orbit.pitch.value,
-    zoom: orbit.zoom.value,
+    zoom: orbit.zoom.value * MODAL_3D_BASE_ZOOM,
     envIntensity: envIntensity.value,
-    autoSpin: is3DPreviewMode(inspectMode.value) && !orbit.dragging.value,
+    autoSpin: canAutoSpin(inspectMode.value) && !orbit.dragging.value,
     visible: true,
     priority: 0,
+  })
+}
+
+function onModalResize(): void {
+  if (!modalCanvas.value) return
+  const measured = measureModal()
+  modalResolution.value = measured
+  props.renderer.update('modal', {
+    width: measured.width,
+    height: measured.height,
   })
 }
 
 watch(
   () => props.item.id,
   () => {
-    if (props.item.category === 'pbr' && inspectMode.value === 'plane') {
-      inspectMode.value = 'sphere'
-    }
+    inspectMode.value = props.initialMode
     orbit.reset()
     syncModalSurface()
   },
@@ -123,7 +155,7 @@ function onKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   props.renderer.setModalActive(true)
   if (modalStage.value) {
-    modalResizeObserver = new ResizeObserver(syncModalSurface)
+    modalResizeObserver = new ResizeObserver(onModalResize)
     modalResizeObserver.observe(modalStage.value)
   }
   syncModalSurface()
@@ -166,7 +198,18 @@ onBeforeUnmount(() => {
           :class="{ ready: renderer.readyIds.value.has(item.id) }"
         />
 
-        <div class="inspect-stage-hud">
+        <span v-if="resolutionLabel" class="stage-res-pill">
+          <i class="res-dot" aria-hidden="true" />
+          {{ resolutionLabel }}
+        </span>
+
+        <div
+          class="inspect-stage-hud"
+          data-no-orbit
+          @pointerdown.stop
+          @wheel.stop
+          @dblclick.stop
+        >
           <div class="segmented" aria-label="预览模式">
             <button
               v-for="shape in shapeChoices"
@@ -204,7 +247,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <span v-if="is3DPreviewMode(inspectMode)" class="sphere-hint">拖动旋转 · 滚轮缩放</span>
+          <span v-if="is3DPreviewMode(inspectMode)" class="sphere-hint">拖动旋转 · 滚轮缩放 · 双击复位</span>
         </div>
       </div>
 
@@ -212,16 +255,20 @@ onBeforeUnmount(() => {
         <header class="inspect-header">
           <div class="inspect-badge-row">
             <span class="showcase-badge code-badge">{{ item.code }}</span>
-            <span v-if="item.animated" class="showcase-badge live-badge">
+            <span
+              v-if="item.animated"
+              class="showcase-badge live-badge"
+              :class="{ active: renderer.playing.value }"
+            >
               <i class="live-pulse" :class="{ paused: !renderer.playing.value }" />
-              实时动态
+              {{ renderer.playing.value ? '实时动态' : '已暂停' }}
             </span>
             <span v-else class="showcase-badge static-badge">
               {{ stats.aggregates > 0 ? '自定义节点着色器' : '3D PBR 材质' }}
             </span>
           </div>
-          <button type="button" class="icon-button" aria-label="关闭预览" @click="emit('close')">
-            <Icon name="close" :size="17" />
+          <button type="button" class="inspect-close-btn" aria-label="关闭预览" @click="emit('close')">
+            <Icon name="close" :size="16" />
           </button>
         </header>
 
@@ -233,7 +280,7 @@ onBeforeUnmount(() => {
         <p class="inspect-desc">{{ item.description }}</p>
 
         <div v-if="isPbrCase" class="inspect-env-bar">
-          <EnvIntensityControl v-model="envIntensity" inline-label="环境贴图强度" />
+          <EnvIntensityControl v-model="envIntensity" inline-label="HDR 环境光强度" />
         </div>
 
         <dl class="inspect-specs">
@@ -286,38 +333,59 @@ onBeforeUnmount(() => {
   z-index: 30;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 20px;
   background: rgba(4, 7, 13, 0.88);
 }
+
 .inspect-modal {
-  width: min(1040px, 100%);
-  max-height: min(720px, calc(100dvh - 48px));
+  --stage-side: min(740px, calc(100dvh - 46px), calc(100vw - 390px));
+  width: calc(var(--stage-side) + 344px + 2px);
+  height: calc(var(--stage-side) + 2px);
+  max-width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(290px, 340px);
-  background: #0d1320;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
+  grid-template-columns: var(--stage-side) 344px;
+  background: #0b101b;
+  border: 1px solid rgba(148, 174, 214, 0.24);
+  border-radius: 14px;
   overflow: hidden;
   box-shadow:
-    0 30px 90px rgba(0, 0, 0, 0.82),
-    0 0 0 1px rgba(56, 232, 255, 0.08);
+    0 32px 96px rgba(0, 0, 0, 0.84),
+    0 0 0 1px rgba(56, 232, 255, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: inspect-modal-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+@keyframes inspect-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .inspect-stage {
   position: relative;
-  min-height: 380px;
-  aspect-ratio: 1;
-  max-height: min(720px, calc(100dvh - 48px));
+  min-width: 0;
+  min-height: 0;
   width: 100%;
-  background: #070a10;
+  height: 100%;
+  aspect-ratio: 1;
+  background: #06090f;
   overflow: hidden;
 }
+
 .inspect-stage.globe {
   cursor: grab;
   touch-action: none;
 }
+
 .inspect-stage.globe:active {
   cursor: grabbing;
 }
+
 .inspect-canvas {
   display: block;
   width: 100%;
@@ -325,9 +393,36 @@ onBeforeUnmount(() => {
   opacity: 0;
   transition: opacity 0.2s ease;
 }
+
 .inspect-canvas.ready {
   opacity: 1;
 }
+
+.stage-res-pill {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(7, 10, 16, 0.84);
+  border: 1px solid rgba(148, 174, 214, 0.2);
+  font: 500 10.5px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: #cfe0f5;
+  pointer-events: none;
+}
+
+.res-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .inspect-stage-hud {
   position: absolute;
   left: 14px;
@@ -335,10 +430,12 @@ onBeforeUnmount(() => {
   bottom: 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   z-index: 2;
+  cursor: default;
 }
+
 .hud-transport {
   display: inline-flex;
   align-items: center;
@@ -349,6 +446,7 @@ onBeforeUnmount(() => {
   background: rgba(8, 12, 20, 0.94);
   border: 1px solid var(--border-strong);
 }
+
 .hud-btn {
   width: 22px;
   height: 22px;
@@ -357,9 +455,11 @@ onBeforeUnmount(() => {
   place-items: center;
   color: var(--accent);
 }
+
 .hud-btn:hover {
   background: var(--accent-bg-strong);
 }
+
 .hud-time {
   font: 11px var(--mono);
   font-variant-numeric: tabular-nums;
@@ -367,84 +467,122 @@ onBeforeUnmount(() => {
   min-width: 52px;
   text-align: center;
 }
+
 .sphere-hint {
   margin-left: auto;
   font: 10.5px var(--mono);
   color: var(--text-2);
-  background: rgba(8, 12, 20, 0.78);
+  background: rgba(8, 12, 20, 0.84);
   border: 1px solid var(--border);
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 5px 9px;
+  border-radius: 6px;
 }
+
 .inspect-info {
   display: flex;
   flex-direction: column;
   padding: 20px 22px;
-  border-left: 1px solid var(--border);
-  background: #0c121e;
+  border-left: 1px solid rgba(148, 174, 214, 0.14);
+  background: linear-gradient(180deg, #0d1320 0%, #0a0f19 100%);
   overflow-y: auto;
 }
+
 .inspect-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
+
 .inspect-badge-row {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
-.inspect-titles {
-  margin-top: 16px;
+
+.inspect-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: rgba(148, 174, 214, 0.06);
+  border: 1px solid rgba(148, 174, 214, 0.14);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
 }
-.inspect-titles h2 {
-  font-size: 21px;
-  line-height: 1.25;
+
+.inspect-close-btn:hover {
+  background: rgba(148, 174, 214, 0.14);
+  border-color: var(--border-strong);
   color: var(--text-1);
 }
+
+.inspect-titles {
+  margin-top: 18px;
+}
+
+.inspect-titles h2 {
+  font-size: 22px;
+  line-height: 1.24;
+  font-weight: 680;
+  color: #f3f7fe;
+}
+
 .inspect-en {
   margin-top: 4px;
   font: 11px var(--mono);
-  color: var(--card-tint);
+  color: color-mix(in srgb, var(--card-tint) 72%, #b0c4dd);
 }
+
 .inspect-desc {
   margin-top: 14px;
   font-size: 12.5px;
   line-height: 1.72;
   color: var(--text-2);
 }
+
 .inspect-env-bar {
-  margin-top: 14px;
+  margin-top: 16px;
 }
+
 .inspect-specs {
   margin: 18px 0 0;
-  padding: 14px 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  padding: 13px 14px;
+  border-radius: 9px;
+  background: rgba(7, 10, 16, 0.62);
+  border: 1px solid rgba(148, 174, 214, 0.12);
   display: grid;
   gap: 10px;
 }
+
 .inspect-specs div {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
 }
+
 .inspect-specs dt {
   font-size: 11.5px;
   color: var(--text-3);
 }
+
 .inspect-specs dd {
   margin: 0;
   font: 11.5px var(--mono);
   color: var(--text-1);
   text-align: right;
 }
+
 .inspect-tags {
   margin-top: 14px;
 }
+
 .inspect-footer {
   margin-top: auto;
   padding-top: 20px;
@@ -452,58 +590,71 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
 }
+
 .inspect-nav {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 8px;
 }
+
 .nav-step-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  height: 31px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 174, 214, 0.16);
+  background: rgba(17, 24, 38, 0.85);
   color: var(--text-2);
   font-size: 11.5px;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
 }
+
 .nav-step-btn:hover:enabled {
   background: var(--raised);
   border-color: var(--border-strong);
   color: var(--text-1);
 }
+
 .nav-counter {
   font: 10.5px var(--mono);
   color: var(--text-3);
 }
+
 .inspect-open-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 36px;
+  height: 38px;
   width: 100%;
   font-size: 12.5px;
 }
-@media (max-width: 900px) {
+
+@media (max-width: 920px) {
   .inspect-modal {
+    width: min(560px, 100%);
     grid-template-columns: 1fr;
+    height: auto;
     max-height: calc(100dvh - 30px);
     overflow-y: auto;
   }
   .inspect-stage {
-    min-height: 280px;
-    max-height: 48vh;
-    aspect-ratio: 4 / 3;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
   }
   .inspect-info {
     border-left: 0;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid rgba(148, 174, 214, 0.14);
   }
 }
+
 @media (max-width: 600px) {
   .inspect-backdrop {
     padding: 12px;

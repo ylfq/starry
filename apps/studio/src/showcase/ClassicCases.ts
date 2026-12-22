@@ -5,19 +5,17 @@
 
 import { buildAggregateShaderPayload, GraphBuilder, type ShowcasePayload } from './GraphBuilder'
 
-/** AGG—001 琥珀单纯形：可复用 2D 单纯形色带聚合节点驱动 3D Standard PBR 材质。 */
+/** AGG—001 琥珀单纯形：基于三维局部几何坐标的 3D 单纯形色带聚合节点，无缝驱动 3D Standard PBR 材质。 */
 export function amberCase(): ShowcasePayload {
   const g = new GraphBuilder()
-  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
-  const trs = g.node('transformMatrix', 0, 1.0, { params: { scale: [5, 5] } })
-  const xform = g.node('transform', 1, 0.2)
-  const simplex = g.node('simplexNoise', 2, 0.2)
-  const ramp = g.node('ramp', 3, 0.0, { params: { contrast: 1.2 } })
-  const output = g.aggOutput(4, 0.2)
+  const coordIn = g.aggInput('coord', 'color', 0, 0.1)
+  const scaled = g.node('product', 1, 0.1, { signature: 'color', params: { b: [2.6, 2.6, 2.6] } })
+  const simplex = g.node('simplexNoise', 2, 0.1, { signature: 'color' })
+  const ramp = g.node('ramp', 3, 0.0, { params: { contrast: 1.25 } })
+  const output = g.aggOutput(4, 0.1)
 
-  g.link(coordIn, xform, 'coord')
-  g.link(trs, xform, 'matrix')
-  g.link(xform, simplex, 'coord')
+  g.link(coordIn, scaled, 'a')
+  g.link(scaled, simplex, 'coord')
   g.link(simplex, ramp, 'factor')
   g.link(ramp, output, 'color')
   g.link(simplex, output, 'height')
@@ -27,29 +25,28 @@ export function amberCase(): ShowcasePayload {
     name: '琥珀单纯形',
     en: 'Amber Simplex',
     color: '#d5a76b',
-    description: '接收二维坐标执行 TRS 变换与单纯形噪声采样，同时输出琥珀色带颜色与标量高度场。',
+    description: '接收三维几何坐标执行 3D 单纯形噪声采样，无缝输出琥珀色带颜色与标量高度场。',
     innerGraph: g.build(),
+    coordKind: 'position',
     hasHeightOutput: true,
     material: 'standard',
-    roughnessMap: { scale: -0.34, offset: 0.56, metalness: 0.05 },
+    roughnessMap: { scale: -0.34, offset: 0.56, metallic: 0.06, normalStrength: 0.85 },
   })
 }
 
-/** AGG—002 冰川晶胞：以 Voronoi F1 最近距离构建冰晶聚合节点并驱动 3D PBR 材质。 */
+/** AGG—002 冰川晶胞：以三维几何坐标驱动 3D Voronoi F1 最近距离构建无缝冰晶聚合节点与 3D PBR 材质。 */
 export function glacierCase(): ShowcasePayload {
   const g = new GraphBuilder()
-  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
-  const trs = g.node('transformMatrix', 0, 1.0, { params: { scale: [7, 7] } })
-  const xform = g.node('transform', 1, 0.2)
-  const voronoi = g.node('voronoiNoise', 2, 0.2, { params: { jitter: 0.88 } })
+  const coordIn = g.aggInput('coord', 'color', 0, 0.1)
+  const scaled = g.node('product', 1, 0.1, { signature: 'color', params: { b: [3.2, 3.2, 3.2] } })
+  const voronoi = g.node('voronoiNoise', 2, 0.1, { signature: 'color', params: { jitter: 0.88 } })
   const ramp = g.node('ramp', 3, 0.0, {
-    params: { shadow: '#112b31', mid: '#3f8d89', highlight: '#ceecd1', contrast: 1.08 },
+    params: { shadow: '#112b31', mid: '#3f8d89', highlight: '#ceecd1', contrast: 1.12 },
   })
-  const output = g.aggOutput(4, 0.2)
+  const output = g.aggOutput(4, 0.1)
 
-  g.link(coordIn, xform, 'coord')
-  g.link(trs, xform, 'matrix')
-  g.link(xform, voronoi, 'coord')
+  g.link(coordIn, scaled, 'a')
+  g.link(scaled, voronoi, 'coord')
   g.link(voronoi, ramp, 'factor', 'f1')
   g.link(ramp, output, 'color')
   g.link(voronoi, output, 'height', 'f1')
@@ -59,11 +56,12 @@ export function glacierCase(): ShowcasePayload {
     name: '冰川晶胞',
     en: 'Glacial Cells',
     color: '#9acbbb',
-    description: '基于 Voronoi 最近距离 F1 计算冷色冰川色带与高度响应，可自由接入任意 3D 材质着色器。',
+    description: '基于三维几何坐标计算 3D Voronoi 最近距离 F1，无缝输出冷色冰川色带与高度响应。',
     innerGraph: g.build(),
+    coordKind: 'position',
     hasHeightOutput: true,
     material: 'standard',
-    roughnessMap: { scale: -0.3, offset: 0.48, metalness: 0.08 },
+    roughnessMap: { scale: -0.3, offset: 0.48, metallic: 0.08, normalStrength: 1.15 },
   })
 }
 
@@ -98,21 +96,22 @@ export function indigoCase(): ShowcasePayload {
     innerGraph: g.build(),
     hasHeightOutput: true,
     material: 'standard',
-    roughnessMap: { scale: -0.38, offset: 0.62, metalness: 0.14 },
+    roughnessMap: { scale: -0.38, offset: 0.62, metallic: 0.14, normalStrength: 1.25 },
   })
 }
 
-/** AGG—004 流光柏林：时间标量驱动变换矩阵平移采样 2D 柏林噪声的动态聚合节点。 */
+/** AGG—004 流光柏林：时间标量驱动三维几何坐标漂移采样 3D 柏林噪声的动态聚合节点。 */
 export function pulseCase(): ShowcasePayload {
   const g = new GraphBuilder()
-  const coordIn = g.aggInput('coord', 'uv', 0, 0.1)
-  const timeIn = g.aggInput('time', 'scalar', 0, 0.9)
-  const rate = g.node('product', 1, 0.9, { params: { b: 0.35 } })
-  const shift = g.node('combine', 2, 0.9, { params: { a: 0, b: 0 } })
-  const trs = g.node('transformMatrix', 3, 0.9, { params: { scale: [5, 5] } })
-  const xform = g.node('transform', 4, 0.2)
-  const perlin = g.node('perlinNoise', 5, 0.2)
-  const ramp = g.node('ramp', 6, 0.0, {
+  const coordIn = g.aggInput('coord', 'color', 0, 0.0)
+  const timeIn = g.aggInput('time', 'scalar', 0, 1.1)
+  const scaled = g.node('product', 1, 0.0, { signature: 'color', params: { b: [2.8, 2.8, 2.8] } })
+  const driftY = g.node('product', 1, 0.9, { params: { b: 0.55 } })
+  const driftZ = g.node('product', 1, 1.7, { params: { b: 0.35 } })
+  const shift = g.node('combine', 2, 1.1, { signature: 'color', params: { a: 0 } })
+  const movedCoord = g.node('add', 3, 0.2, { signature: 'color' })
+  const perlin = g.node('perlinNoise', 4, 0.2, { signature: 'color' })
+  const ramp = g.node('ramp', 5, 0.0, {
     params: {
       shadow: '#211535',
       mid: '#a3366c',
@@ -120,25 +119,37 @@ export function pulseCase(): ShowcasePayload {
       contrast: 1.25,
     },
   })
-  const output = g.aggOutput(7, 0.2)
+  const output = g.aggOutput(6, 0.2)
 
-  g.link(timeIn, rate, 'a')
-  g.link(rate, shift, 'b')
-  g.link(shift, trs, 'translate')
-  g.link(coordIn, xform, 'coord')
-  g.link(trs, xform, 'matrix')
-  g.link(xform, perlin, 'coord')
+  g.link(coordIn, scaled, 'a')
+  g.link(timeIn, driftY, 'a')
+  g.link(timeIn, driftZ, 'a')
+  g.link(driftY, shift, 'b')
+  g.link(driftZ, shift, 'c')
+  g.link(scaled, movedCoord, 'a')
+  g.link(shift, movedCoord, 'b')
+  g.link(movedCoord, perlin, 'coord')
   g.link(perlin, ramp, 'factor')
   g.link(ramp, output, 'color')
+  g.link(perlin, output, 'height')
 
   return buildAggregateShaderPayload({
     id: 'neon-perlin',
     name: '流光柏林',
     en: 'Neon Perlin',
     color: '#f6919f',
-    description: '以时间标量偏移 2D TRS 矩阵驱动柏林噪声连续流动，封装为可参数化驱动的自定义节点。',
+    description: '以时间标量沿三维几何坐标连续漂移采样 3D 柏林噪声，同步输出颜色与高度无缝驱动 3D 着色器。',
     innerGraph: g.build(),
+    coordKind: 'position',
     timeSpeed: 1,
-    material: 'basic',
+    hasHeightOutput: true,
+    material: 'standard',
+    roughnessMap: {
+      scale: -0.28,
+      offset: 0.44,
+      metallic: 0.2,
+      normalStrength: 0.95,
+      emissiveIntensity: 0.48,
+    },
   })
 }

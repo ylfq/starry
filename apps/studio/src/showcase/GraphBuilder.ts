@@ -129,27 +129,51 @@ export interface AggregateShaderCaseOptions {
   description: string
   /** 内部纯运算子图（须包含唯一 `aggregate-input` 与 `aggregate-output` 节点）。 */
   innerGraph: Graph
+  /** 主坐标输入类型：`'uv'` 注入二维 UV 坐标，`'position'` 注入三维局部坐标（无缝包裹任意 3D 模型）。 */
+  coordKind?: 'uv' | 'position'
   /** 是否接收时间相位输入 `time`；提供数值时同步设为外层 `time` 节点的 `speed` 参数。 */
   timeSpeed?: number
   /** 是否额外暴露标量 `height` 输出以驱动 PBR 粗糙度调制。 */
   hasHeightOutput?: boolean
   /** 外层着色材质模型：`'basic'` 用于自发光/特效着色器（关闭色调映射），`'standard'` 用于 3D PBR 材质。 */
   material?: 'basic' | 'standard'
-  /** 当 `material === 'standard'` 时可选的粗糙度线性映射参数（`roughness = height * scale + offset`）。 */
-  roughnessMap?: { scale: number; offset: number; metalness?: number }
+  /** 当 `material === 'standard'` 时可选的 PBR 表面映射参数（粗糙度、金属度、微表面法线、自发光与顶点置换）。 */
+  roughnessMap?: {
+    scale: number
+    offset: number
+    metallic?: number
+    normalStrength?: number
+    normalScale?: number
+    /** 可选：在 3D 坐标模式下额外叠加一层高频 3D 岩粒微观法线，经 `normalBlend`（RNM）与主法线混合。 */
+    detailNormal?: { scale: number; seed: number; strength: number; weight: number }
+    emissiveIntensity?: number
+    displacementScale?: number
+    displacementMidlevel?: number
+    doubleSide?: boolean
+  }
 }
 
 /** 将纯运算子图封装为可复用自定义聚合节点，并在外层构造整洁的着色器调用图。 */
 export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions): ShowcasePayload {
+  const is3DCoord = options.coordKind === 'position'
   const inputs: AggregatePortDef[] = [
-    {
-      key: 'coord',
-      label: '坐标',
-      type: 'uv',
-      defaultValue: [0.5, 0.5],
-      previewSource: 'uv',
-      description: '输入二维采样坐标（默认接收网格 UV 0，也可连入自定义变换后的坐标）',
-    },
+    is3DCoord
+      ? {
+          key: 'coord',
+          label: '三维坐标',
+          type: 'color',
+          defaultValue: [0, 0, 0],
+          previewSource: 'position',
+          description: '输入三维局部空间采样坐标（默认接收模型顶点/片元位置，无缝包裹任意 3D 几何体）',
+        }
+      : {
+          key: 'coord',
+          label: '坐标',
+          type: 'uv',
+          defaultValue: [0.5, 0.5],
+          previewSource: 'uv',
+          description: '输入二维采样坐标（默认接收网格 UV 0，也可连入自定义变换后的坐标）',
+        },
   ]
   if (options.timeSpeed !== undefined) {
     inputs.push({
@@ -192,7 +216,7 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
 
   const outerGraph = withScopedAggregates([aggregate], () => {
     const outer = new GraphBuilder()
-    const uv = outer.node('uv', 0, 0)
+    const coordNode = is3DCoord ? outer.node('position', 0, 0) : outer.node('uv', 0, 0)
     const clock =
       options.timeSpeed !== undefined
         ? outer.node('time', 0, 1, { params: { speed: options.timeSpeed } })
@@ -202,26 +226,89 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
       preview: true,
     })
 
-    outer.link(uv, aggNode, 'coord', 'uv0')
+    if (is3DCoord) {
+      outer.link(coordNode, aggNode, 'coord')
+    } else {
+      outer.link(coordNode, aggNode, 'coord', 'uv0')
+    }
     if (clock) outer.link(clock, aggNode, 'time')
 
     if (options.material === 'standard') {
-      const rScale = options.roughnessMap?.scale ?? -0.32
-      const rOffset = options.roughnessMap?.offset ?? 0.58
-      const metalness = options.roughnessMap?.metalness ?? 0.06
+      const cfg = options.roughnessMap
+      const rScale = cfg?.scale ?? -0.32
+      const rOffset = cfg?.offset ?? 0.58
+      const metallic = cfg?.metallic ?? 0.06
+      const normalStrength = cfg?.normalStrength ?? 0
+      const normalScale = cfg?.normalScale ?? 1
+      const detailCfg = is3DCoord ? cfg?.detailNormal : undefined
+      const emissiveIntensity = cfg?.emissiveIntensity ?? 0
+      const displacementScale = cfg?.displacementScale ?? 0
+      const displacementMidlevel = cfg?.displacementMidlevel ?? 0.5
+
       const roughNode = options.hasHeightOutput
-        ? outer.node('wgsl.fma', 2.05, 0.9, { params: { b: rScale, c: rOffset } })
+        ? outer.node('wgsl.fma', 2.05, 0.85, { params: { b: rScale, c: rOffset } })
         : null
-      const std = outer.node('standardMaterial', 3.1, 0.15, {
-        params: { metalness, roughness: 0.36 },
+      const macroNormalNode =
+        options.hasHeightOutput && normalStrength > 0
+          ? outer.node('heightToNormal', 2.05, 1.75, { params: { strength: normalStrength } })
+          : null
+
+      let finalNormalNode = macroNormalNode
+      if (macroNormalNode && detailCfg) {
+        const detailScale = outer.node('product', 0.9, 2.55, {
+          signature: 'color',
+          params: { b: [detailCfg.scale, detailCfg.scale, detailCfg.scale] },
+        })
+        const detailNoise = outer.node('simplexNoise', 1.85, 2.55, {
+          signature: 'color',
+          params: { seed: detailCfg.seed },
+        })
+        const detailNormal = outer.node('heightToNormal', 2.75, 2.55, {
+          params: { strength: detailCfg.strength },
+        })
+        const blendedNormal = outer.node('normalBlend', 3.45, 1.85, {
+          params: { weight: detailCfg.weight },
+        })
+        outer.link(coordNode, detailScale, 'a')
+        outer.link(detailScale, detailNoise, 'coord')
+        outer.link(detailNoise, detailNormal, 'height')
+        outer.link(macroNormalNode, blendedNormal, 'base')
+        outer.link(detailNormal, blendedNormal, 'detail')
+        finalNormalNode = blendedNormal
+      }
+
+      const stdCol = detailCfg ? 4.35 : 3.15
+      const outCol = detailCfg ? 5.45 : 4.25
+      const std = outer.node('standardMaterial', stdCol, 0.15, {
+        params: {
+          metallic,
+          roughness: 0.36,
+          ...(normalScale !== 1 ? { normalScale } : {}),
+          ...(emissiveIntensity > 0 ? { emissiveIntensity } : {}),
+        },
       })
-      const matOut = outer.node('materialOutput', 4.15, 0.15)
+      const matOut = outer.node('materialOutput', outCol, 0.15, {
+        params: {
+          ...(cfg?.doubleSide ? { side: 'double' } : {}),
+          ...(displacementScale !== 0 ? { displacementScale, displacementMidlevel } : {}),
+        },
+      })
       outer.link(aggNode, std, 'baseColor', 'color')
+      if (emissiveIntensity > 0) {
+        outer.link(aggNode, std, 'emissive', 'color')
+      }
       if (roughNode) {
         outer.link(aggNode, roughNode, 'a', 'height')
         outer.link(roughNode, std, 'roughness')
       }
+      if (macroNormalNode && finalNormalNode) {
+        outer.link(aggNode, macroNormalNode, 'height', 'height')
+        outer.link(finalNormalNode, std, 'normal')
+      }
       outer.link(std, matOut, 'color')
+      if (options.hasHeightOutput && displacementScale !== 0) {
+        outer.link(aggNode, matOut, 'displacement', 'height')
+      }
     } else {
       const basic = outer.node('basicMaterial', 2.15, 0.15)
       const matOut = outer.node('materialOutput', 3.2, 0.15, {
