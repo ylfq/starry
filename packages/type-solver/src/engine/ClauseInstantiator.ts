@@ -3,9 +3,7 @@
  */
 
 import {
-  EMPTY_ENV,
   firstBitIndex,
-  indexToBit,
   maskToIndices,
   type AxisExpr,
   type ConcreteBindings,
@@ -17,7 +15,6 @@ import {
 } from '../ast/TypeAst'
 import { packTypeKey, type CompiledDomain } from '../domain/CompiledDomain'
 import type { ConcretePortPair } from '../domain/TypeDomainSpec'
-import { unifyTypeExprs } from './BitmaskUnifier'
 
 /** 在具体绑定下求值单个轴表达式的确定取值下标（0-based）。 */
 function evalConcreteAxis(expr: AxisExpr, bindings: ConcreteBindings): number {
@@ -132,30 +129,16 @@ export function instantiateClausePorts<TConcrete extends string>(
   return { inputs, outputs }
 }
 
-/** 由槽位取值数组构建带参数名映射的 `ConcreteBindings`。 */
-export function buildBindings<TConcrete extends string>(
-  domain: CompiledDomain<TConcrete>,
-  clause: GenericClause,
-  values: readonly number[],
-): ConcreteBindings {
-  const named = new Map<string, string>()
-  for (let i = 0; i < clause.typeParams.length; i++) {
-    const tp = clause.typeParams[i]!
-    const idx = values[i]!
-    named.set(tp.name, domain.axes[tp.axis]!.spec.values[idx]!)
-  }
-  return { clauseIndex: clause.index, values: values.slice(), named }
+/** 由槽位取值数组构建紧凑的 `ConcreteBindings`。 */
+export function buildBindings(clauseIndex: number, values: readonly number[]): ConcreteBindings {
+  return { clauseIndex, values: values.slice() }
 }
 
 /** 按指定紧凑变量域（未传时取子句初始声明掩码）DFS 枚举单条子句的全部具体绑定。 */
-export function enumerateClauseBindings<TConcrete extends string>(
-  domain: CompiledDomain<TConcrete>,
-  clause: GenericClause,
-  env?: VarEnv,
-): ConcreteBindings[] {
+export function enumerateClauseBindings(clause: GenericClause, env?: VarEnv): ConcreteBindings[] {
   const params = clause.typeParams
   if (params.length === 0) {
-    return [{ clauseIndex: clause.index, values: [], named: new Map() }]
+    return [{ clauseIndex: clause.index, values: [] }]
   }
 
   const results: ConcreteBindings[] = []
@@ -163,7 +146,7 @@ export function enumerateClauseBindings<TConcrete extends string>(
 
   function dfs(slot: number): void {
     if (slot === params.length) {
-      results.push(buildBindings(domain, clause, current))
+      results.push(buildBindings(clause.index, current))
       return
     }
     const tp = params[slot]!
@@ -180,13 +163,10 @@ export function enumerateClauseBindings<TConcrete extends string>(
 }
 
 /** 枚举整个 `TypeScheme` 所有子句的合法具体绑定列表。 */
-export function enumerateSchemeBindings<TConcrete extends string>(
-  domain: CompiledDomain<TConcrete>,
-  scheme: TypeScheme<TConcrete>,
-): ConcreteBindings[] {
+export function enumerateSchemeBindings<TConcrete extends string>(scheme: TypeScheme<TConcrete>): ConcreteBindings[] {
   const out: ConcreteBindings[] = []
   for (let i = 0; i < scheme.clauses.length; i++) {
-    out.push(...enumerateClauseBindings(domain, scheme.clauses[i]!))
+    out.push(...enumerateClauseBindings(scheme.clauses[i]!))
   }
   return out
 }
@@ -197,7 +177,7 @@ export function computeDefaultBindings<TConcrete extends string>(
   scheme: TypeScheme<TConcrete>,
 ): ConcreteBindings {
   if (scheme.preferredFirst !== undefined) {
-    for (const b of enumerateSchemeBindings(domain, scheme)) {
+    for (const b of enumerateSchemeBindings(scheme)) {
       const clause = scheme.clauses[b.clauseIndex]!
       const ports = instantiateClausePorts(domain, clause, b)
       const pivot = bindingPivot(domain, clause, b, ports.inputs, ports.outputs)
@@ -210,24 +190,7 @@ export function computeDefaultBindings<TConcrete extends string>(
     const idx = firstBitIndex(clause.typeParams[i]!.mask)
     values[i] = idx >= 0 ? idx : 0
   }
-  return buildBindings(domain, clause, values)
-}
-
-/** 检查具体类型能否合法匹配单态化后端口的 `TypeExpr`。 */
-export function concreteMatchesPortExpr<TConcrete extends string>(
-  domain: CompiledDomain<TConcrete>,
-  emitted: TConcrete,
-  portExpr: TypeExpr,
-  bindings: ConcreteBindings,
-): boolean {
-  const emittedId = domain.typeToId.get(emitted)
-  if (emittedId === undefined) return false
-  const emittedExpr = domain.exactExprById[emittedId]!
-  const fixedEnv = new Int32Array(bindings.values.length)
-  for (let i = 0; i < bindings.values.length; i++) {
-    fixedEnv[i] = indexToBit(bindings.values[i]!)
-  }
-  return unifyTypeExprs(domain, emittedExpr, EMPTY_ENV, portExpr, fixedEnv).ok
+  return buildBindings(clause.index, values)
 }
 
 /** 提取一条具体绑定的代表主类型（`pivot`），支持领域自定义覆写。 */
@@ -239,7 +202,9 @@ export function bindingPivot<TConcrete extends string>(
   outputs: readonly ConcretePortPair<TConcrete>[],
 ): TConcrete | undefined {
   if (domain.spec.computePivot) {
-    return domain.spec.computePivot(clause, bindings, inputs, outputs)
+    return domain.spec.computePivot(clause, bindings, inputs, outputs, (expr, b) =>
+      evaluateTypeExpr(domain, expr, b),
+    )
   }
   if (clause.variadicOutputs && clause.inputs[0]) {
     return evaluateTypeExpr(domain, clause.inputs[0].type, bindings)

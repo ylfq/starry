@@ -47,13 +47,14 @@ export const NODE_DOMAINS: readonly NodeDomainSpec[] = [
   { id: 'aggregate', shortLabel: '自定义', label: '自定义纯运算节点', accent: '#38bdf8', icon: 'aggregate' },
 ] as const
 
+/** 按顶层领域标识索引的只读领域元信息映射表。 */
 export const NODE_DOMAIN_BY_ID: Readonly<Record<NodeDomainId, NodeDomainSpec>> = Object.freeze(
   Object.fromEntries(NODE_DOMAINS.map(d => [d.id, d])) as Record<NodeDomainId, NodeDomainSpec>,
 )
 
-/** 全量 167 节点在 20 个正交子分类中的权威归属表。 */
+/** 全量 168 节点在 21 个正交子分类中的权威归属表。 */
 export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
-  // ── 1. 接口（数据输入、几何流与管线终点，16 节点） ──
+  // ── 1. 接口（数据输入、节点接口、几何流与管线终点，17 节点） ──
   {
     id: 'io-input',
     domain: 'io',
@@ -373,7 +374,14 @@ for (const cat of NODE_CATEGORIES) {
   }
 }
 
-const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set(['uv', 'time', 'value', 'uniform', 'aggregateInput'])
+const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set([
+  'uv',
+  'time',
+  'value',
+  'wgsl.value',
+  'uniform',
+  'aggregateInput',
+])
 const OUTPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set([
   'materialOutput',
   'mrtOutput',
@@ -437,16 +445,6 @@ export function isBuiltinAllowedInAggregate(kind: Kind): boolean {
 /** 查询节点所属权威子分类名称（未命中时回退至原始 `fallback`）。 */
 export function canonicalNodeGroup(kind: string, fallback: string): string {
   return CATEGORY_BY_KIND.get(kind)?.name ?? fallback
-}
-
-/** 查询节点所属子分类规格。 */
-export function nodeCategoryOf(kind: string): NodeCategorySpec | undefined {
-  return CATEGORY_BY_KIND.get(kind)
-}
-
-/** 查询节点所属顶层功能领域标识。 */
-export function nodeDomainOf(kind: string): NodeDomainId {
-  return CATEGORY_BY_KIND.get(kind)?.domain ?? 'math'
 }
 
 /** 判断节点是否为星河宏观视图中的输入源锚点星（UV / 时间 / 数值 / Uniform）。 */

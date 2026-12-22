@@ -36,12 +36,14 @@ export function useViewport<TNode extends BaseGraphNode>(
   nodes: () => readonly TNode[],
   metaById: ComputedRef<Map<string, NodeRenderMeta>>,
   position: (node: TNode) => Point,
-  metrics: CanvasLayoutMetrics = DEFAULT_LAYOUT_METRICS,
-  zoomBounds: ViewportZoomBounds = {},
+  metricsInput: CanvasLayoutMetrics | (() => CanvasLayoutMetrics) = DEFAULT_LAYOUT_METRICS,
+  zoomBoundsInput: ViewportZoomBounds | (() => ViewportZoomBounds) = {},
 ) {
-  const minZoom = zoomBounds.minZoom ?? 0.15
-  const maxZoom = zoomBounds.maxZoom ?? 2
-  const fitMinZoom = zoomBounds.fitMinZoom ?? Math.max(0.15, minZoom)
+  const getMetrics = typeof metricsInput === 'function' ? metricsInput : () => metricsInput
+  const getZoomBounds = typeof zoomBoundsInput === 'function' ? zoomBoundsInput : () => zoomBoundsInput
+  const minZoom = () => getZoomBounds().minZoom ?? 0.15
+  const maxZoom = () => getZoomBounds().maxZoom ?? 2
+  const fitMinZoom = () => getZoomBounds().fitMinZoom ?? Math.max(0.15, minZoom())
   const bounds = ref({ width: 0, height: 0 })
   const offset = ref<Point>({ x: 0, y: 0 })
   const zoom = ref(1)
@@ -164,6 +166,7 @@ export function useViewport<TNode extends BaseGraphNode>(
 
   /** 计算指定节点上方居中预览框的世界坐标。 */
   function previewPosition(node: TNode): Point {
+    const metrics = getMetrics()
     const meta = metaById.value.get(node.id)
     const width = meta?.width ?? 200
     return previewBoxPosition(width, position(node), metrics.previewSize, metrics.previewGap)
@@ -185,7 +188,7 @@ export function useViewport<TNode extends BaseGraphNode>(
   function revealPreview(node: TNode): void {
     cancelFlight()
     const p = previewPosition(node)
-    const size = metrics.previewSize * goalZoom
+    const size = getMetrics().previewSize * goalZoom
     const dx = p.x * goalZoom + goalOffset.x
     const dy = p.y * goalZoom + goalOffset.y
     panTo(
@@ -221,7 +224,7 @@ export function useViewport<TNode extends BaseGraphNode>(
     smooth = true,
   ): void {
     cancelFlight()
-    const scale = Math.min(maxZoom, Math.max(minZoom, next))
+    const scale = Math.min(maxZoom(), Math.max(minZoom(), next))
     if (!smooth || prefersReducedMotion()) {
       const fixedNow = world(pivot)
       applyImmediate(scale, { x: pivot.x - fixedNow.x * scale, y: pivot.y - fixedNow.y * scale })
@@ -251,17 +254,18 @@ export function useViewport<TNode extends BaseGraphNode>(
     stopDamping()
     const { width, height } = bounds.value
     if (!width || !height) return
-    const clampedZoom = Math.min(maxZoom, Math.max(minZoom, targetZoom))
+    const clampedZoom = Math.min(maxZoom(), Math.max(minZoom(), targetZoom))
     if (prefersReducedMotion() || durationMs <= 0) {
       applyImmediate(clampedZoom, targetOffset)
       return
     }
     const startZoom = zoom.value
-    const startOffset = { ...offset.value }
     const startTime = performance.now()
     const logStart = Math.log(startZoom)
     const logEnd = Math.log(clampedZoom)
     const startCenter = world({ x: width / 2, y: height / 2 })
+    const endOffsetResidualX = targetOffset.x - (width / 2 - focusWorld.x * clampedZoom)
+    const endOffsetResidualY = targetOffset.y - (height / 2 - focusWorld.y * clampedZoom)
 
     const step = (now: number) => {
       const rawT = Math.min(1, (now - startTime) / durationMs)
@@ -273,16 +277,8 @@ export function useViewport<TNode extends BaseGraphNode>(
         rawT >= 1
           ? targetOffset
           : {
-              x:
-                width / 2 -
-                cx * curZoom +
-                (startOffset.x - (width / 2 - startCenter.x * startZoom)) * (1 - t) +
-                (targetOffset.x - (width / 2 - focusWorld.x * clampedZoom)) * t,
-              y:
-                height / 2 -
-                cy * curZoom +
-                (startOffset.y - (height / 2 - startCenter.y * startZoom)) * (1 - t) +
-                (targetOffset.y - (height / 2 - focusWorld.y * clampedZoom)) * t,
+              x: width / 2 - cx * curZoom + endOffsetResidualX * t,
+              y: height / 2 - cy * curZoom + endOffsetResidualY * t,
             }
       zoom.value = curZoom
       offset.value = nextOff
@@ -298,7 +294,7 @@ export function useViewport<TNode extends BaseGraphNode>(
   function focusPoint(worldPt: Point, targetZoom = 1, durationMs = 240): void {
     const { width, height } = bounds.value
     if (!width || !height) return
-    const clampedZoom = Math.min(maxZoom, Math.max(minZoom, targetZoom))
+    const clampedZoom = Math.min(maxZoom(), Math.max(minZoom(), targetZoom))
     const targetOffset: Point = {
       x: width / 2 - worldPt.x * clampedZoom,
       y: height / 2 - worldPt.y * clampedZoom,
@@ -320,7 +316,7 @@ export function useViewport<TNode extends BaseGraphNode>(
       const pos = position(n)
       const meta = metaById.value.get(n.id)
       const w = meta?.width ?? 200
-      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, metrics)
+      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, getMetrics())
       const topY = meta?.previewEnabled ? previewPosition(n).y : pos.y
       if (pos.x < minX) minX = pos.x
       if (topY < minY) minY = topY
@@ -351,7 +347,7 @@ export function useViewport<TNode extends BaseGraphNode>(
     const marginX = width < 550 ? 16 : 33
     const usableHeight = Math.max(110, height - 75)
     const scale = Math.max(
-      fitMinZoom,
+      fitMinZoom(),
       Math.min(1.12, (width - 2 * marginX) / graphWidth, (usableHeight - 32) / graphHeight),
     )
     const targetZoom = Math.abs(1 - scale) < 0.07 ? Math.min(1, scale) : scale

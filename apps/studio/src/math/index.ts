@@ -7,6 +7,7 @@ export {
   isScalarType,
   laneCount,
   laneType,
+  makeMathType,
   matrixIdentity,
   matrixSize,
   matrixTypes,
@@ -14,14 +15,12 @@ export {
   op,
   scalarTypes,
   scalarWgsl,
-  shortVector,
   typeName,
   unit,
   validLane,
   vectorTypes,
-  widths,
+  type GenWidth,
   type MathInput,
-  type MathOptions,
   type MathSpec,
   type MathType,
   type MatrixType,
@@ -30,4 +29,4 @@ export {
   type WgslHelper,
   type Width,
 } from './MathTypes'
-export { aggregateDistance, scalarLabel, typeTraits, type TypeTraits } from './TypeTraits'
+export { aggregateDistance, typeTraits } from './TypeTraits'

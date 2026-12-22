@@ -3,6 +3,7 @@
  * 作为独立顶层模块位于 `graph` 之上、`gpu` 与 `editor` 之下，彻底避免渲染层与编辑层循环依赖。
  */
 
+import type { PreviewMode } from '../gpu/types'
 import type { Graph } from '../graph'
 import { amberCase, glacierCase, indigoCase, pulseCase } from './ClassicCases'
 import { auroraWarpCase, iridescentSilkCase, moltenCausticsCase, oceanCausticsCase } from './FluidCases'
@@ -23,16 +24,6 @@ export type { ShowcasePayload }
 
 /** 案例库筛选分类标识。 */
 export type ShowcaseCategoryId = 'all' | 'pbr' | 'dynamic' | 'fluid' | 'optical' | 'aggregate'
-
-/** 案例封面可选渲染几何体模式（与 `PreviewMode` 严格对齐，保持顶层无循环依赖）。 */
-export type ShowcaseCoverMode = 'plane' | 'sphere' | 'crystal' | 'box' | 'torus' | 'cloth'
-
-/** 单个案例可选的默认封面 3D 视角覆盖参数。 */
-export interface ShowcaseCoverPose {
-  readonly yaw?: number
-  readonly pitch?: number
-  readonly zoom?: number
-}
 
 /** 案例分类页签元信息。 */
 export interface ShowcaseCategory {
@@ -60,9 +51,7 @@ export interface ShowcaseCase {
   readonly category: Exclude<ShowcaseCategoryId, 'all' | 'dynamic'>
   readonly animated: boolean
   /** 案例库卡片默认展示的封面渲染几何体（用户亦可在界面自由切换）。 */
-  readonly coverMode: ShowcaseCoverMode
-  /** 可选：自定义该案例默认封面 3D 镜头姿态（未指定时按 `coverMode` 选用预设英雄角度）。 */
-  readonly coverPose?: ShowcaseCoverPose
+  readonly coverMode: PreviewMode
   readonly tint: string
   readonly description: string
   readonly tags: readonly string[]
@@ -293,9 +282,4 @@ export function showcaseInfo(id: ShowcaseId): ShowcaseCase {
 /** 按案例 ID 构造一份完整的案例载荷（包含主着色器图与附带自定义聚合节点定义）。 */
 export function showcaseDocument(id: ShowcaseId): ShowcasePayload {
   return showcaseInfo(id).build()
-}
-
-/** 按案例 ID 获取主着色器节点图实例（兼容仅需主图的轻量统计场景）。 */
-export function showcaseGraph(id: ShowcaseId): Graph {
-  return showcaseDocument(id).graph
 }

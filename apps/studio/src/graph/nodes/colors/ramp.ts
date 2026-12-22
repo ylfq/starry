@@ -1,12 +1,14 @@
+/** 「颜色渐变（Color Ramp）」三段色带映射节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { colorParam, rangeParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 将标量强度经对比度曲线映射到暗部/中间调/高光三色色带的节点。 */
 export const rampNode: NodeDefinition = defineNode({
   kind: 'ramp',
   label: '颜色渐变',
   en: 'Color Ramp',
-  group: '颜色',
   color: '#ce916d',
   description: '将输入强度映射到自定义色带。',
   types: ['(factor: f32, shadow: f32 | vec<3, f32>, mid: f32 | vec<3, f32>, highlight: f32 | vec<3, f32>, contrast: f32): vec<3, f32>'],

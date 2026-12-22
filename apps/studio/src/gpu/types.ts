@@ -1,0 +1,102 @@
+/**
+ * WebGPU 渲染子系统零依赖公共类型与常量契约（不导入 `three/webgpu` / `three/tsl`）。
+ * 供 UI 组件、编辑器状态、文档编解码器与案例库目录直接引用，避免非 GPU 模块拉入 WebGPU 运行时依赖。
+ */
+
+/** TSL 表达式求值阶段分类。 */
+export type EvalStage = 'fragment' | 'vertex' | 'thumbnail-plane' | 'thumbnail-sphere' | 'compute'
+
+/** 材质预览几何体模式：二维平面或五种三维网格模型（球体、硬边水晶多面体、圆角方块、环结、曲面）。 */
+export type PreviewMode = 'plane' | 'sphere' | 'crystal' | 'box' | 'torus' | 'cloth'
+
+/** 判断预览模式是否为三维几何体视窗。 */
+export function is3DPreviewMode(mode: PreviewMode): boolean {
+  return mode !== 'plane'
+}
+
+/** 判断几何体在自动展示与悬停预览时是否适合水平自转（球体、水晶、方块、环结旋转；布面与平面保持正向）。 */
+export function isRotatablePreviewMode(mode: PreviewMode): boolean {
+  return mode === 'sphere' || mode === 'crystal' || mode === 'box' || mode === 'torus'
+}
+
+/** MRT 多渲染目标视窗检视模式（单目标切换或 2×2 四宫格同屏对比）。 */
+export type PreviewChannel = 'target0' | 'mrt1' | 'mrt2' | 'mrt3' | 'quad'
+
+/** MRT 多渲染目标检视模式展示清单。 */
+export const PREVIEW_CHANNELS: readonly { readonly id: PreviewChannel; readonly label: string }[] = [
+  { id: 'target0', label: 'Target 0 · 主渲染' },
+  { id: 'mrt1', label: 'MRT 1 · 附件 1' },
+  { id: 'mrt2', label: 'MRT 2 · 附件 2' },
+  { id: 'mrt3', label: 'MRT 3 · 附件 3' },
+  { id: 'quad', label: 'MRT 2×2 四宫格' },
+] as const
+
+/** WebGPU 设备运行状态机。 */
+export type GPUStatus = 'initializing' | 'ready' | 'lost' | 'recovering' | 'failed'
+
+/** 支持单张 PNG 导出的 MRT 渲染目标或聚合节点输出通道标识。 */
+export type BakeChannel = 'target0' | 'mrt1' | 'mrt2' | 'mrt3' | 'aggregate'
+
+/** 主预览单帧绘制的触发来源分类。 */
+export type MainDrawReason = 'animation' | 'interactive' | 'static'
+
+/** 主预览单帧渲染耗时与尺寸遥测数据（供自适应分辨率控制器消费）。 */
+export interface MainFrameMetrics {
+  readonly timestamp: number
+  readonly cpuMs: number
+  /** 请求 `requestAnimationFrame` 到实际进入渲染回调的调度等待时长（ms，不受稀疏输入间隔干扰）。 */
+  readonly rafDelayMs: number
+  /** 真实估算 GPU/CPU 渲染耗时；当上一帧 WebGPU 队列探针仍在等待完成时为 `null` 以避免低估。 */
+  readonly workMs: number | null
+  /** 仅在连续动画播放帧间有效；交互/静态按需重绘时恒为 `null`，避免把慢速拖动或滚轮间隔误判为卡顿。 */
+  readonly intervalMs: number | null
+  readonly reason: MainDrawReason
+  readonly width: number
+  readonly height: number
+  readonly programSwitched: boolean
+}
+
+/** 主预览相机与照明视图选项。 */
+export interface MainViewConfig {
+  pitch?: number
+  zoom?: number
+  exposure?: number
+  envIntensity?: number
+  /** 为真时标记本次配置变更来自用户主动交互（如三维拖拽、滚轮缩放），用于自适应分辨率性能采样分类。 */
+  interactive?: boolean
+}
+
+/** 三维轨道相机与环境绘制参数。 */
+export interface SurfaceDrawOptions {
+  pitch?: number
+  zoom?: number
+  exposure?: number
+  /** 场景环境贴图强度倍率（默认 1.0，同时作用于 PMREM IBL 采样与 3D 视窗 HDR 背景亮度）。 */
+  envIntensity?: number
+  /** 为真时启用 3D PBR 透视场景与 HDR IBL 环境贴图；否则沿用正交场景。 */
+  pbrScene?: boolean
+}
+
+/** 存盘于 `DocumentState.assets` 中的单张用户导入位图元数据记录（大体积二进制载荷由 `AssetBlobStore` 托管）。 */
+export interface TextureAssetRecord {
+  name: string
+  width?: number | undefined
+  height?: number | undefined
+  /** 内容修订号（替换同 ID 资源时递增触发重新解码）。 */
+  rev?: number | undefined
+  /** 上传瞬态二进制对象（写入文档状态时自动剥离存入 `AssetBlobStore`）。 */
+  blob?: Blob | undefined
+  /** 仅在导入/导出 `.starry.json` 跨设备归档时携带；内存与撤销栈中不保存。 */
+  dataUrl?: string | undefined
+}
+
+/** 内置零网络依赖的程序化测试贴图选项清单。 */
+export const BUILTIN_TEXTURE_ASSETS: readonly { readonly id: string; readonly label: string }[] = [
+  { id: 'builtin:checker', label: '内置 · UV 诊断棋盘格' },
+  { id: 'builtin:grid', label: '内置 · PBR 标尺网格' },
+  { id: 'builtin:brushed', label: '内置 · 金属拉丝纹' },
+  { id: 'builtin:weave', label: '内置 · 碳纤经纬编织' },
+] as const
+
+/** 节点缩略图物理像素边长上限（与 WebGPU 4× MSAA 及 `useGPUThumbnails` 统一约束）。 */
+export const MAX_THUMBNAIL_PIXEL_SIZE = 200

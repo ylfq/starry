@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "pnpm --filter @starry/studio dev",
     "typecheck": "vue-tsc -b",
-    "check:boundaries": "node -e \"import('node:fs').then(fs=>import('node:path').then(path=>{const checks=[{dir:'packages/type-solver/src',forbidden:['@starry/node-canvas','@starry/studio','three','vue']},{dir:'packages/node-canvas/src',forbidden:['@starry/type-solver','@starry/studio','three']},{dir:'packages/node-canvas/src/core',forbidden:['vue']}];const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):[path.join(d,e.name)]);for(const {dir,forbidden} of checks){for(const f of walk(dir)){const t=fs.readFileSync(f,'utf8');for(const m of forbidden){const re=new RegExp('(?:from|import)\\\\s*[\\x27\\x22]'+m.replace('/','\\\\/')+'(?:[\\x27\\x22/])');if(re.test(t)){console.error('Boundary violation in '+f+': '+m);process.exit(1)}}}}console.log('Package boundary check passed.')}))\"",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
     "build": "pnpm typecheck && pnpm --filter @starry/studio build",
     "preview": "pnpm --filter @starry/studio preview"
   },

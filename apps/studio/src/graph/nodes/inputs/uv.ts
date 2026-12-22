@@ -1,12 +1,14 @@
+/** 「UV 坐标（UV）」网格多通道纹理坐标输入节点定义。 */
+
 import { splitOutput } from '../../compile/ShaderOperations'
 import { defineNode } from '../../NodeDefinitionFactory'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 输出网格 `uv` / `uv1` / `uv2` / `uv3` 四通道二维纹理坐标的节点。 */
 export const uvNode: NodeDefinition = defineNode({
   kind: 'uv',
   label: 'UV 坐标',
   en: 'UV',
-  group: '输入',
   color: '#6fa8d2',
   description:
     '多插槽直接输出网格顶点的 UV 0..3 纹理映射坐标通道（底层直接复用内置 Attribute uv / uv1..3 数据源）以及点精灵 PointUV。',

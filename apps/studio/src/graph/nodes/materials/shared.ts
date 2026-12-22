@@ -7,6 +7,7 @@ import type { EnvCombineMode, LitSurfaceCommon } from '../../compile/ShaderOpera
 import type { GNode, InputPort } from '../../GraphTypes'
 import { booleanParam, colorParam, enumParam, rangeParam, type ParamSpec } from '../../ParamSpecs'
 
+/** 材质节点通用的基础色输入端口定义。 */
 export const BASE_COLOR_PORT: InputPort = {
   key: 'baseColor',
   label: '基础色',
@@ -14,6 +15,7 @@ export const BASE_COLOR_PORT: InputPort = {
   section: '基础表面',
 }
 
+/** 受光材质共享的法线、凹凸高度、自发光与环境遮蔽端口列表。 */
 export const LIT_COMMON_PORTS: readonly InputPort[] = [
   {
     key: 'normal',
@@ -33,6 +35,7 @@ export const LIT_COMMON_PORTS: readonly InputPort[] = [
   { key: 'ao', label: '环境遮蔽', type: 'scalar', section: '自发光与遮蔽' },
 ]
 
+/** 构造带默认十六进制色值与说明文案的基础色参数规格。 */
 export function makeBaseColorParam(defaultHex = '#d6ded9', description?: string): ParamSpec {
   return colorParam(
     'baseColor',
@@ -43,6 +46,7 @@ export function makeBaseColorParam(defaultHex = '#d6ded9', description?: string)
   )
 }
 
+/** 构造环境反射混合模式（Multiply / Mix / Add）枚举参数规格。 */
 export function makeEnvCombineParam(defaultMode: EnvCombineMode = 'multiply'): ParamSpec {
   return enumParam(
     'envCombine',
@@ -61,10 +65,12 @@ export function makeEnvCombineParam(defaultMode: EnvCombineMode = 'multiply'): P
   )
 }
 
+/** 安全读取环境反射混合模式，非法值时回退至默认模式。 */
 export function readEnvCombineMode(raw: unknown, fallback: EnvCombineMode = 'multiply'): EnvCombineMode {
   return raw === 'mix' || raw === 'add' || raw === 'multiply' ? raw : fallback
 }
 
+/** 受光材质共享的折面着色、法线/凹凸强度、自发光强度、AO 与环境贴图强度参数规格。 */
 export const LIT_COMMON_PARAMS: readonly ParamSpec[] = [
   booleanParam('flatShading', '折面低多边形着色', false, {
     section: '基础表面',
@@ -103,6 +109,7 @@ export const LIT_COMMON_PARAMS: readonly ParamSpec[] = [
   }),
 ]
 
+/** 受光材质通用端口对应的类型签名片段列表（用于拼接材质节点完整类型签名）。 */
 export const LIT_COMMON_TYPE_ARGS = [
   'normal: vec<3, f32>',
   'height: f32',

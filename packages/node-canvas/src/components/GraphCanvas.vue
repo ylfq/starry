@@ -1,5 +1,8 @@
 <script lang="ts">
-// 同一文档内的所有画布共用 SVG 渐变标识空间，每个画布实例分配独立递增前缀
+/**
+ * 通用节点画布模块级共享状态：
+ * 同一文档内的所有画布共用 SVG 渐变标识命名空间，因此为每个画布实例分配独立递增前缀，避免 `<linearGradient id>` 冲突。
+ */
 let nextWireScope = 0
 </script>
 
@@ -11,19 +14,15 @@ let nextWireScope = 0
  * 接入宿主编辑器的预览表面、参数控件与领域装饰。
  */
 
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { CanvasAdapter, NodeRenderMeta } from '../adapter/CanvasAdapter'
 import { useCanvasDrag } from '../composables/useCanvasDrag'
 import { useCanvasDrop } from '../composables/useCanvasDrop'
 import { useCanvasWiring } from '../composables/useCanvasWiring'
+import { useDotGrid } from '../composables/useDotGrid'
 import { useViewport } from '../composables/useViewport'
 import { describeWires, indexConnections } from '../composables/WireConnections'
 import type { BaseGraph, BaseGraphEdge, BaseGraphNode, ConnectOutcome, PortRef } from '../core/GraphModel'
-import {
-  paintAdaptiveDotGrid,
-  resolveDotGridLayers,
-  resolveDotGridOctave,
-} from '../core/DotGrid'
 import {
   DEFAULT_LAYOUT_METRICS,
   computePortAnchor,
@@ -68,10 +67,11 @@ const emit = defineEmits<{
 const surface = ref<HTMLElement>()
 const dropGhostEl = ref<HTMLElement>()
 const gridCanvas = ref<HTMLCanvasElement>()
-let gridCtx: CanvasRenderingContext2D | null = null
 const mono = "'IBM Plex Mono', Consolas, monospace"
 const gradientPrefix = 'graph-wire-' + ++nextWireScope
 const layoutMetrics = computed(() => props.metrics ?? DEFAULT_LAYOUT_METRICS)
+
+// ==================== 节点元数据与连线索引 ====================
 
 const nodesById = computed(() => {
   const map = new Map<string, TNode>()
@@ -95,17 +95,20 @@ const connections = computed(() => indexConnections(props.graph.edges, nodesById
 const inputSources = computed(() => connections.value.inputs)
 const connectedOutputs = computed(() => connections.value.outputs)
 
+// ==================== 视口导航与交互状态机装配 ====================
+
+/** 拖拽期间由 `useCanvasDrag` 注入实时临时位移读取器，避免每帧触发全图数据变更。 */
 let positionOfNode: (node: TNode) => Point = node => node
 const viewport = useViewport(
   surface,
   () => props.graph.nodes,
   metaById,
   node => positionOfNode(node),
-  props.metrics ?? DEFAULT_LAYOUT_METRICS,
-  {
+  () => layoutMetrics.value,
+  () => ({
     ...(props.minZoom !== undefined ? { minZoom: props.minZoom } : {}),
     fitMinZoom: 0.24,
-  },
+  }),
 )
 
 function anchor(port: PortRef): Point {
@@ -118,10 +121,10 @@ const wiring = useCanvasWiring({
   graph: () => props.graph,
   metaById,
   inputSources,
-  adapter: props.adapter,
+  adapter: () => props.adapter,
   anchor,
-  connect: props.connect,
-  compatiblePorts: props.compatiblePorts,
+  connect: (from, to, input, output) => props.connect(from, to, input, output),
+  compatiblePorts: pending => props.compatiblePorts(pending),
   onDisconnect: (to, input) => emit('disconnect', to, input),
 })
 
@@ -130,10 +133,8 @@ const drop = useCanvasDrop({
   ghostEl: dropGhostEl,
   offset: viewport.offset,
   zoom: viewport.zoom,
-  local: viewport.local,
-  world: viewport.world,
   adapter: () => props.adapter.dragDrop,
-  metrics: props.metrics ?? DEFAULT_LAYOUT_METRICS,
+  metrics: () => layoutMetrics.value,
   onDropNode: (kind, x, y, meta) => emit('drop-node', kind, x, y, meta),
 })
 
@@ -144,7 +145,7 @@ const dragCtrl = useCanvasDrag({
   nodesById,
   metaById,
   selectedIds: () => props.selectedIds,
-  metrics: props.metrics ?? DEFAULT_LAYOUT_METRICS,
+  metrics: () => layoutMetrics.value,
   panOnDrag: () => Boolean(props.panOnDrag),
   isWiring: () => Boolean(wiring.pending.value),
   onSelect: id => emit('select', id),
@@ -196,135 +197,13 @@ const effectiveWorldOpacity = computed(() =>
 )
 const worldInteractive = computed(() => effectiveWorldOpacity.value > 0.12)
 
-// 单一缩放阈值直接切换点阵八度：稳态不保留半虚半实点，跨过阈值一次性短时平滑过渡至目标密度
-const DOT_GRID_TRANSITION_MS = 150
-const gridFromOctave = ref(resolveDotGridOctave(viewport.zoom.value))
-const gridToOctave = ref(gridFromOctave.value)
-const gridTransitionProgress = ref(1)
-let gridInitialized = false
-let gridSwitchRaf = 0
-
-function cancelGridSwitchRaf(): void {
-  if (gridSwitchRaf) {
-    cancelAnimationFrame(gridSwitchRaf)
-    gridSwitchRaf = 0
-  }
-}
-
-function startGridOctaveTransition(nextOctave: number): void {
-  cancelGridSwitchRaf()
-  const reduced =
-    typeof window !== 'undefined' &&
-    (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
-  if (reduced || effectiveWorldOpacity.value <= 0.01) {
-    gridFromOctave.value = nextOctave
-    gridToOctave.value = nextOctave
-    gridTransitionProgress.value = 1
-    return
-  }
-
-  let initialProgress = 0
-  if (gridTransitionProgress.value < 1 && nextOctave === gridFromOctave.value) {
-    // 过渡中途反向跨回原八度：对称翻转进度以保持当前细层瞬时透明度连续无跳变
-    initialProgress = 1 - gridTransitionProgress.value
-    gridFromOctave.value = gridToOctave.value
-    gridToOctave.value = nextOctave
-  } else {
-    gridFromOctave.value = gridToOctave.value
-    gridToOctave.value = nextOctave
-  }
-
-  gridTransitionProgress.value = initialProgress
-  const remainingSpan = 1 - initialProgress
-  const duration = Math.max(40, DOT_GRID_TRANSITION_MS * remainingSpan)
-  const startTime = performance.now()
-
-  const step = (now: number) => {
-    const rawT = Math.min(1, (now - startTime) / duration)
-    const eased = 1 - Math.pow(1 - rawT, 3)
-    if (rawT >= 1) {
-      gridFromOctave.value = gridToOctave.value
-      gridTransitionProgress.value = 1
-      gridSwitchRaf = 0
-      return
-    }
-    gridTransitionProgress.value = initialProgress + remainingSpan * eased
-    gridSwitchRaf = requestAnimationFrame(step)
-  }
-  gridSwitchRaf = requestAnimationFrame(step)
-}
-
-watch(
-  [viewport.zoom, () => viewport.bounds.value.width > 0],
-  ([z, hasBounds]) => {
-    if (!gridInitialized) {
-      const initial = resolveDotGridOctave(z)
-      gridFromOctave.value = initial
-      gridToOctave.value = initial
-      gridTransitionProgress.value = 1
-      if (hasBounds) gridInitialized = true
-      return
-    }
-    const nextOctave = resolveDotGridOctave(z, gridToOctave.value)
-    if (nextOctave !== gridToOctave.value) {
-      startGridOctaveTransition(nextOctave)
-    }
-  },
-  { immediate: true },
-)
-
-onBeforeUnmount(cancelGridSwitchRaf)
-
-const dotGridLayers = computed(() =>
-  resolveDotGridLayers({
-    zoom: viewport.zoom.value,
-    fromOctave: gridFromOctave.value,
-    toOctave: gridToOctave.value,
-    progress: gridTransitionProgress.value,
-    opacity: effectiveWorldOpacity.value,
-  }),
-)
-
-const DOT_GRID_BG_COLOR = '#080b11'
-
-function drawDotGrid(): void {
-  const canvas = gridCanvas.value
-  if (!canvas) return
-  const { width, height } = viewport.bounds.value
-  if (width <= 0 || height <= 0) return
-
-  // 背景微点阵无需超过 1.5x 物理分辨率，显著降低高分屏每帧像素填充与显存占用
-  const dpr = Math.min(1.5, Math.max(1, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))
-  const bw = Math.max(1, Math.round(width * dpr))
-  const bh = Math.max(1, Math.round(height * dpr))
-  if (canvas.width !== bw || canvas.height !== bh) {
-    canvas.width = bw
-    canvas.height = bh
-    gridCtx = null
-  }
-  if (!gridCtx) {
-    // 使用不透明 2D 上下文免除合成器整屏透明混合开销
-    gridCtx = canvas.getContext('2d', { alpha: false })
-    if (!gridCtx) return
-  }
-
-  paintAdaptiveDotGrid(
-    gridCtx,
-    width,
-    height,
-    bw / width,
-    bh / height,
-    viewport.offset.value,
-    dotGridLayers.value,
-    DOT_GRID_BG_COLOR,
-  )
-}
-
-watch(
-  [gridCanvas, viewport.bounds, viewport.offset, viewport.zoom, dotGridLayers],
-  drawDotGrid,
-  { flush: 'post', immediate: true },
-)
+const { layers: dotGridLayers } = useDotGrid({
+  canvas: gridCanvas,
+  bounds: viewport.bounds,
+  offset: viewport.offset,
+  zoom: viewport.zoom,
+  opacity: effectiveWorldOpacity,
+})
 
 const wires = computed(() =>
   describeWires(props.graph.edges, metaById.value, props.adapter, anchor, gradientPrefix),
@@ -373,13 +252,13 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
       marqueeing: dragCtrl.drag.value?.kind === 'marquee' && dragCtrl.drag.value.moved,
       wiring: wiring.pending.value,
       'drop-active': !!drop.dropPreview.value,
-      'grid-hidden': dotGridLayers.length === 0,
     }"
     :style="{
       '--canvas-mono': mono,
       '--header-height': layoutMetrics.headerHeight + 'px',
       '--output-height': layoutMetrics.outputHeight + 'px',
       '--row-height': layoutMetrics.rowHeight + 'px',
+      '--bottom-padding': layoutMetrics.bottomPadding + 'px',
     }"
     @mousedown="$event.button === 1 && $event.preventDefault()"
     @auxclick="$event.button === 1 && $event.preventDefault()"

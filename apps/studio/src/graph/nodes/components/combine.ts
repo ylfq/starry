@@ -1,22 +1,21 @@
+/** 「向量组合（Combine）」泛型标量拼装向量节点定义。 */
+
 import { components } from '../../../math'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineTypedMathNode } from '../math/TypedMathNodeFactory'
 
+/** 按泛型 `vec<N, T>` 将 2~4 个标量分量组合为向量的多态节点。 */
 export const combineNode: NodeDefinition = defineTypedMathNode({
   kind: 'combine',
   label: '向量组合',
   en: 'Combine vec<N, T>',
   name: 'Combine',
-  group: '组合与拆分',
   icon: 'combine',
   types: ['<N, T>(...lanes: Tuple<N, T>): vec<N, T>'],
   idStyle: 'pivot',
   overloadable: true,
   signatureSelectable: true,
-  component: true,
   libraryName: 'Combine',
-  libraryGroup: '组合与拆分',
-  quickSearch: false,
   description: '基于泛型 vec<N, T> 自动推断维度 N 与元素类型 T，将标量分量（X / Y / Z / W）组合为向量。',
   search: [
     'vecN vec<N, T> vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4 f32 i32 u32 bool',

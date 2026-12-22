@@ -6,14 +6,16 @@
 import type { ShaderOps } from '../../compile/ShaderOperations'
 import type { EnumOption } from '../../GraphTypes'
 
-export type SpaceVectorSemantic = 'point' | 'normal' | 'direction'
+type SpaceVectorSemantic = 'point' | 'normal' | 'direction'
 
+/** 坐标变换节点的向量语义枚举选项（坐标点 / 法线 / 方向）。 */
 export const SPACE_MODE_OPTIONS: readonly EnumOption[] = [
   { value: 'point', label: '坐标点' },
   { value: 'normal', label: '法线' },
   { value: 'direction', label: '方向' },
 ]
 
+/** 安全读取空间变换节点的向量语义参数，未知值回退为 `'point'`。 */
 export function readSpaceMode(raw: unknown): SpaceVectorSemantic {
   return raw === 'normal' || raw === 'direction' ? raw : 'point'
 }

@@ -1,44 +1,25 @@
+/** 内建节点注册总汇：按分类聚合全部 168 个着色器与数学节点定义。 */
+
 import type { NodeDefinition } from '../GraphTypes'
-import { aggregateInputNode, aggregateOutputNode } from './aggregateAnchors'
 import { colorNodes } from './colors'
 import { componentNodes } from './components'
 import { geometryNodes } from './geometry'
 import { inputNodes } from './inputs'
-import { materialNodes } from './material'
-import { materialOutputNode } from './materialOutput'
 import {
   shaderMaterialNodes,
   visiblePhysicalInputKeys,
   visiblePhysicalSections,
 } from './materials'
 import { mathNodes } from './math'
-import { mrtOutputNode } from './mrtOutput'
 import { noiseNodes } from './noise'
+import { outputNodes } from './outputs'
 import { spaceNodes } from './space'
+import { textureNodes } from './texture'
 import { transformNodes } from './transform'
-import { vertexOutputNode } from './vertexOutput'
 
-export {
-  aggregateInputNode,
-  aggregateOutputNode,
-  colorNodes,
-  componentNodes,
-  geometryNodes,
-  inputNodes,
-  materialNodes,
-  materialOutputNode,
-  mathNodes,
-  mrtOutputNode,
-  noiseNodes,
-  shaderMaterialNodes,
-  spaceNodes,
-  transformNodes,
-  vertexOutputNode,
-  visiblePhysicalInputKeys,
-  visiblePhysicalSections,
-}
+export { visiblePhysicalInputKeys, visiblePhysicalSections }
 
-/** 所有节点均按单个节点/重载族拆分并经由各层 index 汇总为全局唯一注册清单。 */
+/** 全部内置节点按领域分组汇总的全局唯一注册清单（共 168 个节点）。 */
 export const allNodes: readonly NodeDefinition[] = [
   ...inputNodes,
   ...geometryNodes,
@@ -46,13 +27,9 @@ export const allNodes: readonly NodeDefinition[] = [
   ...transformNodes,
   ...noiseNodes,
   ...colorNodes,
-  ...materialNodes,
+  ...textureNodes,
   ...shaderMaterialNodes,
-  materialOutputNode,
-  mrtOutputNode,
-  vertexOutputNode,
-  aggregateInputNode,
-  aggregateOutputNode,
+  ...outputNodes,
   ...componentNodes,
   ...mathNodes,
 ]

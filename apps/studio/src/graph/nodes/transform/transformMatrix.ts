@@ -1,12 +1,14 @@
+/** 「变换矩阵（Transform Matrix）」2D/3D 齐次 TRS 矩阵构造节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam, tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 按 T × R × S 顺序构造二维 `mat3` 或三维 `mat4` 齐次变换矩阵的节点。 */
 export const transformMatrixNode: NodeDefinition = defineNode({
   kind: 'transformMatrix',
   label: '变换矩阵',
   en: 'TRS Matrix',
-  group: '变换',
   color: '#7ec4a8',
   icon: 'transformMatrix',
   description: '由位移、旋转角度与缩放按 T × R × S 顺序构造齐次变换矩阵（二维空间输出 mat3，三维空间输出 mat4）。',

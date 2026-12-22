@@ -1,6 +1,6 @@
 /**
  * 预编译 LUT 驱动的节点局部候选绑定代价评分器。
- * 全部隐式转换罚分、偏好结构距离和平局权重均通过紧凑 TypedArray $O(1)$ 查表获取，零堆分配。
+ * 隐式转换罚分、偏好结构距离和平局权重均通过紧凑 TypedArray $O(1)$ 查表获取。
  */
 
 import type { ConcreteBindings, TypeId } from '../ast/TypeAst'

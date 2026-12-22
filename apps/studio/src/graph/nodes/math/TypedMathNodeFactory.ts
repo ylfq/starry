@@ -3,13 +3,25 @@
  * 支持按需单态化、原生向量-标量 WGSL 代码优化与编译期 `MathSpec` 缓存复用。
  */
 
-import { arg, laneCount, laneType, op, typeName, type MathInput, type MathSpec, type MathType, type ScalarType } from '../../../math'
-import { bindingDim, bindingScalar, decomposeMathType, type GenWidth } from '../../../adapters/wgslTypeDomain'
+import {
+  arg,
+  laneCount,
+  laneType,
+  op,
+  typeName,
+  typeTraits,
+  type GenWidth,
+  type MathInput,
+  type MathSpec,
+  type MathType,
+  type ScalarType,
+} from '../../../math'
+import { bindingDim, bindingScalar } from '../../../adapters/wgslTypeDomain'
 import type { NodeCompiler, NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { MATH_NODE_FORMULAS } from '../../NodeSubtitles'
+import { canonicalNodeGroup } from '../../NodeTaxonomy'
 import {
-  libraryCategory,
   mathParamSpec,
   resolveMathInputLabel,
   resolveMathOutputLabel,
@@ -17,6 +29,9 @@ import {
   type TypedMathParamInfo,
   type TypedMathParamSpec,
 } from './MathNodeMetadata'
+
+/** 快捷数学节点标题栏默认强调色。 */
+export const SHORTCUT_MATH_COLOR = '#a9a0c9'
 
 /** 动态 WGSL 模板函数接收的具体类型上下文。 */
 export interface TypedWgslContext {
@@ -27,7 +42,7 @@ export interface TypedWgslContext {
   outputType: MathType
   inWgsl: readonly string[]
   outWgsl: string
-  inputs: readonly { key: string; type: MathType; laneIndex?: number }[]
+  inputs: readonly { key: string; type: MathType; laneIndex?: number | undefined }[]
 }
 
 /** WGSL 代码模板：可为静态表达式字符串，或按具体类型动态生成的回调。 */
@@ -41,20 +56,17 @@ export interface TypedMathNodeSpec {
   label: string
   en?: string
   name: string
-  group: string
+  /** 可选分类兜底名（正常节点均由 `NodeTaxonomy` 权威分类表自动归类）。 */
+  group?: string
   color?: string
   icon?: string
-  formula?: string
   description?: string
   libraryName?: string
-  libraryGroup?: string
-  component?: boolean
-  quickSearch?: boolean
   search?: string[]
   /** 类 TS 泛型签名子句列表（严格冒号语法），由类型系统按需单态化。 */
   types: readonly string[]
   idStyle?: 'pivot' | 'default'
-  /** 可选默认首态主类型（如 `wgsl.value` 保留 `int` 以兼容旧存档）。 */
+  /** 可选默认首态主类型（如 `wgsl.value` 优先 `int`）。 */
   preferredFirst?: MathType
   overloadable?: boolean
   signatureSelectable?: boolean
@@ -72,7 +84,7 @@ export interface TypedMathNodeSpec {
   ) => { label?: string; description?: string; default?: number | number[] } | undefined
   /** 可选显式输出端口名称（缺省由 `resolveMathOutputLabel` 按运算语义推导）。 */
   outputLabel?: string
-  /** 可选自定义 WGSL 代码模板（仅 Three.js TSL 未原生内置的底层 WGSL 函数需要提供）。 */
+  /** 仅 Three.js TSL 未原生内置的底层 WGSL 函数需提供自定义 WGSL 代码模板（当前共 12 个节点）。 */
   wgsl?: TypedWgslTemplate | undefined
   wgslBody?: boolean | undefined
 }
@@ -83,7 +95,7 @@ interface LazyMathSig {
   width: GenWidth
   scalar: ScalarType
   inputs: MathInput[]
-  rawInputs: readonly { key: string; type: MathType; laneIndex?: number }[]
+  rawInputs: readonly { key: string; type: MathType; laneIndex?: number | undefined }[]
   output: MathType
 }
 
@@ -119,7 +131,8 @@ function resolveMathSpec(
         : nodeSpec.wgsl
     const wgslCode = typeof emitted === 'string' ? emitted : emitted.wgsl
     const wgslBody = typeof emitted === 'string' ? nodeSpec.wgslBody : (emitted.wgslBody ?? nodeSpec.wgslBody)
-    cached = op(key, nodeSpec.label, nodeSpec.name, nodeSpec.group, effectiveInputs, mathSig.output, wgslCode, {
+    const canonicalGroup = canonicalNodeGroup(nodeSpec.kind, nodeSpec.group ?? '运算')
+    cached = op(key, nodeSpec.label, nodeSpec.name, canonicalGroup, effectiveInputs, mathSig.output, wgslCode, {
       wgslBody,
     })
     compiledSpecCache.set(key, cached)
@@ -133,7 +146,6 @@ function resolveMathSpec(
  */
 export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
   const libraryName = spec.libraryName ?? spec.name
-  const libraryGroup = spec.libraryGroup ?? libraryCategory(libraryName, spec.group, spec.kind)
   const sigMap = new Map<string, LazyMathSig>()
 
   const compile: NodeCompiler = ({ signature, ops, inputs }) => {
@@ -173,7 +185,7 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
     color: spec.color ?? '#aa9fd1',
     icon: spec.icon ?? 'math',
     description: spec.description,
-    formula: spec.formula ?? MATH_NODE_FORMULAS[spec.kind],
+    formula: MATH_NODE_FORMULAS[spec.kind],
     types: spec.types,
     idStyle: spec.idStyle,
     preferredFirst: spec.preferredFirst,
@@ -182,16 +194,14 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
     readout: true,
     library: {
       name: libraryName,
-      group: libraryGroup,
-      ...(spec.component ? { component: true } : {}),
-      ...(spec.quickSearch === false ? { quickSearch: false } : {}),
-      search: [...(spec.search ?? [libraryGroup, spec.group]), spec.name],
+      group: '',
+      search: [...(spec.search ?? []), spec.name],
     },
     monomorph({ clause, bindings, inputs, outputs, id, pivot }) {
       const outputType = outputs[0]?.type ?? 'scalar'
-      const fallbackType = pivot ?? outputType
-      const width: GenWidth = bindingDim(bindings, clause) ?? decomposeMathType(fallbackType).dim
-      const scalar: ScalarType = bindingScalar(bindings, clause) ?? decomposeMathType(fallbackType).scalar
+      const fallbackTraits = typeTraits(pivot ?? outputType)
+      const width: GenWidth = bindingDim(bindings, clause) ?? fallbackTraits.width
+      const scalar: ScalarType = bindingScalar(bindings, clause) ?? fallbackTraits.scalar
 
       const mathInputs: MathInput[] = inputs.map(inp => {
         const info: TypedMathParamInfo = {
@@ -230,4 +240,9 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
     },
     compile,
   })
+}
+
+/** 批量声明一组同子类的泛型数学节点。 */
+export function defineTypedMathNodes(specs: readonly TypedMathNodeSpec[]): readonly NodeDefinition[] {
+  return specs.map(defineTypedMathNode)
 }

@@ -1,5 +1,5 @@
 /**
- * 数学节点的中文端口描述字典、默认值推导、参数控件规格生成与运算库分类映射。
+ * 数学节点的中文端口描述字典、默认值推导与参数控件规格生成。
  */
 
 import {
@@ -9,14 +9,13 @@ import {
   matrixIdentity,
   matrixSize,
   unit,
+  type GenWidth,
   type MathInput,
   type MathType,
   type ScalarType,
   type Width,
 } from '../../../math'
-import type { GenWidth } from '../../../adapters/wgslTypeDomain'
 import { rangeParam, tupleParam, type ParamSpec } from '../../ParamSpecs'
-import { matrixMathGroup, packingMathGroup } from './MathNodeConstants'
 
 /** 单态化端口动态推导回调函数接收的上下文信息。 */
 export interface TypedMathParamInfo {
@@ -262,7 +261,7 @@ export function resolveMathOutputLabel(kind: string): string {
 }
 
 /** 按优先级查找或生成数学输入端口的中文说明文本（显式说明 > 字典 > 模式匹配 > 序数回退）。 */
-export function resolveMathInputDescription(kind: string, input: MathInput, inputCount: number): string {
+function resolveMathInputDescription(kind: string, input: MathInput, inputCount: number): string {
   if (input.description) return input.description
   const explicit = mathInputDescriptions[kind]?.[input.key]
   if (explicit) return explicit
@@ -315,53 +314,4 @@ export function resolveTypedDefault(paramSpec: TypedMathParamSpec | undefined, i
     default:
       return paramSpec?.f32 ?? 1
   }
-}
-
-/** 根据运算名与原始分组将数学节点归入运算库弹窗的标准分类。 */
-export function libraryCategory(name: string, origin: string, kind: string): string {
-  if (origin === packingMathGroup) return origin
-  if (origin === matrixMathGroup) return origin
-  if (
-    [
-      'sin',
-      'cos',
-      'tan',
-      'asin',
-      'acos',
-      'atan',
-      'atan2',
-      'sinh',
-      'cosh',
-      'tanh',
-      'asinh',
-      'acosh',
-      'atanh',
-      'radians',
-      'degrees',
-    ].includes(name)
-  )
-    return '三角与角度'
-  if (['exp', 'exp2', 'log', 'log2', 'pow', 'sqrt', 'inverseSqrt'].includes(name)) return '指数与对数'
-  if (['clamp', 'min', 'max', 'mix', 'saturate', 'step', 'smoothstep'].includes(name)) return '范围与插值'
-  if (
-    ['ceil', 'floor', 'trunc', 'round', 'fract', 'ldexp', 'quantizeToF16'].includes(name) ||
-    /^(frexp|modf)/.test(name)
-  )
-    return '取整与分解'
-  if (
-    ['==', '!=', '<', '<=', '>', '>=', '!', '&&', '||', 'select', 'all', 'any'].includes(name) ||
-    (kind.includes('Bool') && ['&', '|'].includes(name))
-  )
-    return '比较与逻辑'
-  if (['&', '|', '~', '^', '<<', '>>'].includes(name) || /Bit|Zeros|dot4/.test(name)) return '整数与位运算'
-  if (
-    ['dot', 'length', 'distance', 'cross', 'normalize', 'reflect', 'refract', 'faceForward', 'Index'].includes(name)
-  )
-    return '向量与几何'
-  if (
-    /^(vec|mat|[iuf]32|bool|bitcast|cast|splat|value)/i.test(name) ||
-    /^(cast|bitcast|splat|value)/.test(kind.replace(/^wgsl\./, ''))
-  )
-    return '构造与转换'
-  return '算术'
 }

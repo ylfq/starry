@@ -8,11 +8,11 @@ import { splitOutput } from '../../compile/ShaderOperations'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 
+/** 输出相机位置、视线方向、近远裁剪面与视图/投影矩阵的多端口几何上下文节点。 */
 export const cameraInfoNode: NodeDefinition = defineNode({
   kind: 'cameraInfo',
   label: '相机参数',
   en: 'Camera',
-  group: '几何与视角',
   color: '#739fd1',
   description:
     '聚合当前渲染相机的世界位置、世界/观察空间视线方向、近/远裁剪面及视图矩阵、投影矩阵、逆投影矩阵、世界矩阵与法线矩阵（底层直接复用内置 Uniform 数据源）。',

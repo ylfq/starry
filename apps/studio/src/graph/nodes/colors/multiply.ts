@@ -1,12 +1,14 @@
+/** 「正片叠底（Multiply）」颜色逐通道相乘节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 将两个 RGB 颜色输入逐通道相乘的节点。 */
 export const multiplyNode: NodeDefinition = defineNode({
   kind: 'multiply',
   label: '正片叠底',
   en: 'Multiply',
-  group: '运算',
   color: '#b398c4',
   description: '将两个颜色输入逐通道相乘。',
   types: ['(a: f32 | vec<3, f32>, b: f32 | vec<3, f32>, gain: f32): vec<3, f32>'],

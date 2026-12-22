@@ -4,12 +4,16 @@
  * `uv` 对应二维浮点向量 `vec2<f32>`，`color` 对应三维浮点向量 `vec3<f32>`。
  */
 
-/** 支持的向量宽度与方阵阶数（2、3、4）。 */
-export const widths = [2, 3, 4] as const
+/** 支持的向量宽度与方阵阶数常量（2、3、4）。 */
+const widths = [2, 3, 4] as const
+/** 向量维度或方阵阶数字面量联合类型（`2 | 3 | 4`）。 */
 export type Width = (typeof widths)[number]
+/** WGSL 泛型维度取值（1 表示标量，2/3/4 表示向量或方阵维数）。 */
+export type GenWidth = 1 | Width
 
 /** 支持的基础标量类型列表（f32、i32、u32、bool）。 */
 export const scalarTypes = ['scalar', 'int', 'uint', 'bool'] as const
+/** 基础标量类型名联合（`'scalar' | 'int' | 'uint' | 'bool'`）。 */
 export type ScalarType = (typeof scalarTypes)[number]
 
 /** 按标量族与宽度索引的具体向量类型表。 */
@@ -27,8 +31,11 @@ export const matrixTypes = {
   4: 'mat4',
 } as const satisfies Record<Width, string>
 
+/** 全部 12 种具体向量类型联合（覆盖 `f32`/`i32`/`u32`/`bool` × 2~4 维）。 */
 export type VectorType = (typeof vectorTypes)[ScalarType][Width]
+/** 全部 3 种具体浮点方阵类型联合（`mat2` / `mat3` / `mat4`）。 */
 export type MatrixType = (typeof matrixTypes)[Width]
+/** 繁星（Starry）支持的全部 19 种具体 WGSL 数学端口类型联合。 */
 export type MathType = ScalarType | VectorType | MatrixType
 
 /** 内部标量类型到 WGSL 关键字的映射表。 */
@@ -119,10 +126,11 @@ export function typeName(type: MathType): string {
   return count > 1 ? `vec${count}<${base}>` : base
 }
 
-/** 生成节点持久化标识与 TSL 向量构造器使用的短名（如 `vec2`、`ivec3`）。 */
-export function shortVector(family: ScalarType, size: Width): string {
-  const type = vectorTypes[family][size]
-  return family === 'scalar' ? `vec${size}` : type
+/** 由形状、维度与元素标量合成具体 `MathType`。 */
+export function makeMathType(shape: 'scalar' | 'vec' | 'mat', dim: GenWidth, scalar: ScalarType): MathType {
+  if (shape === 'mat') return matrixTypes[dim as Width]
+  if (shape === 'scalar' || dim === 1) return scalar
+  return vectorTypes[scalar][dim]
 }
 
 /** 构造长度为 `size`、仅第 `index` 位为 1 的标准基单位向量。 */

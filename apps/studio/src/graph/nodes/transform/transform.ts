@@ -1,3 +1,5 @@
+/** 「矩阵变换（Transform）」2D/3D 坐标位移旋转缩放节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
@@ -6,11 +8,11 @@ import { matrixIdentity } from '../../../math'
 const id3 = matrixIdentity(3)
 const id4 = matrixIdentity(4)
 
+/** 按二维（`mat3`）或三维（`mat4`）齐次矩阵对输入坐标施加位移、旋转与缩放的节点。 */
 export const transformNode: NodeDefinition = defineNode({
   kind: 'transform',
   label: '矩阵变换',
   en: 'Transform',
-  group: '变换',
   color: '#7ec4a8',
   icon: 'transform',
   description: '使用齐次变换矩阵对二维（mat3）或三维（mat4）坐标施加位移、旋转与缩放。',

@@ -67,38 +67,28 @@ export class GraphBuilder {
   }
 
   /** 在自定义节点子图中追加一个绑定指定输入端口键的「自定义输入」选择器节点并返回其唯一 ID。 */
-  aggInput(
-    portKey: string,
-    type: MathType,
-    col: number,
-    row: number,
-    coords?: { x?: number; y?: number },
-  ): string {
+  aggInput(portKey: string, type: MathType, col: number, row: number): string {
     const seq = (this.counts.get(AGGREGATE_INPUT_KIND) ?? 0) + 1
     this.counts.set(AGGREGATE_INPUT_KIND, seq)
     const id = `${AGGREGATE_INPUT_KIND}-${seq}`
-    const x = Math.round(coords?.x ?? col * COL_STEP)
-    const y = Math.round(coords?.y ?? row * ROW_STEP)
     this.nodes.push({
       id,
       kind: AGGREGATE_INPUT_KIND,
       ...(type !== 'scalar' ? { signature: type } : {}),
-      x,
-      y,
+      x: Math.round(col * COL_STEP),
+      y: Math.round(row * ROW_STEP),
       params: { portKey },
     })
     return id
   }
 
   /** 在聚合节点子图中追加唯一的「聚合输出」锚点节点并返回其固定 ID。 */
-  aggOutput(col: number, row: number, coords?: { x?: number; y?: number }): string {
-    const x = Math.round(coords?.x ?? col * COL_STEP)
-    const y = Math.round(coords?.y ?? row * ROW_STEP)
+  aggOutput(col: number, row: number): string {
     this.nodes.push({
       id: AGGREGATE_OUTPUT_NODE_ID,
       kind: AGGREGATE_OUTPUT_KIND,
-      x,
-      y,
+      x: Math.round(col * COL_STEP),
+      y: Math.round(row * ROW_STEP),
       params: {},
     })
     return AGGREGATE_OUTPUT_NODE_ID
@@ -144,8 +134,6 @@ export interface AggregateShaderCaseOptions {
     metallic?: number
     normalStrength?: number
     normalScale?: number
-    /** 可选：在 3D 坐标模式下额外叠加一层高频 3D 岩粒微观法线，经 `normalBlend`（RNM）与主法线混合。 */
-    detailNormal?: { scale: number; seed: number; strength: number; weight: number }
     emissiveIntensity?: number
     displacementScale?: number
     displacementMidlevel?: number
@@ -240,7 +228,6 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
       const metallic = cfg?.metallic ?? 0.06
       const normalStrength = cfg?.normalStrength ?? 0
       const normalScale = cfg?.normalScale ?? 1
-      const detailCfg = is3DCoord ? cfg?.detailNormal : undefined
       const emissiveIntensity = cfg?.emissiveIntensity ?? 0
       const displacementScale = cfg?.displacementScale ?? 0
       const displacementMidlevel = cfg?.displacementMidlevel ?? 0.5
@@ -253,33 +240,7 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
           ? outer.node('heightToNormal', 2.05, 1.75, { params: { strength: normalStrength } })
           : null
 
-      let finalNormalNode = macroNormalNode
-      if (macroNormalNode && detailCfg) {
-        const detailScale = outer.node('product', 0.9, 2.55, {
-          signature: 'color',
-          params: { b: [detailCfg.scale, detailCfg.scale, detailCfg.scale] },
-        })
-        const detailNoise = outer.node('simplexNoise', 1.85, 2.55, {
-          signature: 'color',
-          params: { seed: detailCfg.seed },
-        })
-        const detailNormal = outer.node('heightToNormal', 2.75, 2.55, {
-          params: { strength: detailCfg.strength },
-        })
-        const blendedNormal = outer.node('normalBlend', 3.45, 1.85, {
-          params: { weight: detailCfg.weight },
-        })
-        outer.link(coordNode, detailScale, 'a')
-        outer.link(detailScale, detailNoise, 'coord')
-        outer.link(detailNoise, detailNormal, 'height')
-        outer.link(macroNormalNode, blendedNormal, 'base')
-        outer.link(detailNormal, blendedNormal, 'detail')
-        finalNormalNode = blendedNormal
-      }
-
-      const stdCol = detailCfg ? 4.35 : 3.15
-      const outCol = detailCfg ? 5.45 : 4.25
-      const std = outer.node('standardMaterial', stdCol, 0.15, {
+      const std = outer.node('standardMaterial', 3.15, 0.15, {
         params: {
           metallic,
           roughness: 0.36,
@@ -287,7 +248,7 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
           ...(emissiveIntensity > 0 ? { emissiveIntensity } : {}),
         },
       })
-      const matOut = outer.node('materialOutput', outCol, 0.15, {
+      const matOut = outer.node('materialOutput', 4.25, 0.15, {
         params: {
           ...(cfg?.doubleSide ? { side: 'double' } : {}),
           ...(displacementScale !== 0 ? { displacementScale, displacementMidlevel } : {}),
@@ -301,9 +262,9 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
         outer.link(aggNode, roughNode, 'a', 'height')
         outer.link(roughNode, std, 'roughness')
       }
-      if (macroNormalNode && finalNormalNode) {
+      if (macroNormalNode) {
         outer.link(aggNode, macroNormalNode, 'height', 'height')
-        outer.link(finalNormalNode, std, 'normal')
+        outer.link(macroNormalNode, std, 'normal')
       }
       outer.link(std, matOut, 'color')
       if (options.hasHeightOutput && displacementScale !== 0) {

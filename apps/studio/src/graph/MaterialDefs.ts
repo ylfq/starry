@@ -14,7 +14,7 @@ import {
   normalizeLane,
   type MathType,
 } from '../math'
-import { sanitizeShaderIdent } from './compile/ShaderOperations'
+import { sanitizeShaderIdent, uniqueIdentifier } from './ShaderIdent'
 
 /** 材质级 `Uniform` 支持的全部 19 种 WGSL 标量、向量与方阵类型（按语义分组排列）。 */
 export const UNIFORM_MATH_TYPES: readonly MathType[] = [
@@ -108,7 +108,9 @@ export interface BuiltinMaterialAttributeDef {
   readonly builtin: true
 }
 
+/** 自定义或内置材质级 `Uniform` 定义联合类型。 */
 export type AnyMaterialUniformDef = MaterialUniformDef | BuiltinMaterialUniformDef
+/** 自定义或内置材质级 `Attribute` 定义联合类型。 */
 export type AnyMaterialAttributeDef = MaterialAttributeDef | BuiltinMaterialAttributeDef
 
 /** 传给着色器编译后端、UniformStore 与 TSL 代码导出器的材质级自定义集合。 */
@@ -351,9 +353,11 @@ const BUILTIN_ATTRIBUTES_BY_ID = new Map<string, BuiltinMaterialAttributeDef>(
   BUILTIN_MATERIAL_ATTRIBUTES.map(item => [item.id, item]),
 )
 
+/** 内置 `Uniform` 保留名称集合（用于在用户新建自定义 Uniform 时防重名冲突）。 */
 export const BUILTIN_UNIFORM_NAMES: ReadonlySet<string> = new Set(
   BUILTIN_MATERIAL_UNIFORMS.map(item => item.name),
 )
+/** 内置 `Attribute` 保留名称集合（用于在用户新建自定义 Attribute 时防重名冲突）。 */
 export const BUILTIN_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set(
   BUILTIN_MATERIAL_ATTRIBUTES.map(item => item.name),
 )
@@ -531,13 +535,7 @@ export function uniqueMaterialDefName(
   fallbackPrefix: string,
   existingNames: Iterable<string>,
 ): string {
-  const taken = new Set(existingNames)
-  const base = sanitizeShaderIdent(desired, fallbackPrefix)
-  if (!taken.has(base)) return base
-  const stem = base.replace(/_\d+$/, '') || fallbackPrefix
-  let index = 2
-  while (taken.has(`${stem}_${index}`)) index++
-  return `${stem}_${index}`
+  return uniqueIdentifier(desired, fallbackPrefix, existingNames, sanitizeShaderIdent)
 }
 
 /**

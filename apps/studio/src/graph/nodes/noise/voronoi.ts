@@ -1,3 +1,5 @@
+/** 「细胞噪声（Voronoi / Worley）」多输出 2D/3D 晶格特征点噪声节点定义。 */
+
 import { bindingDim } from '../../../adapters/wgslTypeDomain'
 import { arg, op, type MathSpec } from '../../../math'
 import { splitOutput } from '../../compile/ShaderOperations'
@@ -9,6 +11,7 @@ import { voronoi3Helper } from './NoiseWgsl3D'
 
 const voronoiParams = [jitterParam(), seedParam()]
 
+/** 单次计算同步输出最近距离 F1、次近距离 F2、晶胞边界与随机晶胞 ID 的细胞噪声节点。 */
 export const voronoiNoiseNode: NodeDefinition = defineNode({
   kind: 'voronoiNoise',
   label: '细胞噪声',
@@ -45,9 +48,8 @@ export const voronoiNoiseNode: NodeDefinition = defineNode({
       const raw = ops.let(
         ops.math(mathSpec, [coord, inputs.typed('jitter', 'scalar', [1]), inputs.typed('seed', 'scalar', [0])]),
       )
-      const clamp01 = (v: ReturnType<typeof ops.let>) => ops.min(ops.n(1), ops.max(ops.n(0), v))
-      const f1 = ops.let(clamp01(ops.comp(raw, 'x')))
-      const f2 = ops.let(clamp01(ops.comp(raw, 'y')))
+      const f1 = ops.let(ops.clamp(ops.comp(raw, 'x'), 0, 1))
+      const f2 = ops.let(ops.clamp(ops.comp(raw, 'y'), 0, 1))
       const cell = ops.comp(raw, 'z')
       return splitOutput(f1, { f1, f2, cell })
     }

@@ -1,6 +1,6 @@
 /**
  * WGSL 节点图邻接索引与拓扑依赖分析桥接层。
- * 底层纯图算法全部委托通用子包 `@starry/node-canvas/core`，本模块仅注入 WGSL 类型校验与时间节点谓词。
+ * 底层纯图算法全部委托通用子包 `@starry/node-canvas/core`，本模块仅注入 WGSL 类型校验与时间/材质谓词。
  */
 
 import {
@@ -20,7 +20,7 @@ import {
   isAggregateInputKind,
   isAggregateKind,
   isAggregateOutputKind,
-} from './AggregateNodes'
+} from './aggregates'
 import { resolveGraph } from './GraphInference'
 import type { Edge, GNode, Graph } from './GraphTypes'
 import { isAnimatedBuiltinUniformId } from './MaterialDefs'
@@ -45,7 +45,7 @@ export function indexResolvedGraph(graph: Graph): GraphIndex {
   })
 }
 
-/** 编译与播放共用同一份有效连线规则；遇到临时不完整图时跳过失效端口。 */
+/** 内部工具：编译前先推断具体签名再建索引。 */
 export function indexGraph(graph: Graph): GraphIndex {
   return indexResolvedGraph(resolveGraph(graph) ?? graph)
 }
@@ -53,6 +53,12 @@ export function indexGraph(graph: Graph): GraphIndex {
 /** 收集目标节点的所有上游祖先节点标识（不含目标自身，按字典序稳定返回）。 */
 export function ancestors(index: GraphIndex, targetId: string): string[] {
   return collectAncestors(index, targetId)
+}
+
+function activeAggregateInputPreviewSource(node: GNode): string {
+  const active = getActiveAggregateInterface()
+  const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
+  return active?.inputs.find(p => p.key === portKey)?.previewSource ?? 'default'
 }
 
 /** 计算单个节点的编译结构指纹（包含解析后的 `signatureId`、`compileTime` 配置值、`compileOnNonZero` 非零门控位及聚合节点接口/子图指纹）。 */
@@ -63,10 +69,7 @@ export function nodeStructuralStamp(node: GNode): string {
     const active = getActiveAggregateInterface()
     if (active) stamp += `|aggIface=${aggregateInterfaceStamp(active)}`
   } else if (isAggregateInputKind(node.kind)) {
-    const active = getActiveAggregateInterface()
-    const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
-    const port = active?.inputs.find(p => p.key === portKey)
-    stamp += `|aggInSrc=${port?.previewSource ?? 'default'}`
+    stamp += `|aggInSrc=${activeAggregateInputPreviewSource(node)}`
   } else if (isAggregateKind(node.kind)) {
     const def = getAggregateDef(aggregateIdFromKind(node.kind))
     if (def) stamp += `|${aggregateFullStructuralStamp(def)}`
@@ -96,23 +99,16 @@ export function affectedDescendants(index: GraphIndex, roots: Iterable<string>):
   return collectAffectedDescendants(index, roots)
 }
 
-/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含绑定了内置时钟 Uniform 的 `uniform` 节点与绑定了预览模拟时钟的 `aggregateInput` 节点）。 */
+/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含内置时钟 Uniform 与模拟预览时钟的 `aggregateInput`）。 */
 export function usesTimeFromIndex(index: GraphIndex, targetId: string): boolean {
-  const activeAgg = getActiveAggregateInterface()
   return hasMatchingAncestor(
     index,
     targetId,
     node =>
       Boolean(definitionOf(node.kind).animated) ||
       (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? ''))) ||
-      (node.kind === 'aggregateInput' &&
-        activeAgg?.inputs.find(p => p.key === String(node.params.portKey ?? ''))?.previewSource === 'time'),
+      (isAggregateInputKind(node.kind) && activeAggregateInputPreviewSource(node) === 'time'),
   )
-}
-
-/** 仅跟踪目标节点可达的时间上游，避免无关时钟节点触发静态预览重绘。 */
-export function usesTime(graph: Graph, targetId: string): boolean {
-  return usesTimeFromIndex(indexGraph(graph), targetId)
 }
 
 /** 节点卡片缩略图几何投影形状。 */

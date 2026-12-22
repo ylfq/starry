@@ -1,12 +1,14 @@
+/** 「时间（Time）」全局播放时间输入节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { scalarParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 输出受速度倍率与时间偏移调制的播放时间标量节点（复用内置 Uniform `time`）。 */
 export const timeNode: NodeDefinition = defineNode({
   kind: 'time',
   label: '时间',
   en: 'Time',
-  group: '输入',
   color: '#76b3c6',
   description: '输出播放时间（秒）× 速度 + 偏移（底层直接复用内置 Uniform time 数据源）。',
   formula: 't × speed + offset',

@@ -69,7 +69,6 @@ export type SolveResult<TConcrete extends string = string> =
   | {
       readonly ok: true
       readonly resolved: Map<string, SolvedNode<TConcrete>>
-      readonly narrowed: Map<string, readonly AliveClause[]>
     }
   | {
       readonly ok: false

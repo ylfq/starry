@@ -376,14 +376,13 @@ class DomainSignatureParser<TConcrete extends string> {
 }
 
 /** 按领域实例隔离的签名子句缓存（WeakMap 随领域自动回收）。 */
-const domainClauseCaches = new WeakMap<CompiledDomain<string>, Map<string, GenericClause>>()
+const domainClauseCaches = new WeakMap<object, Map<string, GenericClause>>()
 
 function cacheOf<TConcrete extends string>(domain: CompiledDomain<TConcrete>): Map<string, GenericClause> {
-  const key = domain as unknown as CompiledDomain<string>
-  let cache = domainClauseCaches.get(key)
+  let cache = domainClauseCaches.get(domain)
   if (!cache) {
     cache = new Map()
-    domainClauseCaches.set(key, cache)
+    domainClauseCaches.set(domain, cache)
   }
   return cache
 }

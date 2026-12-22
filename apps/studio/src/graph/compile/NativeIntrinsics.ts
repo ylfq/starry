@@ -11,7 +11,6 @@ import {
   matrixSize,
   type MathType,
   type MatrixType,
-  type ScalarType,
   type VectorType,
 } from '../../math'
 import type { ShaderOps } from './ShaderOperations'
@@ -140,7 +139,7 @@ export function tslTypeOf(type: MathType): TslDataType {
   return type
 }
 
-/** 节点 `kind` 到 `three/tsl` 原生函数的直接 1:1 映射表（共 76 项）。 */
+/** 节点 `kind` 到 `three/tsl` 原生函数的直接 1:1 映射表（共 82 项）。 */
 export const DIRECT_TSL_INTRINSICS: Readonly<Record<string, TslIntrinsicFn>> = {
   // 算术
   abs: 'abs',
@@ -245,10 +244,9 @@ export const DIRECT_TSL_INTRINSICS: Readonly<Record<string, TslIntrinsicFn>> = {
 
 /** 原生 TSL 后端桥接回调。 */
 export interface NativeTslBackend<T> {
-  readonly ops: Pick<ShaderOps<T>, 'zero' | 'let' | 'cast' | 'vec' | 'mat' | 'comp' | 'add' | 'sub' | 'mul' | 'div'>
+  readonly ops: Pick<ShaderOps<T>, 'scalar' | 'zero' | 'let' | 'cast' | 'vec' | 'mat' | 'comp' | 'add' | 'sub' | 'mul' | 'div'>
   readonly call: (fn: TslIntrinsicFn, ...args: T[]) => T
   readonly bitcast: (value: T, targetType: TslDataType) => T
-  readonly scalarConst: (family: ScalarType, value: number) => T
 }
 
 /**
@@ -262,10 +260,10 @@ export function compileNativeIntrinsic<T>(
   outputType: MathType,
   backend: NativeTslBackend<T>,
 ): T | null {
-  const { ops, call, bitcast, scalarConst } = backend
+  const { ops, call, bitcast } = backend
 
   const typedConst = (type: MathType, value: number): T => {
-    const s = scalarConst(laneType(type), value)
+    const s = ops.scalar(laneType(type), value)
     return laneCount(type) === 1 ? s : ops.vec(type as VectorType, s)
   }
 
@@ -294,7 +292,7 @@ export function compileNativeIntrinsic<T>(
       return ops.let(bitcast(args[0]!, tslTypeOf(outputType)))
 
     case 'wgsl.select':
-      // WGSL `select(falseVal, trueVal, cond)` -> TSL `select(cond, trueVal, falseVal)`
+      // WGSL `select(falseVal, trueVal, cond)` 参数顺序需重排为 TSL `select(cond, trueVal, falseVal)`
       return ops.let(call('select', args[2]!, args[1]!, args[0]!))
 
     case 'wgsl.all':
@@ -346,7 +344,7 @@ export function compileNativeIntrinsic<T>(
     case 'wgsl.column': {
       const maxIdx =
         (kind === 'wgsl.column' ? (matrixSize(inputTypes[0]!) ?? 2) : laneCount(inputTypes[0]!)) - 1
-      const safeIdx = call('clamp', args[1]!, scalarConst('int', 0), scalarConst('int', maxIdx))
+      const safeIdx = call('clamp', args[1]!, ops.scalar('int', 0), ops.scalar('int', maxIdx))
       return ops.let(call('element', args[0]!, safeIdx))
     }
 

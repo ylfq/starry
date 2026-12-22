@@ -1,12 +1,14 @@
+/** 「数值（Value）」可编辑标量浮点常数节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { scalarParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 输出单个可实时编辑的 `f32` 标量常数的节点。 */
 export const valueNode: NodeDefinition = defineNode({
   kind: 'value',
   label: '数值',
   en: 'Float',
-  group: '输入',
   color: '#8db5a6',
   description: '输出一个可编辑的标量常数。',
   formula: 'float',

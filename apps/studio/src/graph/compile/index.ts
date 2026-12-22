@@ -6,18 +6,16 @@
 import { components } from '../../math'
 import {
   AGGREGATE_OUTPUT_KIND,
-  registerAggregateSubgraphCompiler,
+  getAggregateDef,
   withAggregateInterface,
   wrapOpsForAggregate,
-  type AggregateNodeDef,
-} from '../AggregateNodes'
+} from '../aggregates'
 import { indexGraph, type GraphIndex } from '../GraphTopology'
-import type { Edge, Graph, NodeCompileContext, PortType } from '../GraphTypes'
+import type { Edge, Graph, PortType } from '../GraphTypes'
 import { definitionOf, nodeSignature, outputTypeOf } from '../NodeCatalog'
 import { createInputs, type InputSource, type NodeInputs } from './NodeInputs'
 import { isSplitOutput, splitOutput, type NodeOutput, type ShaderOps } from './ShaderOperations'
 
-/** 判断输入源是已构建的 `GraphIndex` 还是原始 `Graph`。 */
 function isGraphIndex(source: Graph | GraphIndex): source is GraphIndex {
   return 'incoming' in source
 }
@@ -55,7 +53,6 @@ export function createCompileSession<T>(
   const aggregateInputs = options?.aggregateInputs
   const activeAggregates = options?.activeAggregates
 
-  /** 从节点编译产物中提取指定输出端口（无端口键取整体值；有端口键取拆分通道或向量分量）。 */
   function readOutput(result: NodeOutput<T>, output: string | undefined, emitted: PortType): T {
     if (output === undefined) return isSplitOutput(result) ? result.value : result
     if (isSplitOutput(result)) return result.lanes[output] ?? ops.zero(emitted)
@@ -63,13 +60,11 @@ export function createCompileSession<T>(
     return index >= 0 ? ops.comp(result, components[index]!) : ops.zero(emitted)
   }
 
-  /** 读取单条入边对应的上游输出值（命中递归环路保护集合时安全回退零值）。 */
   function readEdge(edge: Edge, emitted: PortType): T {
     if (active.has(edge.from)) return ops.zero(emitted)
     return readOutput(compile(edge.from), edge.output, emitted)
   }
 
-  /** 收集指定节点所有合法入边的已编译表达式源。 */
   function collectSources(id: string): Map<string, InputSource<T>> {
     const sources = new Map<string, InputSource<T>>()
     for (const [key, edge] of incoming.get(id) ?? []) {
@@ -79,7 +74,48 @@ export function createCompileSession<T>(
     return sources
   }
 
-  /** 递归记忆化编译单个节点，构造其强类型输入集合并调用签名或节点级编译器。 */
+  function compileAggregateSubgraph(aggregateId: string, boundInputs: ReadonlyMap<string, T>): NodeOutput<T> {
+    const def = getAggregateDef(aggregateId)
+    if (!def) return ops.zero('color')
+    if (activeAggregates?.has(def.id)) {
+      const fallbackLanes: Record<string, T> = {}
+      for (const out of def.outputs) fallbackLanes[out.key] = ops.zero(out.type)
+      const primary = def.outputs[0] ? fallbackLanes[def.outputs[0].key]! : ops.zero('color')
+      return splitOutput(primary, fallbackLanes)
+    }
+
+    const nextActive = new Set(activeAggregates ?? [])
+    nextActive.add(def.id)
+    const scopedOps = wrapOpsForAggregate(ops)
+
+    return withAggregateInterface(def, () => {
+      const innerIndex = indexGraph(def.graph)
+      const aggOutNode = def.graph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND)
+      const innerSession = createCompileSession(
+        innerIndex,
+        scopedOps,
+        scopedOps.zero('uv'),
+        scopedOps.n(0),
+        {
+          pureContext: true,
+          aggregateInputs: boundInputs,
+          activeAggregates: nextActive,
+        },
+      )
+
+      const outInputs = aggOutNode ? innerSession.createNodeInputs(aggOutNode.id) : null
+      const lanes: Record<string, T> = {}
+      let primary: T | undefined
+      for (const port of def.outputs) {
+        const raw = outInputs ? outInputs.input(port.key, scopedOps.zero(port.type)) : scopedOps.zero(port.type)
+        const bound = scopedOps.let(raw)
+        lanes[port.key] = bound
+        if (primary === undefined) primary = bound
+      }
+      return splitOutput(primary ?? scopedOps.zero('color'), lanes)
+    })
+  }
+
   function compile(id: string): NodeOutput<T> {
     const cached = outputs.get(id)
     if (cached !== undefined) return cached
@@ -98,6 +134,7 @@ export function createCompileSession<T>(
       time: seconds,
       ops,
       inputs,
+      compileAggregate: compileAggregateSubgraph,
       ...(pureContext ? { pureContext: true } : {}),
       ...(aggregateInputs ? { aggregateInputs } : {}),
       ...(activeAggregates ? { activeAggregates } : {}),
@@ -123,58 +160,6 @@ export function createCompileSession<T>(
     },
   }
 }
-
-/**
- * 递归编译单个自定义聚合节点实例：
- * 在完全隔离的纯运算上下文中求值内部子图，将外层传入的实参注入专属 `aggregateInput`，
- * 再读取专属 `aggregateOutput` 的各个输出端口组装为多通道 `SplitOutput`。
- */
-function compileAggregateSubgraph<T>(
-  def: AggregateNodeDef,
-  ctx: NodeCompileContext<T>,
-  boundInputs: ReadonlyMap<string, T>,
-): NodeOutput<T> {
-  const prevActive = ctx.activeAggregates
-  if (prevActive?.has(def.id)) {
-    const fallbackLanes: Record<string, T> = {}
-    for (const out of def.outputs) fallbackLanes[out.key] = ctx.ops.zero(out.type)
-    const primary = def.outputs[0] ? fallbackLanes[def.outputs[0].key]! : ctx.ops.zero('color')
-    return splitOutput(primary, fallbackLanes)
-  }
-
-  const nextActive = new Set(prevActive ?? [])
-  nextActive.add(def.id)
-  const scopedOps = wrapOpsForAggregate(ctx.ops)
-
-  return withAggregateInterface(def, () => {
-    const innerIndex = indexGraph(def.graph)
-    const aggOutNode = def.graph.nodes.find(n => n.kind === AGGREGATE_OUTPUT_KIND)
-    const innerSession = createCompileSession(
-      innerIndex,
-      scopedOps,
-      scopedOps.zero('uv'),
-      scopedOps.n(0),
-      {
-        pureContext: true,
-        aggregateInputs: boundInputs,
-        activeAggregates: nextActive,
-      },
-    )
-
-    const outInputs = aggOutNode ? innerSession.createNodeInputs(aggOutNode.id) : null
-    const lanes: Record<string, T> = {}
-    let primary: T | undefined
-    for (const port of def.outputs) {
-      const raw = outInputs ? outInputs.input(port.key, scopedOps.zero(port.type)) : scopedOps.zero(port.type)
-      const bound = scopedOps.let(raw)
-      lanes[port.key] = bound
-      if (primary === undefined) primary = bound
-    }
-    return splitOutput(primary ?? scopedOps.zero('color'), lanes)
-  })
-}
-
-registerAggregateSubgraphCompiler(compileAggregateSubgraph)
 
 /**
  * 从目标节点逆向收集依赖，按上游到下游顺序调用各节点（及当前解析签名）的 `compile` 构造表达式图。

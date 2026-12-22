@@ -32,7 +32,6 @@ export interface NoiseNodeSpec {
   includes3D: readonly WgslHelper[]
   wgsl2D: string
   wgsl3D: string
-  wgslBody?: boolean
 }
 
 /** 将噪声标量参数规格转换为编译期 `MathInput`。 */
@@ -75,7 +74,7 @@ export function defineNoiseNode(spec: NoiseNodeSpec): NodeDefinition {
         [arg('coord', id, 0, '坐标'), ...paramInputs],
         'scalar',
         wgsl,
-        { wgslIncludes: includes, ...(spec.wgslBody ? { wgslBody: true } : {}) },
+        { wgslIncludes: includes },
       )
       const compile: NodeCompiler = ({ uv, ops, inputs }) => {
         const defaultCoord = dim === 2 ? uv : ops.vec('color', ops.comp(uv, 'x'), ops.comp(uv, 'y'), ops.n(0))

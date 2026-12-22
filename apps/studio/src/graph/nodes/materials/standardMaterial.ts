@@ -1,3 +1,5 @@
+/** 「标准材质（MeshStandardMaterial）」金属度-粗糙度 PBR 着色节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
@@ -10,11 +12,11 @@ import {
   readLitSurfaceCommon,
 } from './shared'
 
+/** 1:1 对齐 Three.js `MeshStandardMaterial` 的标准 PBR 物理材质节点。 */
 export const standardMaterialNode: NodeDefinition = defineNode({
   kind: 'standardMaterial',
   label: '标准材质',
   en: 'Standard PBR',
-  group: '材质着色',
   color: '#6fbda0',
   description:
     '1:1 移植 Three.js MeshStandardMaterial（PhysicalLightingModel + 16×16 RG16F DFG_LUT）：含几何法线粗糙度抗锯齿、Turquin/Fdez-Agüera 多重散射能量守恒与镜面 AO。',

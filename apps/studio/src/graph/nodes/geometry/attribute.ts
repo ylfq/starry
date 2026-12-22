@@ -10,11 +10,11 @@ import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { stringParam } from '../../ParamSpecs'
 
+/** 引用材质级内置或自定义顶点属性（`Attribute`）的动态类型节点。 */
 export const attributeNode: NodeDefinition = defineNode({
   kind: 'attribute',
   label: 'Attribute',
   en: 'Attribute',
-  group: '几何与视角',
   color: '#6fa8d2',
   description:
     '引用在「材质配置」中预先定义的网格顶点属性（Three.js AttributeNode）。节点仅允许选择已声明项，输出类型由材质配置自动推断。',

@@ -68,7 +68,6 @@ function outputPortTip(port: RenderOutputPort): PortTipContent {
   const style = portStyle(port.typeId)
   const hint = props.adapter.resolvePortHint?.(props.node, 'out', port.key) ?? undefined
   return {
-    direction: '输出',
     label: outputPortLabel(port),
     typeId: port.typeId,
     typeName: style.name,
@@ -83,7 +82,6 @@ function inputPortTip(port: RenderInputPort): PortTipContent {
   const style = portStyle(port.typeId)
   const hint = props.adapter.resolvePortHint?.(props.node, 'in', port.key) ?? undefined
   return {
-    direction: port.portless ? '属性' : '输入',
     label: port.label,
     typeId: port.typeId,
     typeName: style.name,
@@ -350,7 +348,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
 }
 .ports {
   position: absolute;
-  bottom: 7px;
+  bottom: var(--bottom-padding, 7px);
   left: 0;
   right: 0;
 }

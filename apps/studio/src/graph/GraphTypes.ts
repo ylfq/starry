@@ -4,9 +4,8 @@
  */
 
 import type { MathType, MatrixType, ScalarType, VectorType } from '../math'
-import type { ConcreteBindings, GenericClause, TypeScheme } from '@starry/type-solver'
-import type { NodeInputs } from './compile/NodeInputs'
-import type { NodeOutput, ShaderOps } from './compile/ShaderOperations'
+import type { ConcreteBindings, TypeScheme } from '@starry/type-solver'
+import type { NodeInputs, NodeOutput, ShaderOps } from './compile/ShaderOperations'
 
 /** 全局唯一的节点类型标识（每个概念节点对应唯一的 `kind`）。 */
 export type Kind = string
@@ -135,16 +134,12 @@ export interface OutputPort {
   description?: string | undefined
 }
 
-/** 运算库弹窗与左侧快捷搜索的节点索引元数据。 */
+/** 运算库与左侧节点检索元数据。 */
 export interface NodeLibraryMeta {
   /** 运算库中的展示名称（如 `'+'`、`'clamp'`、`'Split'`、`'Combine'`）。 */
   name: string
-  /** 运算库分类名称（如 `'算术'`、`'组合与拆分'`、`'向量与几何'`）。 */
+  /** 运算库权威分类名称（由 `NodeTaxonomy` 派生）。 */
   group: string
-  /** 是否属于「组合与拆分」组件类节点。 */
-  component?: boolean
-  /** 是否参与左侧「基础运算」快捷搜索结果（默认 `true`）。 */
-  quickSearch?: boolean
   /** 附加搜索别名词条。 */
   search?: string[]
 }
@@ -180,22 +175,12 @@ export interface NodeCompileContext<T> {
   aggregateInputs?: ReadonlyMap<string, T> | undefined
   /** 递归嵌套聚合编译时的循环防护集合（保存调用栈中的聚合定义 ID）。 */
   activeAggregates?: ReadonlySet<string> | undefined
+  /** 递归编译嵌套自定义聚合子图（由 `compile/index.ts` 编译会话直接注入，避免模块加载副作用）。 */
+  compileAggregate?: (aggregateId: string, boundInputs: ReadonlyMap<string, T>) => NodeOutput<T>
 }
 
 /** 节点编译函数签名：返回单个原生强类型表达式或拆分多通道输出。 */
 export type NodeCompiler = <T>(ctx: NodeCompileContext<T>) => NodeOutput<T>
-
-/** 按需将一条泛型子句与具体绑定实例化为 `NodeSignature` 的工厂函数。 */
-export type MonomorphFactory = (
-  clause: GenericClause,
-  bindings: ConcreteBindings,
-  ports: {
-    inputs: readonly { key: string; type: PortType; laneIndex?: number }[]
-    outputs: readonly { key?: string; type: PortType; laneIndex?: number }[]
-  },
-  id: string,
-  pivot: PortType | undefined,
-) => NodeSignature
 
 /**
  * 统一的多态节点定义契约。

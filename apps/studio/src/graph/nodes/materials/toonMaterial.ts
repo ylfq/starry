@@ -1,3 +1,5 @@
+/** 「卡通材质（MeshToonMaterial）」阶梯色带非真实感着色节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { colorParam, rangeParam } from '../../ParamSpecs'
@@ -10,11 +12,11 @@ import {
   readLitSurfaceCommon,
 } from './shared'
 
+/** 1:1 对齐 Three.js `MeshToonMaterial` 的多阶梯卡通材质节点。 */
 export const toonMaterialNode: NodeDefinition = defineNode({
   kind: 'toonMaterial',
   label: '卡通材质',
   en: 'Toon',
-  group: '材质着色',
   color: '#df9478',
   description:
     '1:1 移植 Three.js MeshToonMaterial（ToonLightingModel）：steps=2 时精确还原官方 0.7 阈值双阶 fwidth 抗锯齿着色，steps>2 时对应多阶 gradientMap 量化。',
