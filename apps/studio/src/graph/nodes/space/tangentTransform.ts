@@ -1,13 +1,15 @@
+/** 「坐标切线空间转换（Tangent Transform）」MikkTSpace TBN 标架互转节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { enumParam } from '../../ParamSpecs'
 import { cross3, transformDirection4 } from './helpers'
 
+/** 基于正交 MikkTSpace TBN 切线标架，在切线空间与本地/世界空间之间互转法线或方向向量的节点。 */
 export const tangentTransformNode: NodeDefinition = defineNode({
   kind: 'tangentTransform',
   label: '坐标切线空间转换',
   en: 'Tangent Space',
-  group: '坐标变换',
   color: '#68b89f',
   icon: 'tangentSpace',
   description:

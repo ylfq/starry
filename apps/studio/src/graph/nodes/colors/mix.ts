@@ -1,12 +1,14 @@
+/** 「颜色混合（Mix）」线性插值节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 按标量系数线性混合两种 RGB 颜色的节点。 */
 export const mixNode: NodeDefinition = defineNode({
   kind: 'mix',
   label: '颜色混合',
   en: 'Mix',
-  group: '运算',
   color: '#b398c4',
   description: '按比例混合两种颜色。可用标量节点驱动混合系数。',
   types: ['(a: f32 | vec<3, f32>, b: f32 | vec<3, f32>, factor: f32): vec<3, f32>'],

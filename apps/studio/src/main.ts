@@ -4,12 +4,14 @@
  * 否则展示环境引导页面 `UnsupportedPage`。
  */
 
-import { vTip } from '@starry/node-canvas'
+import { configureTooltipClipSelectors, vTip } from '@starry/node-canvas'
 import { createApp } from 'vue'
 import './style.css'
 import App from './App.vue'
-import UnsupportedPage from './components/UnsupportedPage.vue'
+import UnsupportedPage from './components/shell/UnsupportedPage.vue'
 import { GPUService, gpuServiceKey } from './gpu'
+
+configureTooltipClipSelectors(['.graph-surface', '.properties', '.node-list', '.showcase-page'])
 
 /** 检测当前安全上下文是否可成功申请 WebGPU 图形适配器。 */
 async function detectAdapter(): Promise<GPUAdapter | null> {
@@ -32,7 +34,5 @@ if (adapter) {
   app.provide(gpuServiceKey, gpu)
   app.mount('#app')
 } else {
-  const fallbackApp = createApp(UnsupportedPage)
-  fallbackApp.directive('tip', vTip)
-  fallbackApp.mount('#app')
+  createApp(UnsupportedPage).mount('#app')
 }

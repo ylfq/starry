@@ -6,10 +6,25 @@
  * 3. 对多态目标节点仅沿其下游拓扑可达子图做局部增量重算，并在输出签名未变时立即提前返回。
  */
 
+import type { TypeExpr } from '../ast/TypeAst'
 import type { CompiledDomain } from '../domain/CompiledDomain'
 import { isSingleClauseConcrete } from '../dsl/SignatureParser'
 import type { SolvedNode, SolverEdge, SolverNode } from './Diagnostics'
 import { solveGraphTypes, solveSingleNode } from './GraphTypeSolver'
+
+/** 判断类型表达式是否包含联合或轴掩码歧义（存在歧义时不能直接走固定端口查表快路径）。 */
+function hasUnionOrMaskExpr(expr: TypeExpr): boolean {
+  switch (expr.kind) {
+    case 'void':
+      return false
+    case 'union':
+      return true
+    case 'product':
+      return expr.axes.some(a => a.kind === 'axisMask')
+    case 'tuple':
+      return expr.dim.kind === 'axisMask' || hasUnionOrMaskExpr(expr.elem)
+  }
+}
 
 /** 判断节点重算前后输出端口的键与具体 `TypeId` 是否完全一致（用于提前截断下游重算）。 */
 function outputsUnchanged<TConcrete extends string>(
@@ -44,19 +59,8 @@ function validateEdgeIncrementally<TConcrete extends string>(
 
   // 快路径：仅当目标节点输出恒定不变、目标输入口不含 union/axisMask 歧义且无后置语义守卫时走 O(1) 转换矩阵查表
   const activeClause = dstNode.scheme.clauses[dstBase.bindings.clauseIndex]
-  const hasPostGuard = Boolean(domain.spec.postUnifyGuard && activeClause && activeClause.flags !== 0)
-  const hasUnionOrMaskExpr = (expr: import('../ast/TypeAst').TypeExpr): boolean => {
-    switch (expr.kind) {
-      case 'void':
-        return false
-      case 'union':
-        return true
-      case 'product':
-        return expr.axes.some(a => a.kind === 'axisMask')
-      case 'tuple':
-        return expr.dim.kind === 'axisMask' || hasUnionOrMaskExpr(expr.elem)
-    }
-  }
+  const guard = domain.spec.postUnifyGuard
+  const hasPostGuard = Boolean(guard && activeClause && (activeClause.flags & guard.triggerFlags) !== 0)
   const hasAmbiguousInputs = Boolean(activeClause?.inputs.some(p => hasUnionOrMaskExpr(p.type)))
   const isFixedTarget =
     !hasPostGuard &&

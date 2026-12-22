@@ -25,7 +25,8 @@ export interface NodeSpec {
   kind: Kind
   label: string
   en: string
-  group: string
+  /** 节点分类名；省略时直接从 `NodeTaxonomy` 权威分类表派生。 */
+  group?: string | undefined
   color: string
   description?: string | undefined
   icon?: string | undefined
@@ -39,8 +40,8 @@ export interface NodeSpec {
   monomorph?: (info: {
     clause: GenericClause
     bindings: ConcreteBindings
-    inputs: readonly { key: string; type: PortType; laneIndex?: number }[]
-    outputs: readonly { key?: string; type: PortType; laneIndex?: number }[]
+    inputs: readonly { key: string; type: PortType; laneIndex?: number | undefined }[]
+    outputs: readonly { key?: string | undefined; type: PortType; laneIndex?: number | undefined }[]
     id: string
     pivot: PortType | undefined
   }) => MonomorphSpec
@@ -103,7 +104,7 @@ export function defineNode(spec: NodeSpec): NodeDefinition {
 
   const { isPolymorphic, defaultSignature } = polyCache
   const compile: NodeCompiler = spec.wrapOutput ? wrapOutputCompiler(spec.compile) : spec.compile
-  const canonicalGroup = canonicalNodeGroup(spec.kind, spec.group)
+  const canonicalGroup = canonicalNodeGroup(spec.kind, spec.group ?? '运算')
 
   return {
     kind: spec.kind,

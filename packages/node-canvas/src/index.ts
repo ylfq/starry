@@ -8,7 +8,6 @@ export * from './core'
 export type {
   CanvasAdapter,
   CanvasDragDropAdapter,
-  CanvasViewportHandle,
   DragGhostPreview,
   NodeRenderMeta,
   PortTipContent,
@@ -32,10 +31,12 @@ export {
 export { useViewport, type ViewportController, type ViewportZoomBounds } from './composables/useViewport'
 export { useCanvasDrag, type CanvasDrag, type CanvasDragOptions } from './composables/useCanvasDrag'
 export { useCanvasWiring, type CanvasWiringOptions, type PortVisualStates } from './composables/useCanvasWiring'
-export { useCanvasDrop, type DropPreview } from './composables/useCanvasDrop'
+export { useCanvasDrop } from './composables/useCanvasDrop'
+export { paintAdaptiveDotGrid, useDotGrid } from './composables/useDotGrid'
 export { vPortTip } from './directives/vPortTip'
-export { vTip, type UiTipPlacement, type UiTipSpec, type UiTipValue } from './directives/vTip'
+export { vTip, type UiTipSpec, type UiTipValue } from './directives/vTip'
 export {
+  configureTooltipClipSelectors,
   dismissActiveTooltip,
   suppressHoverUntilMove,
   suspendTooltips,

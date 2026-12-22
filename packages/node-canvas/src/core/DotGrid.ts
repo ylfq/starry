@@ -1,12 +1,6 @@
 /**
- * 节点画布自适应缩放点阵背景（Zero-Jitter Float64 Canvas Dot Grid）纯逻辑计算与绘制引擎。
- *
- * 消除缩放抖动原理：
- * - CSS `background-size` + `background-repeat: repeat` 在浏览器排版引擎内部会将瓦片周期量化至 `1/64px`（`LayoutUnit`），
- *   连续阻尼缩放时数十列瓦片的周期量化误差会累积为 `0.8px ~ 2px` 的锯齿状周期性抖动；
- * - 改由独立背景 `<canvas>` 直接按与节点层 `.world` 完全一致的 IEEE-754 双精度仿射变换 `x = offset.x + i * (worldStep * zoom)`
- *   逐点绘制抗锯齿圆点，零步长量化、零瓦片累积误差，确保任意缩放锚点与任意漫游偏移下点阵与节点绝对刚性锁步；
- * - 保持带回差单一阈值直接过渡切换：稳态仅绘制单层均匀实心点阵（无半虚半实），跨阈值时粗细点集严格互斥（零重复叠绘）。
+ * 节点画布自适应缩放点阵背景（Zero-Jitter Float64 Dot Grid）纯数学八度计算核心。
+ * 零 DOM / 零框架依赖，供 `@starry/node-canvas` 2D 渲染层或其他宿主渲染后端共享。
  */
 
 import type { Point } from './WirePath'
@@ -27,7 +21,6 @@ export const DOT_GRID_RADIUS_PX = 1.35
 
 const BASE_DOT_ALPHA = 0.2
 const ALPHA_EPSILON = 0.0015
-const TAU = Math.PI * 2
 
 /** 单层待绘制点阵规格（纯双精度浮点步长，无任何像素网格量化）。 */
 export interface DotGridLayer {
@@ -53,57 +46,12 @@ export interface DotGridTransitionInput {
   readonly baseStep?: number | undefined
 }
 
-/** 最小化 2D 绘图上下文结构接口（保持 `@starry/node-canvas/core` 零 DOM 强耦合且易于测试）。 */
-export interface DotGridCanvasContext {
-  fillStyle: string | CanvasGradient | CanvasPattern
-  globalAlpha?: number
-  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void
-  clearRect(x: number, y: number, w: number, h: number): void
-  fillRect?: (x: number, y: number, w: number, h: number) => void
-  drawImage?: (image: CanvasImageSource, dx: number, dy: number, dw: number, dh: number) => void
-  beginPath(): void
-  moveTo(x: number, y: number): void
-  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number): void
-  fill(): void
-}
-
-/** 离屏抗锯齿圆点印章缓存（避免平移/缩放每帧对上千个圆点执行 GPU 矢量路径细分）。 */
-interface CachedDotSprite {
-  readonly scaleKey: number
-  readonly cssSize: number
-  readonly canvas: HTMLCanvasElement
-}
-
-const DOT_RGB = '132, 162, 212'
-const DOT_SPRITE_CSS_SIZE = 6
-let cachedDotSprite: CachedDotSprite | null = null
-
-/** 按当前物理像素倍率惰性烘焙单枚抗锯齿圆点离屏位图，供 `drawImage` 高速批量盖印。 */
-function resolveDotSprite(scaleX: number, scaleY: number): CachedDotSprite | null {
-  if (typeof document === 'undefined') return null
-  const scale = Math.max(1, Math.min(2, Math.max(scaleX, scaleY)))
-  const scaleKey = Math.round(scale * 20) / 20
-  if (cachedDotSprite && cachedDotSprite.scaleKey === scaleKey) {
-    return cachedDotSprite
-  }
-
-  const canvas = document.createElement('canvas')
-  const pxSize = Math.max(6, Math.ceil(DOT_SPRITE_CSS_SIZE * scaleKey))
-  canvas.width = pxSize
-  canvas.height = pxSize
-  const sctx = canvas.getContext('2d')
-  if (!sctx) return null
-
-  const actualScale = pxSize / DOT_SPRITE_CSS_SIZE
-  const center = DOT_SPRITE_CSS_SIZE * 0.5
-  sctx.setTransform(actualScale, 0, 0, actualScale, 0, 0)
-  sctx.fillStyle = `rgb(${DOT_RGB})`
-  sctx.beginPath()
-  sctx.arc(center, center, DOT_GRID_RADIUS_PX, 0, TAU)
-  sctx.fill()
-
-  cachedDotSprite = { scaleKey, cssSize: DOT_SPRITE_CSS_SIZE, canvas }
-  return cachedDotSprite
+/** 单层可见点阵在离散格点坐标系下的起止整数索引范围。 */
+export interface DotGridIndexRange {
+  readonly iStart: number
+  readonly iEnd: number
+  readonly jStart: number
+  readonly jEnd: number
 }
 
 /**
@@ -179,96 +127,21 @@ export function resolveDotGridLayers(input: DotGridTransitionInput): readonly Do
   ]
 }
 
-/**
- * 在 2D 画布上下文中以双精度世界仿射坐标直接绘制自适应点阵（与 `.world` DOM 变换矩阵严格同源零抖动）。
- * 优先使用离屏预烘焙圆点位图 `drawImage` 批量盖印，避免每帧触发上千条矢量 `arc()` GPU 路径细分；
- * 传入 `backgroundColor` 时配合不透明 2D 上下文（`alpha: false`）直接实色清屏，减少合成器透明混合开销。
- */
-export function paintAdaptiveDotGrid(
-  ctx: DotGridCanvasContext,
+/** 计算给定视口尺寸与偏移下需要绘制的离散点阵索引范围；无可见格点时返回 `null`。 */
+export function computeDotGridRange(
   cssWidth: number,
   cssHeight: number,
-  scaleX: number,
-  scaleY: number,
   offset: Point,
-  layers: readonly DotGridLayer[],
-  backgroundColor?: string,
-): void {
-  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0)
-  if (backgroundColor && ctx.fillRect) {
-    ctx.globalAlpha = 1
-    ctx.fillStyle = backgroundColor
-    ctx.fillRect(0, 0, cssWidth, cssHeight)
-  } else {
-    ctx.clearRect(0, 0, cssWidth, cssHeight)
-  }
-  if (layers.length === 0 || cssWidth <= 0 || cssHeight <= 0) return
-
+  step: number,
+  margin = DOT_GRID_RADIUS_PX + 1.5,
+): DotGridIndexRange | null {
+  if (!(step >= 2) || cssWidth <= 0 || cssHeight <= 0) return null
   const ox = Number.isFinite(offset.x) ? offset.x : 0
   const oy = Number.isFinite(offset.y) ? offset.y : 0
-  const margin = DOT_GRID_RADIUS_PX + 1.5
-  const sprite = ctx.drawImage ? resolveDotSprite(scaleX, scaleY) : null
-
-  if (sprite && ctx.drawImage) {
-    const drawSize = sprite.cssSize
-    const halfDraw = drawSize * 0.5
-    const prevAlpha = ctx.globalAlpha ?? 1
-
-    for (let l = 0; l < layers.length; l++) {
-      const layer = layers[l]!
-      const step = layer.step
-      if (!(step >= 2)) continue
-
-      const iStart = Math.ceil((-margin - ox) / step)
-      const iEnd = Math.floor((cssWidth + margin - ox) / step)
-      const jStart = Math.ceil((-margin - oy) / step)
-      const jEnd = Math.floor((cssHeight + margin - oy) / step)
-      if (iEnd < iStart || jEnd < jStart) continue
-
-      const skip = layer.skipMultiple
-      ctx.globalAlpha = layer.alpha
-
-      for (let j = jStart; j <= jEnd; j++) {
-        const dy = oy + j * step - halfDraw
-        const jOnCoarse = skip > 1 && j % skip === 0
-        for (let i = iStart; i <= iEnd; i++) {
-          if (jOnCoarse && i % skip === 0) continue
-          const dx = ox + i * step - halfDraw
-          ctx.drawImage(sprite.canvas, dx, dy, drawSize, drawSize)
-        }
-      }
-    }
-
-    ctx.globalAlpha = prevAlpha
-    return
-  }
-
-  // 无 DOM/离屏位图环境回退路径：单层合并为单次 beginPath + fill，避免逐行多次提交绘制
-  for (let l = 0; l < layers.length; l++) {
-    const layer = layers[l]!
-    const step = layer.step
-    if (!(step >= 2)) continue
-
-    const iStart = Math.ceil((-margin - ox) / step)
-    const iEnd = Math.floor((cssWidth + margin - ox) / step)
-    const jStart = Math.ceil((-margin - oy) / step)
-    const jEnd = Math.floor((cssHeight + margin - oy) / step)
-    if (iEnd < iStart || jEnd < jStart) continue
-
-    const skip = layer.skipMultiple
-    ctx.fillStyle = `rgba(${DOT_RGB}, ${Number(layer.alpha.toFixed(4))})`
-    ctx.beginPath()
-
-    for (let j = jStart; j <= jEnd; j++) {
-      const y = oy + j * step
-      const jOnCoarse = skip > 1 && j % skip === 0
-      for (let i = iStart; i <= iEnd; i++) {
-        if (jOnCoarse && i % skip === 0) continue
-        const x = ox + i * step
-        ctx.moveTo(x + DOT_GRID_RADIUS_PX, y)
-        ctx.arc(x, y, DOT_GRID_RADIUS_PX, 0, TAU)
-      }
-    }
-    ctx.fill()
-  }
+  const iStart = Math.ceil((-margin - ox) / step)
+  const iEnd = Math.floor((cssWidth + margin - ox) / step)
+  const jStart = Math.ceil((-margin - oy) / step)
+  const jEnd = Math.floor((cssHeight + margin - oy) / step)
+  if (iEnd < iStart || jEnd < jStart) return null
+  return { iStart, iEnd, jStart, jEnd }
 }

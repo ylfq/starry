@@ -1,4 +1,4 @@
-/** `@starry/node-canvas/core` Headless 纯逻辑入口（零 Vue 依赖）。 */
+/** `@starry/node-canvas/core` Headless 纯逻辑入口（零 Vue、零 DOM 依赖）。 */
 
 export type {
   BaseGraph,
@@ -21,10 +21,10 @@ export {
   DOT_GRID_COARSEN_PX,
   DOT_GRID_RADIUS_PX,
   DOT_GRID_SUBDIVIDE_PX,
-  paintAdaptiveDotGrid,
+  computeDotGridRange,
   resolveDotGridLayers,
   resolveDotGridOctave,
-  type DotGridCanvasContext,
+  type DotGridIndexRange,
   type DotGridLayer,
   type DotGridTransitionInput,
 } from './DotGrid'

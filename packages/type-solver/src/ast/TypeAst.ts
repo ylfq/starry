@@ -130,13 +130,11 @@ export function initClauseEnv(clause: GenericClause): VarEnv {
   return env
 }
 
-/** 单态化后的具体参数绑定：热路径用 `values[slot]` 索引，调试与工厂回调也可按参数名查询。 */
+/** 单态化后的具体参数绑定：热路径直接按槽位下标 `values[slot]` 索引。 */
 export interface ConcreteBindings {
   readonly clauseIndex: number
   /** 每个槽位对应的轴取值 0-based 下标。 */
   readonly values: readonly number[]
-  /** 槽位参数名到轴取值字符串（`axis.values[idx]`）的只读映射。 */
-  readonly named: ReadonlyMap<string, string>
 }
 
 /** 生成具体绑定表的稳定缓存键（供按需单态化缓存索引）。 */

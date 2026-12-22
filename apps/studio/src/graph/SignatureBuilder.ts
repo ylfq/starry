@@ -32,6 +32,20 @@ export function wrapOutputCompiler(raw: NodeCompiler): NodeCompiler {
   }
 }
 
+/** 从参数列表派生未在 `baseInputs` 中显式声明的隐式可连线输入端口。 */
+function collectImplicitParamInputs(baseInputs: readonly InputPort[], params: readonly Param[]): InputPort[] {
+  const existing = new Set(baseInputs.map(port => port.key))
+  return params
+    .filter(isPortParam)
+    .filter(p => !existing.has(p.key))
+    .map(p => ({
+      key: p.key,
+      label: p.label,
+      type: paramInputType(p),
+      ...(p.description !== undefined ? { description: p.description } : {}),
+    }))
+}
+
 /** 由单态规格构建完整的 `NodeSignature`（拆分参数默认值、自动补齐参数对应的输入端口）。 */
 export function buildNodeSignature(
   id: string,
@@ -49,17 +63,7 @@ export function buildNodeSignature(
   }
 
   const baseInputs = spec.inputs ?? []
-  const existing = new Set(baseInputs.map(port => port.key))
-  const extraInputs = params
-    .filter(isPortParam)
-    .filter(p => !existing.has(p.key))
-    .map(p => ({
-      key: p.key,
-      label: p.label,
-      type: paramInputType(p),
-      ...(p.description !== undefined ? { description: p.description } : {}),
-    }))
-  const inputs = [...baseInputs, ...extraInputs]
+  const inputs = [...baseInputs, ...collectImplicitParamInputs(baseInputs, params)]
 
   let outputs: OutputPort[]
   let output: PortType | null
@@ -104,14 +108,8 @@ function mathTypeToDsl(type: MathType): string {
 
 /** 为未显式提供泛型 `types` 的单态节点，依据静态 `inputs`/`params`/`output` 合成单条具体 `TypeScheme`。 */
 export function synthesizeConcreteScheme(spec: Pick<MonomorphSpec, 'inputs' | 'outputs' | 'output' | 'params'>): TypeScheme<MathType> {
-  const params = spec.params ?? []
   const baseInputs = spec.inputs ?? []
-  const existing = new Set(baseInputs.map(p => p.key))
-  const extraInputs = params
-    .filter(isPortParam)
-    .filter(p => !existing.has(p.key))
-    .map(p => ({ key: p.key, type: paramInputType(p) }))
-  const allInputs = [...baseInputs, ...extraInputs]
+  const allInputs = [...baseInputs, ...collectImplicitParamInputs(baseInputs, spec.params ?? [])]
 
   const inText = allInputs.map(p => `${p.key}: ${mathTypeToDsl(p.type)}`).join(', ')
   let outText = 'void'

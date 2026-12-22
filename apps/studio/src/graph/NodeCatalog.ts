@@ -1,14 +1,14 @@
 /**
  * 全局节点注册目录与节点实例工厂。
- * 提供按 `kind` 查询定义、按需解析多态签名、实例化默认节点、端口类型校验及默认示例图构建。
+ * 提供按 `kind` 查询定义、按需解析多态签名、实例化默认节点、端口类型校验及参数查找。
  */
 
-import { components, typeName } from '../math'
+import { typeName } from '../math'
 import { initClauseEnv, type TypeExpr } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
+import { resolveDynamicAggregateNodeDef } from './aggregates'
 import type {
   GNode,
-  Graph,
   InputPort,
   Kind,
   NodeDefinition,
@@ -18,18 +18,12 @@ import type {
   Params,
   PortType,
 } from './GraphTypes'
-import {
-  isAggregateOutputKind,
-  resolveDynamicAggregateNodeDef,
-} from './AggregateNodes'
 import { allNodes, visiblePhysicalInputKeys, visiblePhysicalSections } from './nodes'
 import { formatNodeSubtitle } from './NodeSubtitles'
 import { cloneParamValue } from './ParamSpecs'
 
 export { visiblePhysicalInputKeys, visiblePhysicalSections }
 
-/** 向量分量键只读列表（`x` / `y` / `z` / `w`）。 */
-export const componentKeys: readonly string[] = components
 /** 已注册的全部节点定义列表。 */
 export const nodeDefinitions: readonly NodeDefinition[] = allNodes
 
@@ -54,7 +48,7 @@ export function isKind(value: unknown): value is Kind {
 }
 
 /** 六种独立材质着色节点标识集合。 */
-export type MaterialShaderKind =
+type MaterialShaderKind =
   | 'basicMaterial'
   | 'lambertMaterial'
   | 'phongMaterial'
@@ -73,34 +67,20 @@ const MATERIAL_SHADER_KINDS: ReadonlySet<string> = new Set<MaterialShaderKind>([
 
 /** 两种彼此独立的片元终点输出节点标识（常规单目标材质输出、多渲染目标 MRT 材质输出）。 */
 export type OutputKind = 'materialOutput' | 'mrtOutput'
-/** 两种三维材质渲染终点节点标识（与 `OutputKind` 等价）。 */
-export type MaterialOutputKind = 'materialOutput' | 'mrtOutput'
-/** 独立顶点着色器输出节点标识（与片元终点并存并联合编译，单图至多 1 个）。 */
-export type VertexOutputKind = 'vertexOutput'
 
 /** 判断节点类型是否为六种独立材质着色节点之一（均计算光照并输出 `color`）。 */
 export function isMaterialShaderKind(kind: unknown): kind is MaterialShaderKind {
   return typeof kind === 'string' && MATERIAL_SHADER_KINDS.has(kind)
 }
 
-/** 判断节点类型是否为三维材质渲染输出节点（`materialOutput` 常规单目标或 `mrtOutput` 多渲染目标）。 */
-export function isMaterialOutputKind(kind: unknown): kind is MaterialOutputKind {
-  return kind === 'materialOutput' || kind === 'mrtOutput'
-}
-
-/** 判断节点类型是否为独立的片元终点输出节点（`materialOutput` 或 `mrtOutput`）。 */
+/** 判断节点类型是否为片元材质输出终点节点（`materialOutput` 或 `mrtOutput`）。 */
 export function isOutputKind(kind: unknown): kind is OutputKind {
   return kind === 'materialOutput' || kind === 'mrtOutput'
 }
 
 /** 判断节点类型是否为独立的顶点着色器输出节点（`vertexOutput`）。 */
-export function isVertexOutputKind(kind: unknown): kind is VertexOutputKind {
+export function isVertexOutputKind(kind: unknown): kind is 'vertexOutput' {
   return kind === 'vertexOutput'
-}
-
-/** 判断节点类型是否为单图唯一的阶段输出锚点节点（着色器终点 + 顶点输出 + 自定义输出）。 */
-export function isSingletonEndpointKind(kind: unknown): boolean {
-  return isOutputKind(kind) || isVertexOutputKind(kind) || isAggregateOutputKind(kind)
 }
 
 /** 根据 `kind` 获取对应 `NodeDefinition`（动态聚合节点与聚合接口锚点优先读取当前活动接口）；未注册时抛出异常。 */
@@ -124,7 +104,7 @@ export function hasSignature(kind: Kind, signatureId: string): boolean {
   return isKind(kind) && definitionOf(kind).resolveSignature(signatureId) !== null
 }
 
-/** 供旧版存档迁移按输入端口谓词查找匹配的具体签名（按需枚举，无启动期预展开）。 */
+/** 按输入端口谓词查找匹配的具体签名（按需枚举，无启动期预展开）。 */
 export function findSignatureByInputs(
   kind: Kind,
   predicate: (inputs: readonly InputPort[]) => boolean,
@@ -134,7 +114,7 @@ export function findSignatureByInputs(
 }
 
 /** 节点查询轻量引用（仅需 `kind` 与可选 `signature` 即可定位具体签名）。 */
-export type NodeRef = {
+type NodeRef = {
   kind: Kind
   signature?: string | undefined
 }
@@ -159,6 +139,11 @@ export function paramsOf(node: NodeRef): Param[] {
   return nodeSignature(node).params
 }
 
+/** 按参数键读取节点对应的参数定义（供画布内联控件与检查器共享）。 */
+export function findNodeParam(node: NodeRef, key: string): Param | undefined {
+  return paramsOf(node).find(p => p.key === key)
+}
+
 /** 读取节点展示中文名称（优先使用具体签名覆写名称）。 */
 export function nodeLabel(node: NodeRef): string {
   return nodeSignature(node).label ?? definitionOf(node.kind).label
@@ -174,15 +159,10 @@ export function nodeSubtitle(node: NodeRef | GNode, boundMaterialDefName?: strin
   return formatNodeSubtitle(node, nodeEn(node), boundMaterialDefName)
 }
 
-/** 读取指定节点签名的只读默认参数表。 */
-export function defaultsOf(kind: Kind, signatureId?: string): Readonly<Params> {
-  return signatureOf(kind, signatureId).defaults
-}
-
 /** 为新节点实例克隆一份独立可编辑的默认参数字典，防止向量/矩阵数组在实例间共享。 */
 export function defaultParams(kind: Kind, signatureId?: string): Params {
   return Object.fromEntries(
-    Object.entries(defaultsOf(kind, signatureId)).map(([key, value]) => [key, cloneParamValue(value)]),
+    Object.entries(signatureOf(kind, signatureId).defaults).map(([key, value]) => [key, cloneParamValue(value)]),
   )
 }
 
@@ -202,11 +182,6 @@ export function makeNode(kind: Kind, x: number, y: number, signature?: string): 
   }
 }
 
-/** 读取指定节点签名的输出端口列表。 */
-export function outputPorts(kind: Kind, signatureId?: string): OutputPort[] {
-  return signatureOf(kind, signatureId).outputs
-}
-
 /** 读取节点指定输出端口（未传键时取单输出）的具体类型。 */
 export function outputTypeOf(node: NodeRef | undefined, output?: string): PortType | null {
   return node ? (outputsOf(node).find(port => port.key === output)?.type ?? null) : null
@@ -220,12 +195,6 @@ export function isPreviewEnabled(node: GNode): boolean {
 /** 提取具体签名用于展示与距离排序的代表主类型（pivot）。 */
 export function signaturePivot(sig: NodeSignature): PortType | undefined {
   return sig.pivot ?? sig.output ?? sig.previewType ?? sig.inputs[0]?.type
-}
-
-/** 格式化节点对外展示的类 TS 冒号风格泛型签名（如 `<N, T extends Num>(vec<N, T>, T | vec<N, T>): vec<N, T>`）。 */
-export function formatGenericSignature(kindOrDef: Kind | NodeDefinition, separator = ' ; '): string {
-  const def = typeof kindOrDef === 'string' ? definitionOf(kindOrDef) : kindOrDef
-  return wgslSolver.formatScheme(def.scheme, separator)
 }
 
 /** 获取指定端口在泛型子句中的 `TypeExpr`（供悬浮提示展示聚合约束）。 */
@@ -259,101 +228,4 @@ export function formatSignature(sig: Pick<NodeSignature, 'inputs' | 'outputs'>):
         ? typeName(sig.outputs[0].type)
         : 'void'
   return `(${sig.inputs.map(p => typeName(p.type)).join(', ')}): ${result}`
-}
-
-/** 构造常规单目标材质输出的基础起步节点图（`standardMaterial` 输出颜色连接至常规 `materialOutput`）。 */
-export function defaultMaterialGraph(): Graph {
-  const initial = (kind: Kind, x: number, y: number, overrides?: Params, signature?: string): GNode => {
-    const base = makeNode(kind, x, y, signature)
-    return {
-      ...base,
-      id: `${kind}-1`,
-      params: { ...base.params, ...overrides },
-    }
-  }
-  return {
-    nodes: [
-      initial('position', -260, 50),
-      initial('localToWorld', 0, 50),
-      initial('product', 250, 50, { b: 2.8 }),
-      initial('voronoiNoise', 510, 50, { jitter: 0.92, seed: 7 }, 'color'),
-      initial('ramp', 820, -90, {
-        shadow: '#1e2528',
-        mid: '#4d6c64',
-        highlight: '#b8e0ce',
-        contrast: 1.25,
-      }),
-      initial('heightToNormal', 820, 80, { strength: 1.35 }),
-      initial('mapRange', 820, 230, { fromMin: 0, fromMax: 1, toMin: 0.65, toMax: 0.14 }),
-      initial('standardMaterial', 1140, -10, {
-        metallic: 0.28,
-        normalScale: 1.15,
-      }),
-      initial('materialOutput', 1460, 40),
-    ],
-    edges: [
-      { from: 'position-1', to: 'localToWorld-1', input: 'coord' },
-      { from: 'localToWorld-1', to: 'product-1', input: 'a' },
-      { from: 'product-1', to: 'voronoiNoise-1', input: 'coord' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'ramp-1', input: 'factor' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'heightToNormal-1', input: 'height' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'mapRange-1', input: 'value' },
-      { from: 'ramp-1', to: 'standardMaterial-1', input: 'baseColor' },
-      { from: 'heightToNormal-1', to: 'standardMaterial-1', input: 'normal' },
-      { from: 'mapRange-1', to: 'standardMaterial-1', input: 'roughness' },
-      { from: 'standardMaterial-1', to: 'materialOutput-1', input: 'color' },
-    ],
-  }
-}
-
-/** 构造多渲染目标 MRT 材质输出的基础起步节点图（`standardMaterial` 输出颜色连接至 `mrtOutput` 并附带三路 G-Buffer）。 */
-export function defaultMrtMaterialGraph(): Graph {
-  const initial = (kind: Kind, x: number, y: number, overrides?: Params, signature?: string): GNode => {
-    const base = makeNode(kind, x, y, signature)
-    return {
-      ...base,
-      id: `${kind}-1`,
-      params: { ...base.params, ...overrides },
-    }
-  }
-  return {
-    nodes: [
-      initial('position', -260, 50),
-      initial('localToWorld', 0, 50),
-      initial('product', 250, 50, { b: 2.8 }),
-      initial('voronoiNoise', 510, 50, { jitter: 0.92, seed: 7 }, 'color'),
-      initial('ramp', 820, -90, {
-        shadow: '#1e2528',
-        mid: '#4d6c64',
-        highlight: '#b8e0ce',
-        contrast: 1.25,
-      }),
-      initial('heightToNormal', 820, 80, { strength: 1.35 }),
-      initial('mapRange', 820, 230, { fromMin: 0, fromMax: 1, toMin: 0.65, toMax: 0.14 }),
-      initial('standardMaterial', 1140, -10, {
-        metallic: 0.28,
-        normalScale: 1.15,
-      }),
-      initial('mrtOutput', 1460, 40, {
-        mrt1Space: 'linear',
-        mrt2Space: 'linear',
-        mrt3Space: 'linear',
-      }),
-    ],
-    edges: [
-      { from: 'position-1', to: 'localToWorld-1', input: 'coord' },
-      { from: 'localToWorld-1', to: 'product-1', input: 'a' },
-      { from: 'product-1', to: 'voronoiNoise-1', input: 'coord' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'ramp-1', input: 'factor' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'heightToNormal-1', input: 'height' },
-      { from: 'voronoiNoise-1', output: 'f1', to: 'mapRange-1', input: 'value' },
-      { from: 'ramp-1', to: 'standardMaterial-1', input: 'baseColor' },
-      { from: 'heightToNormal-1', to: 'standardMaterial-1', input: 'normal' },
-      { from: 'mapRange-1', to: 'standardMaterial-1', input: 'roughness' },
-      { from: 'standardMaterial-1', to: 'mrtOutput-1', input: 'color' },
-      { from: 'heightToNormal-1', to: 'mrtOutput-1', input: 'mrt1' },
-      { from: 'ramp-1', to: 'mrtOutput-1', input: 'mrt2' },
-      { from: 'mapRange-1', to: 'mrtOutput-1', input: 'mrt3' },
-    ],
-  }
 }

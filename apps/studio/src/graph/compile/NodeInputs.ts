@@ -5,28 +5,14 @@
 
 import { isScalarType, matrixSize, type MathType, type MatrixType, type VectorType } from '../../math'
 import type { GNode, NodeSignature, PortType } from '../GraphTypes'
-import type { ShaderOps } from './ShaderOperations'
+import type { NodeInputs, ShaderOps } from './ShaderOperations'
+
+export type { NodeInputs }
 
 /** 单条入边在编译期求值后的源表达式及其具体输出类型。 */
 export interface InputSource<T> {
   value: T
   type: PortType
-}
-
-/** 注入给各节点 `compile` 函数的强类型输入读取器。 */
-export interface NodeInputs<T> {
-  connected: (key: string) => boolean
-  sourceType: (key: string) => PortType | undefined
-  /** 读取连线值（若存在合法隐式转换则自动转换为端口期望类型）；未连接时返回 `fallback`。 */
-  input: (key: string, fallback: T) => T
-  /** 读取 RGB 颜色连线输入（自动处理 `gen<1>` 扩展与数值互转）；未连接时返回 `fallback`。 */
-  color: (key: string, fallback: T) => T
-  /** 读取标量端口：已连线时自动转换到 `f32`，未连线返回共享标量 uniform。 */
-  scalar: (key: string) => T
-  /** 读取 RGB 颜色端口：已连线时自动转换到 `vec3<f32>`，未连线返回由 3 通道 uniform 打包的 `vec3`。 */
-  swatch: (key: string) => T
-  /** 读取强类型数学端口：已连线时按隐式转换规则转换到目标类型；未连线按类型打包共享 uniform。 */
-  typed: (key: string, type: MathType, fallback: number[]) => T
 }
 
 /** 为指定节点与具体签名构造输入读取器。 */

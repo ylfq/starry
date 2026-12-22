@@ -7,6 +7,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { vTip } from '../directives/vTip'
 
+/** 数值拖拽控件支持的数据模式：浮点、有符号整数、无符号整数与布尔开关。 */
 export type ScrubValueMode = 'float' | 'int' | 'uint' | 'bool'
 
 const props = withDefaults(
@@ -50,6 +51,8 @@ let dragState: {
 
 const isFloat = computed(() => props.mode === 'float')
 
+// ==================== 数值规范化与拖拽增量换算 ====================
+
 function defaultFormatFloat(value: number): string {
   if (!Number.isFinite(value)) return '0'
   const clean = Math.abs(value) < 5e-4 ? 0 : value
@@ -73,6 +76,7 @@ function sanitizeValue(raw: number): number | null {
   return props.sanitize ? props.sanitize(raw) : defaultSanitize(raw)
 }
 
+/** 根据水平拖拽像素位移、控件宽度与精细模式（Shift）计算数值增量。 */
 function computeDelta(dx: number, barWidth: number, fine: boolean): number {
   const scale = fine ? 0.1 : 1
   if (props.mode === 'bool') {
@@ -136,6 +140,8 @@ watch(
     if (!editing.value) draft.value = String(next)
   },
 )
+
+// ==================== 文本直编态与指针拖拽状态机 ====================
 
 function enterEdit(initialText?: string): void {
   editing.value = true
@@ -211,6 +217,7 @@ function endPointer(event: PointerEvent, cancelled = false): void {
   }
 }
 
+/** 展示态键盘快捷操作：回车/空格进入编辑，方向键按步长微调，直接键入数字字符即时进入输入态。 */
 function onDisplayKeydown(event: KeyboardEvent): void {
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()

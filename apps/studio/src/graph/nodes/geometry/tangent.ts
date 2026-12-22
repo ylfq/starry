@@ -7,11 +7,11 @@ import { splitOutput } from '../../compile/ShaderOperations'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 
+/** 输出网格本地 MikkTSpace 单位切线、副切线与手性符号 W 的节点。 */
 export const tangentNode: NodeDefinition = defineNode({
   kind: 'tangent',
   label: '几何切线',
   en: 'Tangent',
-  group: '几何与视角',
   color: '#6fa8d2',
   description:
     '读取网格本地空间的 MikkTSpace 单位切线、副切线与手性符号 W（不包含空间转换；配合「坐标变换」分组可转换至任意空间）。',

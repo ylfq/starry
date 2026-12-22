@@ -30,7 +30,7 @@ export const value2Helper = wgslHelper(
 )
 
 /** 2D 伪随机单位梯度点积，供柏林与单纯形噪声共用。 */
-export const grad2Helper = wgslHelper(
+const grad2Helper = wgslHelper(
   `fn starryGrad2(cell: vec2<f32>, offset: vec2<f32>, seed: f32) -> f32 {
   let a = 6.28318530718 * starryHash21(cell, seed);
   return dot(vec2<f32>(cos(a), sin(a)), offset);

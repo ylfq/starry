@@ -80,7 +80,7 @@ export function createPolymorphicCache<TConcrete extends string, TSig extends { 
     if (cached) return cached
     if (!isPolymorphic) return null
 
-    for (const b of enumerateSchemeBindings(domain, scheme)) {
+    for (const b of enumerateSchemeBindings(scheme)) {
       const clause = scheme.clauses[b.clauseIndex]!
       const ports = instantiateClausePorts(domain, clause, b)
       const pivot = bindingPivot(domain, clause, b, ports.inputs, ports.outputs)
@@ -106,7 +106,7 @@ export function createPolymorphicCache<TConcrete extends string, TSig extends { 
     }
     const seen = new Set<string>([defaultSignature.id])
     const list: TSig[] = [defaultSignature]
-    for (const b of enumerateSchemeBindings(domain, scheme)) {
+    for (const b of enumerateSchemeBindings(scheme)) {
       const sig = instantiate(b)
       if (!seen.has(sig.id)) {
         seen.add(sig.id)

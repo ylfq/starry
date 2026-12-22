@@ -1,16 +1,53 @@
 # `@starry/type-solver`
 
-零运行时依赖、零领域假设的通用有限域多轴位掩码类型求解引擎。面向节点图、数据流管线、着色器图（WGSL/GLSL）、音频 DSP 或可视化脚本场景，提供类 TypeScript 泛型签名解析、输入驱动前向求解、增量兼容端口探测与按需懒单态化缓存。
+零运行时依赖、零领域假设的通用有限域多轴位掩码类型求解子包。面向节点图、数据流管线、着色器图（WGSL/GLSL）、音频 DSP 或可视化脚本场景，提供类 TypeScript 泛型签名解析、输入驱动前向求解、增量兼容端口探测与按需懒单态化缓存。
 
-## 核心特性
+---
 
-- **通用多轴位掩码代数**：将任意领域的有限类型系统分解为「类型族 `family` + 1..5 条正交离散轴（每轴 ≤ 31 个取值）」，类型合一退化为常数时间按位与（`&`）运算。
-- **零堆分配热路径（预编译 LUT）**：启动期通过 `compileDomain(spec)` 一次性将所有具体类型编码为连续整数 `TypeId (0..K-1)`，预编译隐式转换状态/罚分表（`Uint8Array` / `Float64Array`）、偏好结构距离表（`Uint8Array`）、静态平局表（`Float32Array`）以及前向隐式可达表达式。
-- **紧凑数组变量域**：`VarEnv` 使用按槽位索引的 `Int32Array`，替代 `Map<string, number>` 消除热路径哈希与对象分配。
-- **领域驱动签名 DSL**：解析 `<Params>(inputs): output` 类 TS 冒号签名，支持 `extends` 约束、联合类型（`|`）、变长元组端口（`...Tuple<N, Elem>`）、多输出命名元组与 `void`，子句按领域 `WeakMap` 记忆化缓存。
-- **位标门控的后置语义守卫**：支持在解析期为子句打位标（`classifyClauseFlags`），求解时仅对命中标记的子句执行领域专属约束（如 WGSL 全标量输入守卫），普通子句零额外开销。
-- **增量拖线兼容探测**：`findCompatiblePorts` 先以 $O(V+E)$ 祖先/后代可达性剪枝成环节点，再对固定端口走 $O(1)$ 转换矩阵查表，对多态节点仅沿下游拓扑子图局部重算并在输出未变时提前返回。
-- **按需懒单态化双索引缓存**：`createPolymorphicCache` 不在启动期展开笛卡尔重载表，按 `bindingCacheKey` 与持久化 `signatureId` 双索引缓存具体签名。
+## 设计原则与依赖边界
+
+- **零运行时依赖**：纯 TypeScript 实现，严禁导入 `vue`、`three`、`@starry/node-canvas`、`@starry/studio` 或浏览器 DOM API（由仓库根 [`scripts/check-boundaries.mjs`](../../scripts/check-boundaries.mjs) 与 CI 自动强制守卫）。
+- **零领域硬编码**：不内置 WGSL 向量维度、标量族、转换罚分或中文诊断；全部领域知识通过 `TypeDomainSpec<TConcrete>` 注入，在 `compileDomain(spec)` 启动期一次性预编译为只读 TypedArray 查找表。
+- **热路径零堆分配**：具体类型被编码为连续整数 `TypeId (0..K-1)`，变量环境 `VarEnv` 使用定长 `Int32Array`，隐式转换矩阵与距离矩阵全部平铺为一维 `Uint8Array` / `Float64Array` / `Float32Array`。
+
+---
+
+## 内部五大子模块详解
+
+### 1. `src/ast/` —— 通用多轴类型 AST 与格式化
+| 文件 | 职责与核心数据结构 |
+| :--- | :--- |
+| `TypeAst.ts` | 定义 `TypeId`、`AxisExpr`（常量/掩码/泛型槽位）、`TypeExpr`（`product` / `union` / `tuple` / `void`）、`GenericClause`、`TypeScheme`、`VarEnv`（`Int32Array`）及位掩码工具（`indexToBit`、`singleBitIndex`、`maskToIndices`、`cloneEnv`）。 |
+| `TypeFormat.ts` | 通用签名与约束格式化器（`formatAxisExpr`、`formatTypeExpr`、`formatClause`、`formatScheme`、`describeTypeExpr`），通过领域回调格式化产品类型与轴集合别名，供编辑器悬浮提示与签名面板展示。 |
+
+### 2. `src/domain/` —— 领域规则契约与预编译查找表
+| 文件 | 职责与核心数据结构 |
+| :--- | :--- |
+| `TypeDomainSpec.ts` | 声明宿主注入领域规则的完整契约：1..5 条正交离散轴（每轴 ≤ 31 取值）、语法构造器（`bare` / `shorthand` / `generic`）、具体类型编解码、隐式转换评估（`ConversionEval`）、偏好距离与平局权重、变长 `Tuple` 策略、位标门控后置守卫（`postUnifyGuard`）与本地化诊断构建器。 |
+| `CompiledDomain.ts` | `compileDomain(spec)` 在启动期执行 $K \times K$ 扫描，产出只读 `CompiledDomain`：包含 `idToType` / `typeToId`、`packedToId`（5 轴位打包整数键）、`convStatus`（`0` 禁止 / `1` 隐式合法 / `2` 精确匹配）、`convPenalty`、`distanceLut`、`tieBreakLut` 以及每个具体类型预缓存的前向隐式可达 `implicitExprById`。 |
+
+### 3. `src/dsl/` —— 类 TS 泛型签名词法与语法解析器
+| 文件 | 职责与核心数据结构 |
+| :--- | :--- |
+| `SignatureLexer.ts` | 将签名字符串切分为标识符、数字、尖括号、冒号、管道符、展开符（`...`）与标点 Token 流。 |
+| `SignatureParser.ts` | 领域驱动递归下降解析器，支持 `<N extends GenDim, T extends Num>(a: T \| gen<N, T>, b: ...): gen<N, T>`、变长元组 `...Tuple<N, Elem>`、多输出命名元组 `(r: f32, g: f32)` 与 `void`。按 `WeakMap<CompiledDomain, Map<string, GenericClause>>` 记忆化缓存，解析期同步调用 `classifyClauseFlags` 预标后置守卫位标。 |
+
+### 4. `src/engine/` —— 位掩码合一、前向求解与增量兼容探测
+| 文件 | 职责与核心算法 |
+| :--- | :--- |
+| `BitmaskUnifier.ts` | 实现多轴位掩码双向合一（`unifyTypeExprs`）：同族产品类型按轴求位与交集，异族报 `SHAPE_MISMATCH`；支持联合类型多分支并集合并、变长元组端口按索引收窄（`resolveClausePort`）及按轴最尖锐错误保留。 |
+| `ClauseInstantiator.ts` | 根据具体绑定求值类型表达式（`evaluateTypeExpr` / `evaluateTypeExprId`）、展开变长端口（`instantiateClausePorts`）、位掩码 DFS 枚举全部合法具体绑定（`enumerateClauseBindings`）、计算默认绑定、主类型 `pivot` 与持久化兼容 `signatureId`。 |
+| `CandidateScorer.ts` | 基于预编译 LUT 对候选绑定执行三层词典序评分：转换罚分和 → 偏好主类型距离与精确命中奖惩 → 子句序号与静态平局权重。 |
+| `Diagnostics.ts` | 定义求解输入节点/边（`SolverNode` / `SolverEdge`）、求解结果（`SolveResult` / `SolvedNode`）、存活子句（`AliveClause`）与结构化冲突诊断构建器（支持环路、重复输入、缺失输出与类型不兼容精准定位）。 |
+| `GraphTypeSolver.ts` | 按 Kahn 拓扑序执行纯前向整图求解（`solveGraphTypes`）：拆分单节点求解步骤（入边隐式合一 → 命中位标时触发 `postUnifyGuard` → 候选评分选优 → 输出发射），天然检测环路与重复输入且不产生反向约束抖动。 |
+| `IncrementalCompat.ts` | 拖线起线时实时计算全部兼容异性端口（`findCompatiblePorts`）：① $O(V+E)$ 祖先/后代可达性剪枝可能成环的节点；② 固定端口走 $O(1)$ `convStatus` 查表快路径；③ 多态节点仅沿下游受影响子图局部重算，若输出类型与原图一致即提前剪枝返回。 |
+
+### 5. `src/registry/` —— 按需懒单态化双索引缓存
+| 文件 | 职责与核心算法 |
+| :--- | :--- |
+| `PolymorphicRegistry.ts` | `createPolymorphicCache` 不在启动期展开庞大笛卡尔重载表，而是按 `bindingCacheKey` 与持久化 `signatureId` 双索引按需构造并缓存具体签名对象，仅在需要完整签名下拉列表时惰性枚举。 |
+
+---
 
 ## 快速上手（自定义非 WGSL 领域示例）
 
@@ -45,7 +82,7 @@ const dataflowDomain: TypeDomainSpec<DataType> = {
       ? { ok: true, exact: true, penalty: 0 }
       : from === 'num' && to === 'str'
         ? { ok: true, exact: false, penalty: 100 }
-        : { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY, failure: 'SCALAR_MISMATCH' },
+        : { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY },
   buildImplicitExpr: t => ({
     kind: 'product',
     ctor: 'atom',
@@ -53,16 +90,6 @@ const dataflowDomain: TypeDomainSpec<DataType> = {
     axes: [{ kind: 'axisMask', axis: 0, mask: t === 'num' ? 3 : t === 'str' ? 2 : 4 }],
     guards: [7],
   }),
-  buildExactExpr: t => {
-    const idx = TYPES.indexOf(t)
-    return {
-      kind: 'product',
-      ctor: 'atom',
-      family: 0,
-      axes: [{ kind: 'axisConst', axis: 0, valueIndex: idx, bit: 1 << idx }],
-      guards: [7],
-    }
-  },
   formatConcrete: t => t,
   formatProductExpr: expr => {
     const a = expr.axes[0]!
@@ -85,6 +112,8 @@ const result = solver.solve(
 )
 ```
 
+---
+
 ## 核心 API 速查
 
 | API | 作用 |
@@ -97,6 +126,8 @@ const result = solver.solve(
 | `solver.canImplicitlyConvert(from, to)` | 查预编译 LUT $O(1)$ 判定两具体类型是否允许隐式转换 |
 | `solver.createPolymorphicCache(scheme, factory, idStyle?)` | 构建按需单态化与 `bindingCacheKey`/`signatureId` 双索引缓存 |
 | `solver.formatClause` / `formatScheme` / `formatTypeExpr` / `describeTypeExpr` | 格式化泛型/收窄后类型签名并生成悬浮约束说明 |
+
+---
 
 ## 目录结构
 
@@ -123,7 +154,8 @@ src/
     └── PolymorphicRegistry.ts    # 按需单态化与双索引缓存器
 ```
 
-## 依赖边界
+## 独立检查命令
 
-- **运行时依赖**：无（纯 TypeScript，不依赖任何 UI 框架、着色器语言或图形 API）。
-- **独立类型检查**：`pnpm exec tsc -b packages/type-solver`。
+```sh
+pnpm exec tsc -b packages/type-solver
+```

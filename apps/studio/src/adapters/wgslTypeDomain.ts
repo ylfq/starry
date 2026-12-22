@@ -8,8 +8,6 @@ import {
   cloneEnv,
   createTypeSolver,
   evalAxisMask,
-  formatAxisExpr,
-  formatAxisMask,
   indexToBit,
   maskToIndices,
   singleBitIndex,
@@ -24,21 +22,18 @@ import {
   argumentKeys,
   components,
   isScalarType,
-  laneCount,
-  laneType,
-  matrixSize,
-  matrixTypes,
+  makeMathType,
+  scalarTypes,
   scalarWgsl,
+  typeTraits,
+  type GenWidth,
   type MathType,
   type ScalarType,
-  type Width,
 } from '../math'
 
-/** WGSL 泛型维度取值（1 表示标量，2/3/4 表示向量或方阵维数）。 */
-export type GenWidth = 1 | Width
-
-/** 离散轴下标常量：0 = 维度轴，1 = 标量族轴。 */
+/** 离散轴下标常量：维度轴（取值 `1 | 2 | 3 | 4`）。 */
 export const WGSL_AXIS_DIM = 0
+/** 离散轴下标常量：标量族轴（取值 `f32 | i32 | u32 | bool`）。 */
 export const WGSL_AXIS_SCALAR = 1
 
 /** 类型族常量：0 = 标量/向量值族，1 = 浮点方阵族。 */
@@ -46,28 +41,28 @@ const FAMILY_VALUE = 0
 const FAMILY_MAT = 1
 
 /** 维度位掩码（bit0=1 标量，bit1=2，bit2=3，bit3=4）。 */
-export const DIM_1 = 1
-export const DIM_2 = 2
-export const DIM_3 = 4
-export const DIM_4 = 8
-export const DIM_VEC = DIM_2 | DIM_3 | DIM_4
-export const DIM_GEN = DIM_1 | DIM_2 | DIM_3 | DIM_4
+const DIM_1 = 1
+const DIM_2 = 2
+const DIM_3 = 4
+const DIM_4 = 8
+const DIM_VEC = DIM_2 | DIM_3 | DIM_4
+const DIM_GEN = DIM_1 | DIM_2 | DIM_3 | DIM_4
 
 /** 标量类型位掩码（bit0=f32，bit1=i32，bit2=u32，bit3=bool）。 */
-export const SCALAR_F32 = 1
-export const SCALAR_I32 = 2
-export const SCALAR_U32 = 4
-export const SCALAR_BOOL = 8
-export const SCALAR_INT = SCALAR_I32 | SCALAR_U32
-export const SCALAR_SIGNED = SCALAR_F32 | SCALAR_I32
-export const SCALAR_NUM = SCALAR_F32 | SCALAR_I32 | SCALAR_U32
-export const SCALAR_ALL = SCALAR_F32 | SCALAR_I32 | SCALAR_U32 | SCALAR_BOOL
+const SCALAR_F32 = 1
+const SCALAR_I32 = 2
+const SCALAR_U32 = 4
+const SCALAR_BOOL = 8
+const SCALAR_INT = SCALAR_I32 | SCALAR_U32
+const SCALAR_SIGNED = SCALAR_F32 | SCALAR_I32
+const SCALAR_NUM = SCALAR_F32 | SCALAR_I32 | SCALAR_U32
+const SCALAR_ALL = SCALAR_F32 | SCALAR_I32 | SCALAR_U32 | SCALAR_BOOL
 
 /** 解析期预标子句位标：含标量广播联合参数的 gen 子句（触发 WGSL 全标量输入守卫）。 */
 const FLAG_GEN_BROADCAST = 1
 
 const ALL_DIMS: readonly GenWidth[] = [1, 2, 3, 4]
-const ALL_SCALARS: readonly ScalarType[] = ['scalar', 'int', 'uint', 'bool']
+const ALL_SCALARS: readonly ScalarType[] = scalarTypes
 
 const SCALAR_TO_INDEX: Record<ScalarType, number> = {
   scalar: 0,
@@ -84,7 +79,7 @@ const NUMERIC_RANK: Record<ScalarType, number> = {
 }
 
 /** 全部 19 种具体 WGSL 端口数学类型（顺序稳定，启动期编码为 TypeId 0..18）。 */
-export const WGSL_CONCRETE_TYPES: readonly MathType[] = [
+const WGSL_CONCRETE_TYPES: readonly MathType[] = [
   'scalar',
   'int',
   'uint',
@@ -114,27 +109,6 @@ export function bitsToDims(mask: number): GenWidth[] {
 /** 将标量位掩码展开为有序的标量类型数组。 */
 export function bitsToScalars(mask: number): ScalarType[] {
   return maskToIndices(mask).map(i => ALL_SCALARS[i]!)
-}
-
-/** 由形状、维度与元素标量合成具体 `MathType`。 */
-export function makeMathType(shape: 'scalar' | 'vec' | 'mat', dim: GenWidth, scalar: ScalarType): MathType {
-  if (shape === 'mat') return matrixTypes[dim as Width]
-  if (shape === 'scalar' || dim === 1) return scalar
-  if (scalar === 'scalar') return dim === 2 ? 'uv' : dim === 3 ? 'color' : 'vec4'
-  const prefix = scalar === 'int' ? 'ivec' : scalar === 'uint' ? 'uvec' : 'bvec'
-  return `${prefix}${dim}` as MathType
-}
-
-/** 将具体 `MathType` 拆解为形状、维度与元素标量三元组。 */
-export function decomposeMathType(type: MathType): {
-  shape: 'scalar' | 'vec' | 'mat'
-  dim: GenWidth
-  scalar: ScalarType
-} {
-  const m = matrixSize(type)
-  if (m) return { shape: 'mat', dim: m, scalar: 'scalar' }
-  const count = laneCount(type) as GenWidth
-  return { shape: count === 1 ? 'scalar' : 'vec', dim: count, scalar: laneType(type) }
 }
 
 /** 从具体绑定中按参数名读取 WGSL 维度取值（未传名时取首个维度参数）。 */
@@ -204,11 +178,11 @@ function hasGenBroadcastUnion(clause: GenericClause): boolean {
   )
 }
 
-function wgslExactExpr(type: MathType): TypeExpr {
-  const { shape, dim, scalar } = decomposeMathType(type)
-  const dimIdx = dim - 1
-  const scalarIdx = SCALAR_TO_INDEX[scalar]
+/** 构造源类型在前向合一阶段的隐式可达类型表达式（方阵禁转、向量禁缩维、标量可向任意维扩展、bool 禁转数值）。 */
+function wgslImplicitExpr(type: MathType): TypeExpr {
+  const { shape, width: dim, scalar } = typeTraits(type)
   if (shape === 'mat') {
+    const dimIdx = dim - 1
     return {
       kind: 'product',
       ctor: 'mat',
@@ -220,33 +194,6 @@ function wgslExactExpr(type: MathType): TypeExpr {
       guards: [DIM_VEC, SCALAR_F32],
     }
   }
-  if (shape === 'vec') {
-    return {
-      kind: 'product',
-      ctor: 'vec',
-      family: FAMILY_VALUE,
-      axes: [
-        { kind: 'axisConst', axis: WGSL_AXIS_DIM, valueIndex: dimIdx, bit: indexToBit(dimIdx) },
-        { kind: 'axisConst', axis: WGSL_AXIS_SCALAR, valueIndex: scalarIdx, bit: indexToBit(scalarIdx) },
-      ],
-      guards: [DIM_VEC, SCALAR_ALL],
-    }
-  }
-  return {
-    kind: 'product',
-    ctor: 'scalar',
-    family: FAMILY_VALUE,
-    axes: [
-      { kind: 'axisConst', axis: WGSL_AXIS_DIM, valueIndex: 0, bit: DIM_1 },
-      { kind: 'axisConst', axis: WGSL_AXIS_SCALAR, valueIndex: scalarIdx, bit: indexToBit(scalarIdx) },
-    ],
-    guards: [DIM_1, SCALAR_ALL],
-  }
-}
-
-function wgslImplicitExpr(type: MathType): TypeExpr {
-  const { shape, dim, scalar } = decomposeMathType(type)
-  if (shape === 'mat') return wgslExactExpr(type)
   const scalarMask = scalar === 'bool' ? SCALAR_BOOL : SCALAR_NUM
   if (shape === 'vec') {
     const dimIdx = dim - 1
@@ -274,12 +221,11 @@ function wgslImplicitExpr(type: MathType): TypeExpr {
 }
 
 /** WGSL 完整类型领域规则规格。 */
-export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
+const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   id: 'wgsl',
   defaultFallbackAxis: WGSL_AXIS_SCALAR,
   bareValueAxis: WGSL_AXIS_SCALAR,
   bareValueCtor: 'scalar',
-  defaultArgKeys: argumentKeys,
 
   axes: [
     {
@@ -412,7 +358,7 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   concreteTypes: WGSL_CONCRETE_TYPES,
 
   encodeConcrete: type => {
-    const { shape, dim, scalar } = decomposeMathType(type)
+    const { shape, width: dim, scalar } = typeTraits(type)
     return {
       family: shape === 'mat' ? FAMILY_MAT : FAMILY_VALUE,
       axisValues: [dim - 1, SCALAR_TO_INDEX[scalar]],
@@ -426,30 +372,26 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
     return makeMathType(dim === 1 ? 'scalar' : 'vec', dim, scalar)
   },
 
+  /** 隐式转换代价评估：精确匹配 0，标量扩展 +100，数值族转换 +10000，窄化转换额外 +100000。 */
   evaluateConversion: (from, to) => {
     if (from === to) return { ok: true, exact: true, penalty: 0 }
-    const f = decomposeMathType(from)
-    const t = decomposeMathType(to)
+    const f = typeTraits(from)
+    const t = typeTraits(to)
 
     if (f.shape === 'mat' || t.shape === 'mat') {
-      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY, failure: f.shape !== t.shape ? 'SHAPE_MISMATCH' : 'DIM_MISMATCH' }
+      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY }
     }
 
-    const sameDim = f.dim === t.dim
-    const splat = f.dim === 1 && t.dim >= 2
+    const sameDim = f.width === t.width
+    const splat = f.width === 1 && t.width >= 2
     if (!sameDim && !splat) {
-      return {
-        ok: false,
-        exact: false,
-        penalty: Number.POSITIVE_INFINITY,
-        failure: f.dim >= 2 && t.dim === 1 ? 'SHAPE_MISMATCH' : 'DIM_MISMATCH',
-      }
+      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY }
     }
 
     const sameScalar = f.scalar === t.scalar
     const bothNumeric = f.scalar !== 'bool' && t.scalar !== 'bool'
     if (!sameScalar && !bothNumeric) {
-      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY, failure: 'SCALAR_MISMATCH' }
+      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY }
     }
 
     const numericCast = !sameScalar
@@ -459,24 +401,17 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   },
 
   buildImplicitExpr: wgslImplicitExpr,
-  buildExactExpr: wgslExactExpr,
 
   preferenceDistance: (candidate, preferred) => aggregateDistance(candidate, preferred),
 
   tieBreakWeight: type => {
-    const traits = decomposeMathType(type)
+    const traits = typeTraits(type)
     const shapeRank = traits.shape === 'scalar' ? 0 : traits.shape === 'vec' ? 1 : 2
     const scalarRank = SCALAR_TO_INDEX[traits.scalar]
-    return shapeRank * 2 + traits.dim * 0.1 + scalarRank * 0.01
+    return shapeRank * 2 + traits.width * 0.1 + scalarRank * 0.01
   },
 
-  scoring: {
-    exactPreferredBonus: -500,
-    distanceMultiplier: 10,
-    preferredFirstBonus: -50,
-    clauseIndexWeight: 3,
-  },
-
+  /** 变长元组端口映射：输入用 `a..d`，向量输出用 `x..w`，矩阵列输出用 `c0..c3`。 */
   variadic: {
     dimAxis: WGSL_AXIS_DIM,
     validDimMask: DIM_VEC,
@@ -508,6 +443,7 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
 
   classifyClauseFlags: clause => (hasGenBroadcastUnion(clause) ? FLAG_GEN_BROADCAST : 0),
 
+  /** WGSL 全标量输入守卫：当所有可接受向量的端口均连入标量时，强制将 `gen<N, T>` 输出维度收敛为标量。 */
   postUnifyGuard: {
     triggerFlags: FLAG_GEN_BROADCAST,
     apply: ({ clause, env, concreteInputs }) => {
@@ -541,18 +477,17 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   },
 
   formatConcrete: type => {
-    const { shape, dim, scalar } = decomposeMathType(type)
+    const { shape, width: dim, scalar } = typeTraits(type)
     if (shape === 'mat') return `mat<${dim}>`
     if (shape === 'vec') return `vec<${dim}, ${scalarWgsl[scalar]}>`
     return scalarWgsl[scalar]
   },
 
-  formatProductExpr: (expr, env) => {
+  formatProductExpr: (expr, env, helpers) => {
     const dimExpr = expr.axes[WGSL_AXIS_DIM]!
     const scalarExpr = expr.axes[WGSL_AXIS_SCALAR]!
-    const domainRef = wgslSolver.domain as unknown as Parameters<typeof formatAxisExpr>[0]
-    const dimText = formatAxisExpr(domainRef, dimExpr, env)
-    const scalarText = formatAxisExpr(domainRef, scalarExpr, env)
+    const dimText = helpers.formatAxis(dimExpr, env)
+    const scalarText = helpers.formatAxis(scalarExpr, env)
 
     if (expr.ctor === 'scalar') return scalarText
     if (expr.ctor === 'mat' || expr.ctor.startsWith('mat')) return `mat<${dimText}>`
@@ -562,7 +497,7 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
         if (dimMask === DIM_1) return scalarText
         if ((dimMask & DIM_1) === 0 && dimMask !== 0) {
           const single = singleBitIndex(dimMask)
-          const dLabel = single >= 0 ? String(single + 1) : formatAxisMask(domainRef.axes[WGSL_AXIS_DIM]!, dimMask)
+          const dLabel = single >= 0 ? String(single + 1) : helpers.formatMask(WGSL_AXIS_DIM, dimMask)
           return `vec<${dLabel}, ${scalarText}>`
         }
       }
@@ -571,34 +506,19 @@ export const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
     return `vec<${dimText}, ${scalarText}>`
   },
 
-  computePivot: (clause, bindings, inputs, outputs) => {
+  /** 主类型（pivot）选取策略：拆分看输入、合并看输出、向量规约标量（如 dot/length）以首个向量/矩阵输入为主类型。 */
+  computePivot: (clause, bindings, inputs, outputs, evaluateExpr) => {
     if (clause.variadicOutputs && clause.inputs[0]) {
-      return wgslSolver.evaluateTypeExpr(clause.inputs[0].type, bindings)
+      return evaluateExpr(clause.inputs[0].type, bindings)
     }
     if (clause.variadicInputs && outputs[0]) {
       return outputs[0].type
     }
-    const hasVecOrMatInput = inputs.find(p => decomposeMathType(p.type).shape !== 'scalar')
-    if (outputs.length > 0 && outputs.every(o => decomposeMathType(o.type).shape === 'scalar') && hasVecOrMatInput) {
+    const hasVecOrMatInput = inputs.find(p => typeTraits(p.type).shape !== 'scalar')
+    if (outputs.length > 0 && outputs.every(o => typeTraits(o.type).shape === 'scalar') && hasVecOrMatInput) {
       return hasVecOrMatInput.type
     }
     return outputs[0]?.type ?? inputs[0]?.type
-  },
-
-  canonicalSignatureId: ({ clause, totalClauses, inputs, outputs, pivot, style }) => {
-    if (style === 'default' || (totalClauses === 1 && clause.typeParams.length === 0)) {
-      return 'default'
-    }
-    if (style === 'pivot' && pivot) return pivot
-    if (clause.variadicInputs || clause.variadicOutputs) {
-      return pivot ?? outputs[0]?.type ?? inputs[0]?.type ?? 'default'
-    }
-    const out = outputs[0]?.type
-    if (out && inputs.length > 0 && inputs.every(p => p.type === out)) {
-      return out
-    }
-    if (outputs.length > 1 && pivot) return pivot
-    return `${inputs.map(p => p.type).join(',')}->${out ?? 'void'}`
   },
 }
 

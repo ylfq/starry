@@ -15,13 +15,12 @@ import {
 } from '../ast/TypeAst'
 import { sharperFailure, type CompiledDomain } from '../domain/CompiledDomain'
 
-/** 双向合一结果：成功时返回收窄后的双侧紧凑变量域与命中的入参联合分支下标。 */
+/** 双向合一结果：成功时返回收窄后的双侧紧凑变量域。 */
 export type UnifyResult =
   | {
       readonly ok: true
       readonly outEnv: VarEnv
       readonly inEnv: VarEnv
-      readonly matchedBranches: readonly number[]
     }
   | {
       readonly ok: false
@@ -83,7 +82,7 @@ function unifyAtomic<TConcrete extends string>(
     writeAxisMask(bExpr, inEnv, intersection)
   }
 
-  return { ok: true, outEnv, inEnv, matchedBranches: [0] }
+  return { ok: true, outEnv, inEnv }
 }
 
 /** 对多个可行分支的紧凑变量域逐槽位按位求并，无损保留完整解空间。 */
@@ -113,7 +112,7 @@ export function unifyTypeExprs<TConcrete extends string>(
   inExpr: TypeExpr,
   inEnv: VarEnv,
 ): UnifyResult {
-  // 常见单原子快路径：跳过数组与 Set 分配
+  // 常见单原子快路径：跳过联合分支数组分配
   if (outExpr.kind !== 'union' && inExpr.kind !== 'union') {
     return unifyAtomic(domain, outExpr, outEnv, inExpr, inEnv)
   }
@@ -123,10 +122,7 @@ export function unifyTypeExprs<TConcrete extends string>(
 
   const okOutEnvs: VarEnv[] = []
   const okInEnvs: VarEnv[] = []
-  const matchedBranches: number[] = []
-  let seenBranchMask = 0
   let bestErr: FailureKind | null = null
-  const baseDomain = domain as unknown as CompiledDomain<string>
 
   for (let i = 0; i < outBranches.length; i++) {
     const ob = outBranches[i]!
@@ -135,12 +131,8 @@ export function unifyTypeExprs<TConcrete extends string>(
       if (res.ok) {
         okOutEnvs.push(res.outEnv)
         okInEnvs.push(res.inEnv)
-        if ((seenBranchMask & (1 << j)) === 0) {
-          seenBranchMask |= 1 << j
-          matchedBranches.push(j)
-        }
       } else {
-        bestErr = sharperFailure(baseDomain, bestErr, res.reason)
+        bestErr = sharperFailure(domain, bestErr, res.reason)
       }
     }
   }
@@ -153,7 +145,6 @@ export function unifyTypeExprs<TConcrete extends string>(
     ok: true,
     outEnv: joinEnvs(okOutEnvs),
     inEnv: joinEnvs(okInEnvs),
-    matchedBranches,
   }
 }
 

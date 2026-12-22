@@ -1,12 +1,14 @@
+/** 「菲涅尔（Fresnel）」掠射角边缘衰减系数节点定义。 */
+
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 计算视线与表面法线夹角的菲涅尔边缘反射/发光衰减系数节点。 */
 export const fresnelNode: NodeDefinition = defineNode({
   kind: 'fresnel',
   label: '菲涅尔',
   en: 'Fresnel',
-  group: '几何与视角',
   color: '#73b4cf',
   description:
     '计算视线方向与表面法线掠射角的菲涅尔边缘衰减系数（未连线时默认采用世界空间法线与视线；也可接入任意同一空间的法线与视线向量）。',

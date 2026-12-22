@@ -1,13 +1,15 @@
+/** 「坐标转裁剪空间（To Clip Space）」相机透视投影变换节点定义。 */
+
 import { splitOutput } from '../../compile/ShaderOperations'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { enumParam } from '../../ParamSpecs'
 
+/** 将本地/世界/观察空间三维坐标投影至齐次裁剪空间，同步输出 `vec4` 裁剪坐标、NDC 与屏幕 UV 的节点。 */
 export const toClipSpaceNode: NodeDefinition = defineNode({
   kind: 'toClipSpace',
   label: '坐标转裁剪空间',
   en: 'Clip Space',
-  group: '坐标变换',
   color: '#68b89f',
   icon: 'clipSpace',
   description:

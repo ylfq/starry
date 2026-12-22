@@ -39,11 +39,11 @@ function readSampling(raw: unknown): VaryingSampling {
     : 'auto'
 }
 
+/** 将上游子图显式绑定至顶点阶段计算并按指定插值修饰符传递给片元阶段的 Varying 桥接节点。 */
 export const varyingBridgeNode: NodeDefinition = defineNode({
   kind: 'varying',
   label: '顶点插值 Varying',
   en: 'Vert → Frag',
-  group: '几何与视角',
   color: '#889ee0',
   description:
     '对应 Three.js TSL 原生 varying(node, name) / vertexStage(node)：将上游子图置于顶点着色器阶段求值，并经光栅化插值传入片元着色器（支持透视、线性与平坦插值）。',

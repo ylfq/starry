@@ -17,7 +17,7 @@ export interface CanvasWiringOptions<
   graph: () => BaseGraph<TNode, TEdge>
   metaById: ComputedRef<Map<string, NodeRenderMeta>>
   inputSources: ComputedRef<Map<string, Map<string, InputSourceRef<TNode>>>>
-  adapter: Pick<CanvasAdapter<TNode>, 'resolvePortStyle'>
+  adapter: () => Pick<CanvasAdapter<TNode>, 'resolvePortStyle'>
   anchor: (port: PortRef) => Point
   connect: (from: string, to: string, input: string, output?: string) => ConnectOutcome
   compatiblePorts: (pending: PortRef) => Set<string>
@@ -66,7 +66,7 @@ export function useCanvasWiring<
     const a = options.anchor(port)
     return {
       type,
-      stroke: options.adapter.resolvePortStyle(type).color,
+      stroke: options.adapter().resolvePortStyle(type).color,
       d: port.input !== undefined ? wirePath(pointerAt.value, a) : wirePath(a, pointerAt.value),
     }
   })

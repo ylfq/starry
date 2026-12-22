@@ -13,23 +13,20 @@ import type { CanvasDragDropAdapter, DragGhostPreview } from '../adapter/CanvasA
 import { DEFAULT_LAYOUT_METRICS, type CanvasLayoutMetrics } from '../core/LayoutEngine'
 import type { Point } from '../core/WirePath'
 
-/** 画布中投放幽灵卡片的静态展示元数据（位置由 GPU `transform` 直接驱动）。 */
-export type DropPreview = DragGhostPreview
-
 /** 封装通用外部拖入预览与落点提交逻辑。 */
 export function useCanvasDrop(options: {
   surface: Ref<HTMLElement | undefined>
   ghostEl?: Ref<HTMLElement | undefined>
   offset: Ref<Point>
   zoom: Ref<number>
-  local: (client: Point) => Point
-  world: (pixel: Point) => Point
   adapter: () => CanvasDragDropAdapter | undefined
-  metrics?: CanvasLayoutMetrics
+  metrics?: CanvasLayoutMetrics | (() => CanvasLayoutMetrics)
   onDropNode: (kind: string, x: number, y: number, meta?: unknown) => void
 }) {
-  const dropPreview = shallowRef<DropPreview>()
-  const headerHeight = (options.metrics ?? DEFAULT_LAYOUT_METRICS).headerHeight
+  const dropPreview = shallowRef<DragGhostPreview>()
+  const headerHeight = (): number =>
+    (typeof options.metrics === 'function' ? options.metrics() : (options.metrics ?? DEFAULT_LAYOUT_METRICS))
+      .headerHeight
 
   let cachedRect: DOMRect | null = null
   let pendingClientX = 0
@@ -55,7 +52,7 @@ export function useCanvasDrop(options: {
     const wy = (localY - off.y) / z
     return {
       x: Math.round(wx - width * 0.5),
-      y: Math.round(wy - headerHeight * 0.5),
+      y: Math.round(wy - headerHeight() * 0.5),
     }
   }
 
@@ -84,7 +81,7 @@ export function useCanvasDrop(options: {
     }
   }
 
-  function resolvePreviewMeta(event: DragEvent, dragDrop: CanvasDragDropAdapter): DropPreview {
+  function resolvePreviewMeta(event: DragEvent, dragDrop: CanvasDragDropAdapter): DragGhostPreview {
     const ghost = dragDrop.peekPreview(event)
     return {
       kind: ghost?.kind ?? null,
@@ -134,14 +131,12 @@ export function useCanvasDrop(options: {
     event.preventDefault()
     const currentGhost = dropPreview.value ?? resolvePreviewMeta(event, dragDrop)
     const dropped = dragDrop.readDrop(event)
-    const pt = options.world(options.local({ x: event.clientX, y: event.clientY }))
-    const x = Math.round(pt.x - currentGhost.width * 0.5)
-    const y = Math.round(pt.y - headerHeight * 0.5)
+    const pos = clientToWorldAnchor(event.clientX, event.clientY, currentGhost.width, false)
     clearPreview()
     dragDrop.clearDrag?.()
     if (!dropped) return
     options.surface.value?.focus({ preventScroll: true })
-    options.onDropNode(dropped.kind, x, y, dropped.meta)
+    options.onDropNode(dropped.kind, pos.x, pos.y, dropped.meta)
   }
 
   /** 返回幽灵卡片挂载时的初始 transform 字符串，避免首帧闪烁至原点 `(0, 0)`。 */

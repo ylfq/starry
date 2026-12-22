@@ -54,7 +54,7 @@ export interface CanvasDragOptions<TNode extends BaseGraphNode = BaseGraphNode> 
   nodesById: ComputedRef<Map<string, TNode>>
   metaById: ComputedRef<Map<string, NodeRenderMeta>>
   selectedIds: () => ReadonlySet<string>
-  metrics?: CanvasLayoutMetrics
+  metrics?: CanvasLayoutMetrics | (() => CanvasLayoutMetrics)
   panOnDrag?: () => boolean
   /** 当前是否处于悬空连线态；非连线态跳过 `pointermove` 中的 `getBoundingClientRect()`，避免拖动节点时强制同步回流。 */
   isWiring?: () => boolean
@@ -79,7 +79,25 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
   const tool = ref<'pointer' | 'hand'>('pointer')
   const spaceDown = ref(false)
   const drag = ref<CanvasDrag>()
-  const metrics = options.metrics ?? DEFAULT_LAYOUT_METRICS
+  const getMetrics = (): CanvasLayoutMetrics =>
+    typeof options.metrics === 'function' ? options.metrics() : (options.metrics ?? DEFAULT_LAYOUT_METRICS)
+
+  function blurForeignFocus(): void {
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== options.surface.value) {
+      document.activeElement.blur()
+    }
+  }
+
+  function startPanDrag(event: PointerEvent): void {
+    drag.value = {
+      kind: 'pan',
+      pointerId: event.pointerId,
+      start: { x: event.clientX, y: event.clientY },
+      origin: options.viewport.beginPan(),
+    }
+    options.surface.value?.setPointerCapture(event.pointerId)
+    event.preventDefault()
+  }
 
   /** 统一拖拽实时渲染与抬手提交的坐标精度（保留两位小数），避免释放鼠标时因整像素取整产生跳变。 */
   function movedPoint(origin: Point, delta: Point): Point {
@@ -139,35 +157,17 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
 
     if (event.button === 1) {
       if (element.closest('.canvas-tools')) return
-      if (document.activeElement instanceof HTMLElement && document.activeElement !== options.surface.value) {
-        document.activeElement.blur()
-      }
-      drag.value = {
-        kind: 'pan',
-        pointerId: event.pointerId,
-        start: { x: event.clientX, y: event.clientY },
-        origin: options.viewport.beginPan(),
-      }
-      options.surface.value?.setPointerCapture(event.pointerId)
-      event.preventDefault()
+      blurForeignFocus()
+      startPanDrag(event)
       return
     }
 
     if (element.closest('button, input, textarea, select, .param-slot, .wire-hit, .canvas-tools')) return
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== options.surface.value) {
-      document.activeElement.blur()
-    }
+    blurForeignFocus()
     options.onClearWire()
 
     if (tool.value === 'hand' || spaceDown.value || (!node && options.panOnDrag?.())) {
-      drag.value = {
-        kind: 'pan',
-        pointerId: event.pointerId,
-        start: { x: event.clientX, y: event.clientY },
-        origin: options.viewport.beginPan(),
-      }
-      options.surface.value?.setPointerCapture(event.pointerId)
-      event.preventDefault()
+      startPanDrag(event)
       return
     }
 
@@ -270,7 +270,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
       const node = list[i]!
       const meta = options.metaById.value.get(node.id)
       const w = meta?.width ?? 200
-      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, metrics)
+      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, getMetrics())
       if (node.x + w >= minX && node.x <= maxX && node.y + h >= minY && node.y <= maxY) {
         next.add(node.id)
       }

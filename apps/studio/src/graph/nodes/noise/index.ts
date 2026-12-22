@@ -1,12 +1,10 @@
+/** 「程序化噪声」分类内建节点汇总出口（白噪声、值噪声、柏林、单纯形与细胞噪声）。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
-import { perlinNoiseNode } from './perlin'
-import { simplexNoiseNode } from './simplex'
-import { valueNoiseNode } from './value'
+import { perlinNoiseNode, simplexNoiseNode, valueNoiseNode, whiteNoiseNode } from './standardNoises'
 import { voronoiNoiseNode } from './voronoi'
-import { whiteNoiseNode } from './white'
 
-export { perlinNoiseNode, simplexNoiseNode, valueNoiseNode, voronoiNoiseNode, whiteNoiseNode }
-
+/** 2D/3D 程序化噪声类内建节点定义列表。 */
 export const noiseNodes: readonly NodeDefinition[] = [
   whiteNoiseNode,
   valueNoiseNode,

@@ -30,8 +30,8 @@ export function formatAxisValue(axis: CompiledAxis, valueIndex: number): string 
 }
 
 /** 格式化未绑定或绑定环境下的单个轴表达式。 */
-export function formatAxisExpr(
-  domain: CompiledDomain<string>,
+export function formatAxisExpr<TConcrete extends string>(
+  domain: CompiledDomain<TConcrete>,
   expr: AxisExpr,
   env: VarEnv | null = null,
 ): string {
@@ -57,13 +57,21 @@ export function formatTypeExpr<TConcrete extends string>(
     case 'void':
       return 'void'
     case 'product':
-      return domain.spec.formatProductExpr(expr, env, clause)
+      return domain.spec.formatProductExpr(
+        expr,
+        env,
+        {
+          formatAxis: (axisExpr, axisEnv) => formatAxisExpr(domain, axisExpr, axisEnv),
+          formatMask: (axisIndex, mask) => formatAxisMask(domain.axes[axisIndex]!, mask),
+        },
+        clause,
+      )
     case 'union': {
       const parts = expr.branches.map(b => formatTypeExpr(domain, b, env, clause))
       return (env ? [...new Set(parts)] : parts).join(' | ')
     }
     case 'tuple':
-      return `Tuple<${formatAxisExpr(domain as unknown as CompiledDomain<string>, expr.dim, env)}, ${formatTypeExpr(domain, expr.elem, env, clause)}>`
+      return `Tuple<${formatAxisExpr(domain, expr.dim, env)}, ${formatTypeExpr(domain, expr.elem, env, clause)}>`
   }
 }
 

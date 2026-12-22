@@ -1,3 +1,5 @@
+/** 「矩阵拆分（Split Matrix）」泛型方阵按列拆解节点定义。 */
+
 import type { MatrixType, Width } from '../../../math'
 import { splitOutput } from '../../compile/ShaderOperations'
 import { defineNode } from '../../NodeDefinitionFactory'
@@ -5,11 +7,11 @@ import { tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 import { matrixIdentity } from '../../../math'
 
+/** 将 `mat2`/`mat3`/`mat4` 方阵按列拆分为 2~4 个列向量输出端口的多态节点。 */
 export const splitMatrixNode: NodeDefinition = defineNode({
   kind: 'splitMatrix',
   label: '矩阵拆分',
   en: 'Split mat<N>',
-  group: '组合与拆分',
   color: '#8bc8a5',
   icon: 'split',
   description: '按接入方阵阶数自动适配，将矩阵按列拆分为对应维度的向量（a: mat<N>: Tuple<N, vec<N, f32>>）。',
@@ -19,9 +21,7 @@ export const splitMatrixNode: NodeDefinition = defineNode({
   signatureSelectable: true,
   library: {
     name: 'SplitMat',
-    group: '组合与拆分',
-    component: true,
-    quickSearch: false,
+    group: '',
     search: [
       'mat2 mat3 mat4 matN mat<N> vec2 vec3 vec4 vecN',
       '矩阵 拆分 列向量 分离 拆开 拆解 分解 split matrix column decompose',

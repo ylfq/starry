@@ -1,14 +1,16 @@
+/** 「向量拆分（Split）」泛型向量多端口拆解节点定义。 */
+
 import { components, type VectorType } from '../../../math'
 import { splitOutput } from '../../compile/ShaderOperations'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { tupleParam } from '../../ParamSpecs'
 import type { NodeDefinition } from '../../GraphTypes'
 
+/** 按泛型 `vec<N, T>` 将任意 2~4 维向量拆分为独立标量分量端口的多态节点。 */
 export const splitNode: NodeDefinition = defineNode({
   kind: 'split',
   label: '向量拆分',
   en: 'Split vec<N, T>',
-  group: '组合与拆分',
   color: '#aa9fd1',
   icon: 'split',
   description: '基于泛型 vec<N, T> 自动推断维度 N 与元素类型 T，将向量拆分为对应标量分量（X / Y / Z / W）。',
@@ -18,9 +20,7 @@ export const splitNode: NodeDefinition = defineNode({
   signatureSelectable: true,
   library: {
     name: 'Split',
-    group: '组合与拆分',
-    component: true,
-    quickSearch: false,
+    group: '',
     search: [
       'vecN vec<N, T> vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4 f32 i32 u32 bool',
       '向量 拆分 分离 拆开 拆解 分解 通道 separate decompose break',

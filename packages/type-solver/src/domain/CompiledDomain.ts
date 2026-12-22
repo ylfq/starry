@@ -13,21 +13,6 @@ import {
 } from '../ast/TypeAst'
 import type { AxisSpec, ConstructorSpec, TypeDomainSpec } from './TypeDomainSpec'
 
-/** 失败原因内部整型编码（与 `FAILURE_KINDS` 下标一致）。 */
-export const FAILURE_KINDS: readonly FailureKind[] = [
-  'PORT_MISSING',
-  'SHAPE_MISMATCH',
-  'DIM_MISMATCH',
-  'SCALAR_MISMATCH',
-]
-
-const FAILURE_TO_CODE: Record<FailureKind, number> = {
-  PORT_MISSING: 0,
-  SHAPE_MISMATCH: 1,
-  DIM_MISMATCH: 2,
-  SCALAR_MISMATCH: 3,
-}
-
 const DEFAULT_FAILURE_RANK: Readonly<Record<FailureKind, number>> = {
   SCALAR_MISMATCH: 3,
   DIM_MISMATCH: 2,
@@ -46,12 +31,9 @@ const DEFAULT_SCORING = {
 export interface CompiledAxis {
   readonly index: number
   readonly spec: AxisSpec
-  readonly fullMask: number
   readonly defaultMask: number
   /** 关键字与别名合并后的统一查找表（token -> 位掩码）。 */
   readonly tokenMasks: ReadonlyMap<string, number>
-  /** 取值名 -> 0-based 下标。 */
-  readonly valueToIndex: ReadonlyMap<string, number>
 }
 
 /**
@@ -72,24 +54,18 @@ export interface CompiledDomain<TConcrete extends string = string> {
   readonly defaultParamAxis: ReadonlyMap<string, number>
   /** 具体类型总数 $K$。 */
   readonly typeCount: number
-  /** `TypeId -> TConcrete`。 */
+  /** 整型类型编号（`TypeId`）到具体类型名（`TConcrete`）的顺序查找表。 */
   readonly idToType: readonly TConcrete[]
-  /** `TConcrete -> TypeId`。 */
+  /** 具体类型名（`TConcrete`）到整型类型编号（`TypeId`）的反向索引。 */
   readonly typeToId: ReadonlyMap<TConcrete, TypeId>
   /** 预编码的 `(family, axisValues)` -> `TypeId` 快速查找表（键为紧凑整型打包值）。 */
   readonly packedToId: ReadonlyMap<number, TypeId>
-  /** `TypeId -> family`。 */
-  readonly typeFamily: Int8Array
-  /** `TypeId * axisCount + axis -> axisValueIndex`。 */
-  readonly typeAxisValues: Int8Array
 
   /**
    * 隐式转换状态表（$K \times K$）：
    * `0` = 不允许转换，`1` = 隐式转换合法，`2` = 精确匹配。
    */
   readonly convStatus: Uint8Array
-  /** 隐式转换失败原因整型码表（$K \times K$，配合 `FAILURE_KINDS` 还原）。 */
-  readonly convFailure: Uint8Array
   /** 隐式转换总罚分表（$K \times K$，不允许转换时为 `+Infinity`）。 */
   readonly convPenalty: Float64Array
   /** 偏好结构距离表（$K \times K$）。 */
@@ -98,8 +74,6 @@ export interface CompiledDomain<TConcrete extends string = string> {
   readonly tieBreakLut: Float32Array
   /** 预缓存的各具体类型前向隐式可达 `TypeExpr`（长度 $K$）。 */
   readonly implicitExprById: readonly TypeExpr[]
-  /** 预缓存的各具体类型精确常量 `TypeExpr`（长度 $K$）。 */
-  readonly exactExprById: readonly TypeExpr[]
 
   readonly scoring: {
     readonly exactPreferredBonus: number
@@ -121,8 +95,8 @@ export function packTypeKey(family: number, axisValues: readonly number[]): numb
 }
 
 /** 在两个失败原因中保留诊断价值更高的一项。 */
-export function sharperFailure(
-  domain: CompiledDomain<string>,
+export function sharperFailure<TConcrete extends string>(
+  domain: CompiledDomain<TConcrete>,
   a: FailureKind | null,
   b: FailureKind,
 ): FailureKind {
@@ -146,16 +120,12 @@ export function compileDomain<TConcrete extends string>(spec: TypeDomainSpec<TCo
     if (a.values.length === 0 || a.values.length > 31) {
       throw new Error(`离散轴 '${a.name}' 的取值数量须在 1..31 之间`)
     }
-    const fullMask = fullAxisMask(a.values.length)
-    const defaultMask = a.defaultMask ?? fullMask
+    const defaultMask = a.defaultMask ?? fullAxisMask(a.values.length)
     const tokenMasks = new Map<string, number>()
-    const valueToIndex = new Map<string, number>()
 
     for (let v = 0; v < a.values.length; v++) {
       const val = a.values[v]!
-      valueToIndex.set(val, v)
-      const bit = indexToBit(v)
-      tokenMasks.set(val, bit)
+      tokenMasks.set(val, indexToBit(v))
     }
     if (a.keywords) {
       for (const [k, m] of Object.entries(a.keywords)) {
@@ -173,7 +143,7 @@ export function compileDomain<TConcrete extends string>(spec: TypeDomainSpec<TCo
       for (const name of a.defaultParamNames) defaultParamAxis.set(name, i)
     }
 
-    axes.push({ index: i, spec: a, fullMask, defaultMask, tokenMasks, valueToIndex })
+    axes.push({ index: i, spec: a, defaultMask, tokenMasks })
   }
 
   const ctorsByName = new Map<string, ConstructorSpec>()
@@ -187,35 +157,26 @@ export function compileDomain<TConcrete extends string>(spec: TypeDomainSpec<TCo
   const idToType = spec.concreteTypes.slice()
   const typeToId = new Map<TConcrete, TypeId>()
   const packedToId = new Map<number, TypeId>()
-  const typeFamily = new Int8Array(typeCount)
-  const typeAxisValues = new Int8Array(typeCount * axisCount)
 
   for (let id = 0; id < typeCount; id++) {
     const t = idToType[id]!
     typeToId.set(t, id)
     const encoded = spec.encodeConcrete(t)
-    typeFamily[id] = encoded.family
-    for (let a = 0; a < axisCount; a++) {
-      typeAxisValues[id * axisCount + a] = encoded.axisValues[a]!
-    }
     packedToId.set(packTypeKey(encoded.family, encoded.axisValues), id)
   }
 
   // 一次性预编译 K×K 隐式转换矩阵与偏好距离矩阵
   const cellCount = typeCount * typeCount
   const convStatus = new Uint8Array(cellCount)
-  const convFailure = new Uint8Array(cellCount)
   const convPenalty = new Float64Array(cellCount)
   const distanceLut = new Uint8Array(cellCount)
   const tieBreakLut = new Float32Array(typeCount)
   const implicitExprById: TypeExpr[] = new Array(typeCount)
-  const exactExprById: TypeExpr[] = new Array(typeCount)
 
   for (let fromId = 0; fromId < typeCount; fromId++) {
     const fromType = idToType[fromId]!
     tieBreakLut[fromId] = spec.tieBreakWeight ? spec.tieBreakWeight(fromType) : fromId * 0.01
     implicitExprById[fromId] = spec.buildImplicitExpr(fromType)
-    exactExprById[fromId] = spec.buildExactExpr(fromType)
 
     const rowOffset = fromId * typeCount
     for (let toId = 0; toId < typeCount; toId++) {
@@ -227,7 +188,6 @@ export function compileDomain<TConcrete extends string>(spec: TypeDomainSpec<TCo
         convPenalty[idx] = ev.penalty
       } else {
         convStatus[idx] = 0
-        convFailure[idx] = FAILURE_TO_CODE[ev.failure ?? 'SHAPE_MISMATCH']
         convPenalty[idx] = Number.POSITIVE_INFINITY
       }
       distanceLut[idx] = spec.preferenceDistance
@@ -250,15 +210,11 @@ export function compileDomain<TConcrete extends string>(spec: TypeDomainSpec<TCo
     idToType,
     typeToId,
     packedToId,
-    typeFamily,
-    typeAxisValues,
     convStatus,
-    convFailure,
     convPenalty,
     distanceLut,
     tieBreakLut,
     implicitExprById,
-    exactExprById,
     scoring: spec.scoring ?? DEFAULT_SCORING,
     failureRank: spec.failureRank ?? DEFAULT_FAILURE_RANK,
     defaultArgKeys: spec.defaultArgKeys ?? ['a', 'b', 'c', 'd'],

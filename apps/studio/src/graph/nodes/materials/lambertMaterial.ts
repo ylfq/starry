@@ -1,3 +1,5 @@
+/** 「漫反射材质（MeshLambertMaterial）」兰伯特受光着色节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
@@ -12,11 +14,11 @@ import {
   readLitSurfaceCommon,
 } from './shared'
 
+/** 1:1 对齐 Three.js `MeshLambertMaterial` 的漫反射受光材质节点。 */
 export const lambertMaterialNode: NodeDefinition = defineNode({
   kind: 'lambertMaterial',
   label: '漫反射材质',
   en: 'Lambert',
-  group: '材质着色',
   color: '#7db59a',
   description:
     '1:1 移植 Three.js MeshLambertMaterial（PhongLightingModel(false) + BasicLightingModel）：BRDF_Lambert 漫反射、环境辐照度与可选环境反射混合。',

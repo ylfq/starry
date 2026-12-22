@@ -1,13 +1,15 @@
+/** 「基础材质（MeshBasicMaterial）」无光照与环境映射着色节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { rangeParam } from '../../ParamSpecs'
 import { BASE_COLOR_PORT, makeBaseColorParam, makeEnvCombineParam, readEnvCombineMode } from './shared'
 
+/** 1:1 对齐 Three.js `MeshBasicMaterial` 的基础无光照材质节点。 */
 export const basicMaterialNode: NodeDefinition = defineNode({
   kind: 'basicMaterial',
   label: '基础材质',
   en: 'Basic Unlit',
-  group: '材质着色',
   color: '#8ab8a8',
   description:
     '1:1 移植 Three.js MeshBasicMaterial（BasicLightingModel）：不受直接光源影响，支持环境遮蔽 AO 与 Multiply / Mix / Add 环境反射混合。',

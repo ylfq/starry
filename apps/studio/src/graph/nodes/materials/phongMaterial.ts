@@ -1,3 +1,5 @@
+/** 「高光材质（MeshPhongMaterial）」Blinn-Phong 高光着色节点定义。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { colorParam, rangeParam } from '../../ParamSpecs'
@@ -12,11 +14,11 @@ import {
   readLitSurfaceCommon,
 } from './shared'
 
+/** 1:1 对齐 Three.js `MeshPhongMaterial` 的 Blinn-Phong 高光材质节点。 */
 export const phongMaterialNode: NodeDefinition = defineNode({
   kind: 'phongMaterial',
   label: '高光材质',
   en: 'Phong',
-  group: '材质着色',
   color: '#72b4ad',
   description:
     '1:1 移植 Three.js MeshPhongMaterial（PhongLightingModel）：Epic F_Schlick + 隐式几何项 G=0.25 + 归一化 Blinn-Phong 高光与环境反射混合。',

@@ -168,23 +168,6 @@ export function tryConnectEdges(
   return check.ok ? { ok: true, edges } : { ok: false, diagnostic: check.diagnostic }
 }
 
-/** 生成已通过整图校验的连线列表；校验失败时返回 `null`。 */
-export function connectedEdges(
-  graph: Graph,
-  from: string,
-  to: string,
-  input: string,
-  output?: string,
-): Edge[] | null {
-  const res = tryConnectEdges(graph, from, to, input, output)
-  return res.ok ? res.edges : null
-}
-
-/** 判断指定源输出端口与目标输入端口之间是否允许建立合法连线。 */
-export function canConnect(graph: Graph, from: string, to: string, input: string, output?: string): boolean {
-  return tryConnectEdges(graph, from, to, input, output).ok
-}
-
 /**
  * 断线后清理因上游输出类型回退而失效的下游连线。
  * 按前向拓扑顺序循环剔除报错边，确保整图始终满足严格 WGSL 类型约束。

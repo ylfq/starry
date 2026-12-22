@@ -1,3 +1,5 @@
+/** 「几何与渲染上下文」分类内建节点汇总出口（位置、法线、切线、顶点色、索引、相机、正背面、菲涅尔、属性与插值）。 */
+
 import type { NodeDefinition } from '../../GraphTypes'
 import { attributeNode } from './attribute'
 import { cameraInfoNode } from './cameraInfo'
@@ -10,19 +12,7 @@ import { varyingBridgeNode } from './varying'
 import { vertexColorNode } from './vertexColor'
 import { vertexIndexNode } from './vertexIndex'
 
-export {
-  attributeNode,
-  cameraInfoNode,
-  fresnelNode,
-  frontFacingNode,
-  normalNode,
-  positionNode,
-  tangentNode,
-  varyingBridgeNode,
-  vertexColorNode,
-  vertexIndexNode,
-}
-
+/** 几何与渲染上下文类内建节点定义列表。 */
 export const geometryNodes: readonly NodeDefinition[] = [
   positionNode,
   normalNode,

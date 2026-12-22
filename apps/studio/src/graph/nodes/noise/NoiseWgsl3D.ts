@@ -38,7 +38,7 @@ export const value3Helper = wgslHelper(
 )
 
 /** 3D 伪随机归一化梯度点积，供三维柏林与单纯形噪声共用。 */
-export const grad3Helper = wgslHelper(
+const grad3Helper = wgslHelper(
   `fn starryGrad3(cell: vec3<f32>, offset: vec3<f32>, seed: f32) -> f32 {
   let v = starryHash33(cell, seed) * 2.0 - vec3<f32>(1.0);
   return dot(normalize(v + vec3<f32>(1e-5)), offset);

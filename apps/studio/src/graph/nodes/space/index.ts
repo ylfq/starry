@@ -1,22 +1,17 @@
-import type { NodeDefinition } from '../../GraphTypes'
-import { localToViewNode } from './localToView'
-import { localToWorldNode } from './localToWorld'
-import { tangentTransformNode } from './tangentTransform'
-import { toClipSpaceNode } from './toClipSpace'
-import { viewToWorldNode } from './viewToWorld'
-import { worldToLocalNode } from './worldToLocal'
-import { worldToViewNode } from './worldToView'
+/** 「坐标空间变换」分类内建节点汇总出口（本地/世界/观察/裁剪/切线空间互转）。 */
 
-export {
+import type { NodeDefinition } from '../../GraphTypes'
+import {
   localToViewNode,
   localToWorldNode,
-  tangentTransformNode,
-  toClipSpaceNode,
   viewToWorldNode,
   worldToLocalNode,
   worldToViewNode,
-}
+} from './spaceTransforms'
+import { tangentTransformNode } from './tangentTransform'
+import { toClipSpaceNode } from './toClipSpace'
 
+/** 坐标空间变换类内建节点定义列表。 */
 export const spaceNodes: readonly NodeDefinition[] = [
   localToWorldNode,
   worldToLocalNode,

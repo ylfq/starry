@@ -4,7 +4,7 @@
  * （如 WGSL、DSP 音频、图像合成或数据流），求解内核本身不内置任何领域假设。
  */
 
-import type { ConcreteBindings, FailureKind, GenericClause, TypeExpr, TypeId, VarEnv } from '../ast/TypeAst'
+import type { AxisExpr, ConcreteBindings, FailureKind, GenericClause, TypeExpr, TypeId, VarEnv } from '../ast/TypeAst'
 
 /** 单个正交离散轴声明（最多 31 个取值）。 */
 export interface AxisSpec {
@@ -66,7 +66,6 @@ export interface ConversionEval {
   readonly exact: boolean
   /** 隐式转换总代价（精确匹配为 0；非精确转换越大越不优先）。 */
   readonly penalty: number
-  readonly failure?: FailureKind | undefined
 }
 
 /** 变长 `Tuple` 端口的命名与长度映射策略。 */
@@ -102,10 +101,16 @@ export type PostUnifyClauseResult =
 
 /** 端口实例对（键 + 具体类型）。 */
 export interface ConcretePortPair<TConcrete extends string> {
-  readonly key?: string
+  readonly key?: string | undefined
   readonly type: TConcrete
   readonly typeId: TypeId
-  readonly laneIndex?: number
+  readonly laneIndex?: number | undefined
+}
+
+/** 传给 `formatProductExpr` 的轴格式化辅助工具（避免领域回调反向引用外部求解器单例）。 */
+export interface ProductFormatHelpers {
+  readonly formatAxis: (expr: AxisExpr, env: VarEnv | null) => string
+  readonly formatMask: (axisIndex: number, mask: number) => string
 }
 
 /** 稳定 `signatureId` 生成上下文。 */
@@ -153,8 +158,6 @@ export interface TypeDomainSpec<TConcrete extends string = string> {
   readonly evaluateConversion: (from: TConcrete, to: TConcrete) => ConversionEval
   /** 构造源具体类型在前向合一阶段的隐式可达 `TypeExpr`（启动期预缓存 $K$ 份）。 */
   readonly buildImplicitExpr: (type: TConcrete) => TypeExpr
-  /** 构造源具体类型的精确常量 `TypeExpr`（启动期预缓存 $K$ 份，供诊断与精确匹配复用）。 */
-  readonly buildExactExpr: (type: TConcrete) => TypeExpr
 
   /** 候选偏好结构距离（启动期预编译为 $K \times K$ `Uint8Array` 查找表）。 */
   readonly preferenceDistance?: ((candidate: TConcrete, preferred: TConcrete) => number) | undefined
@@ -189,6 +192,7 @@ export interface TypeDomainSpec<TConcrete extends string = string> {
   readonly formatProductExpr: (
     expr: Extract<TypeExpr, { kind: 'product' }>,
     env: VarEnv | null,
+    helpers: ProductFormatHelpers,
     clause?: GenericClause,
   ) => string
   /** 提取单态化绑定的代表主类型（`pivot`），供偏好距离与稳定签名 ID 使用。 */
@@ -197,6 +201,7 @@ export interface TypeDomainSpec<TConcrete extends string = string> {
     bindings: ConcreteBindings,
     inputs: readonly ConcretePortPair<TConcrete>[],
     outputs: readonly ConcretePortPair<TConcrete>[],
+    evaluateExpr: (expr: TypeExpr, bindings: ConcreteBindings) => TConcrete,
   ) => TConcrete | undefined
   /** 构造持久化兼容的稳定 `signatureId`。 */
   readonly canonicalSignatureId?: (ctx: SignatureIdContext<TConcrete>) => string

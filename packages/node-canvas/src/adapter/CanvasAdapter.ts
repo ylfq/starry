@@ -5,7 +5,6 @@
  */
 
 import type { BaseGraphNode } from '../core/GraphModel'
-import type { Point } from '../core/WirePath'
 
 /** 端口与连线的视觉样式（建议宿主按 `typeId` 预分配冻结常量，实现零分配查询）。 */
 export interface PortVisualStyle {
@@ -55,7 +54,6 @@ export interface NodeRenderMeta {
 
 /** 端口与属性悬停/聚焦浮层渲染数据（完全领域无关）。 */
 export interface PortTipContent {
-  readonly direction: string
   readonly label: string
   readonly typeId: string
   readonly typeName: string
@@ -95,12 +93,4 @@ export interface CanvasAdapter<TNode extends BaseGraphNode = BaseGraphNode> {
   resolvePortHint?(node: TNode, direction: 'in' | 'out', portKey?: string): string | null
   /** 可选：外部节点库拖放适配器。 */
   readonly dragDrop?: CanvasDragDropAdapter | undefined
-}
-
-/** 透出给 `#node-preview` 等外部扩展插槽的视口只读句柄。 */
-export interface CanvasViewportHandle {
-  readonly bounds: Readonly<{ width: number; height: number }>
-  readonly offset: Readonly<Point>
-  readonly zoom: number
-  readonly isRectVisible: (rect: { x: number; y: number; width: number; height: number }, margin?: number) => boolean
 }

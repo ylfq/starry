@@ -217,11 +217,11 @@ const PHYSICAL_TYPE_SCHEME = [
     '): vec<3, f32>',
 ] as const
 
+/** 高级物理材质节点定义（完整覆盖 PBR 基础层与清漆、透射、色散、丝绒、虹彩、各向异性等扩展层）。 */
 export const physicalMaterialNode: NodeDefinition = defineNode({
   kind: 'physicalMaterial',
   label: '物理材质',
   en: 'Physical PBR',
-  group: '材质着色',
   color: '#5ec7b5',
   description:
     '1:1 移植 Three.js MeshPhysicalMaterial（完整 PhysicalLightingModel）：包含 DFG_LUT 多重散射、清漆、透射色散、Charlie 丝绒、Belcour 傅里叶薄膜虹彩、EON 粗糙漫射、各向异性与逆反射。',

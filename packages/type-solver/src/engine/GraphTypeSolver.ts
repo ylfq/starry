@@ -61,33 +61,28 @@ function initNodeClauses<TConcrete extends string>(node: SolverNode<TConcrete>):
 
 /** 单节点局部求解结果（供整图求解与增量兼容探测共享）。 */
 export type SingleNodeSolveResult<TConcrete extends string> =
-  | { readonly ok: true; readonly solved: SolvedNode<TConcrete>; readonly alive: readonly AliveClause[] }
+  | { readonly ok: true; readonly solved: SolvedNode<TConcrete> }
   | { readonly ok: false; readonly diagnostic: TypeDiagnostic }
 
-/**
- * 在所有上游入边均已求解完毕的前提下，对单个节点执行前向合一、可选领域守卫与候选评分单态化。
- */
-export function solveSingleNode<TConcrete extends string>(
+/** 逐条合一节点全部已连线入边，收窄存活子句集合并收集具体入参映射。 */
+function unifyIncomingEdges<TConcrete extends string>(
   domain: CompiledDomain<TConcrete>,
   node: SolverNode<TConcrete>,
   incomingEdges: readonly SolverEdge[],
   resolvedUpstream: ReadonlyMap<string, SolvedNode<TConcrete>>,
-): SingleNodeSolveResult<TConcrete> {
-  const msgs = domain.spec.messages
-  let alive = initNodeClauses(node)
-  if (alive.length === 0) {
-    return {
-      ok: false,
-      diagnostic: {
-        code: 'PORT_MISSING',
-        message: msgs?.noValidSignature ? msgs.noValidSignature(node.id) : `节点 ${node.id} 没有合法签名`,
-      },
+  initialAlive: AliveClause[],
+):
+  | {
+      readonly ok: true
+      readonly alive: AliveClause[]
+      readonly concreteInputs: Map<string, TConcrete>
+      readonly concreteInputIds: Map<string, TypeId>
     }
-  }
-
+  | { readonly ok: false; readonly diagnostic: TypeDiagnostic } {
+  const msgs = domain.spec.messages
   const concreteInputs = new Map<string, TConcrete>()
   const concreteInputIds = new Map<string, TypeId>()
-  const baseDomain = domain as unknown as CompiledDomain<string>
+  let alive = initialAlive
 
   for (let eIdx = 0; eIdx < incomingEdges.length; eIdx++) {
     const edge = incomingEdges[eIdx]!
@@ -120,14 +115,14 @@ export function solveSingleNode<TConcrete extends string>(
       const clause = node.scheme.clauses[item.clauseIndex]!
       const tPort = resolveClausePort(domain, clause, 'in', edge.input, item.env)
       if (!tPort) {
-        bestErr = sharperFailure(baseDomain, bestErr, 'PORT_MISSING')
+        bestErr = sharperFailure(domain, bestErr, 'PORT_MISSING')
         continue
       }
       const res = unifyTypeExprs(domain, emittedExpr, EMPTY_ENV, tPort.expr, tPort.env)
       if (res.ok) {
         nextAlive.push({ clauseIndex: item.clauseIndex, env: res.inEnv })
       } else {
-        bestErr = sharperFailure(baseDomain, bestErr, res.reason)
+        bestErr = sharperFailure(domain, bestErr, res.reason)
       }
     }
 
@@ -140,46 +135,64 @@ export function solveSingleNode<TConcrete extends string>(
     alive = nextAlive
   }
 
-  // 位标门控的领域专属后置收窄守卫（如 WGSL 严格全标量输入守卫）
+  return { ok: true, alive, concreteInputs, concreteInputIds }
+}
+
+/** 执行位标门控的领域专属后置收窄守卫（如 WGSL 严格全标量输入守卫）。 */
+function applyPostUnifyGuard<TConcrete extends string>(
+  domain: CompiledDomain<TConcrete>,
+  node: SolverNode<TConcrete>,
+  incomingEdges: readonly SolverEdge[],
+  alive: AliveClause[],
+  concreteInputs: ReadonlyMap<string, TConcrete>,
+  concreteInputIds: ReadonlyMap<string, TypeId>,
+): { readonly ok: true; readonly alive: AliveClause[] } | { readonly ok: false; readonly diagnostic: TypeDiagnostic } {
   const guard = domain.spec.postUnifyGuard
-  if (guard && incomingEdges.length > 0) {
-    let anyTriggered = false
-    for (let i = 0; i < alive.length; i++) {
-      if ((node.scheme.clauses[alive[i]!.clauseIndex]!.flags & guard.triggerFlags) !== 0) {
-        anyTriggered = true
-        break
-      }
-    }
-    if (anyTriggered) {
-      const guarded: AliveClause[] = []
-      let rejected: { code: FailureKind; message: string } | null = null
-      for (let i = 0; i < alive.length; i++) {
-        const item = alive[i]!
-        const clause = node.scheme.clauses[item.clauseIndex]!
-        if ((clause.flags & guard.triggerFlags) === 0) {
-          guarded.push(item)
-          continue
-        }
-        const out = guard.apply({ clause, env: item.env, concreteInputs, concreteInputIds })
-        if (out.action === 'keep') guarded.push(item)
-        else if (out.action === 'narrow') guarded.push({ clauseIndex: item.clauseIndex, env: out.env })
-        else if (!rejected) rejected = { code: out.code, message: out.message }
-      }
-      if (guarded.length === 0) {
-        return {
-          ok: false,
-          diagnostic: {
-            code: rejected?.code ?? 'DIM_MISMATCH',
-            edge: incomingEdges[0],
-            message: rejected?.message ?? '维度不兼容：当前输入组合不满足领域约束',
-          },
-        }
-      }
-      alive = guarded
+  if (!guard || incomingEdges.length === 0) return { ok: true, alive }
+
+  let anyTriggered = false
+  for (let i = 0; i < alive.length; i++) {
+    if ((node.scheme.clauses[alive[i]!.clauseIndex]!.flags & guard.triggerFlags) !== 0) {
+      anyTriggered = true
+      break
     }
   }
+  if (!anyTriggered) return { ok: true, alive }
 
-  // 在收窄后的存活域内枚举候选绑定并按预编译 LUT 打分选优
+  const guarded: AliveClause[] = []
+  let rejected: { code: FailureKind; message: string } | null = null
+  for (let i = 0; i < alive.length; i++) {
+    const item = alive[i]!
+    const clause = node.scheme.clauses[item.clauseIndex]!
+    if ((clause.flags & guard.triggerFlags) === 0) {
+      guarded.push(item)
+      continue
+    }
+    const out = guard.apply({ clause, env: item.env, concreteInputs, concreteInputIds })
+    if (out.action === 'keep') guarded.push(item)
+    else if (out.action === 'narrow') guarded.push({ clauseIndex: item.clauseIndex, env: out.env })
+    else if (!rejected) rejected = { code: out.code, message: out.message }
+  }
+  if (guarded.length === 0) {
+    return {
+      ok: false,
+      diagnostic: {
+        code: rejected?.code ?? 'DIM_MISMATCH',
+        edge: incomingEdges[0],
+        message: rejected?.message ?? '维度不兼容：当前输入组合不满足领域约束',
+      },
+    }
+  }
+  return { ok: true, alive: guarded }
+}
+
+/** 在收窄后的存活域内枚举候选绑定并按预编译 LUT 打分选出最优具体绑定。 */
+function selectBestCandidate<TConcrete extends string>(
+  domain: CompiledDomain<TConcrete>,
+  node: SolverNode<TConcrete>,
+  alive: readonly AliveClause[],
+  concreteInputIds: ReadonlyMap<string, TypeId>,
+): ConcreteBindings | null {
   const preferredPivotId = resolvePreferredPivotId(domain, node)
   const preferredFirstId =
     node.scheme.preferredFirst !== undefined ? (domain.typeToId.get(node.scheme.preferredFirst) ?? -1) : -1
@@ -190,7 +203,7 @@ export function solveSingleNode<TConcrete extends string>(
   for (let i = 0; i < alive.length; i++) {
     const item = alive[i]!
     const clause = node.scheme.clauses[item.clauseIndex]!
-    const cands = enumerateClauseBindings(domain, clause, item.env)
+    const cands = enumerateClauseBindings(clause, item.env)
     for (let j = 0; j < cands.length; j++) {
       const cand = cands[j]!
       const score = scoreLocalCandidate(domain, node, cand, concreteInputIds, preferredPivotId, preferredFirstId)
@@ -201,7 +214,45 @@ export function solveSingleNode<TConcrete extends string>(
     }
   }
 
-  if (!best || !Number.isFinite(bestScore)) {
+  return best && Number.isFinite(bestScore) ? best : null
+}
+
+/**
+ * 在所有上游入边均已求解完毕的前提下，对单个节点执行前向合一、可选领域守卫与候选评分单态化。
+ */
+export function solveSingleNode<TConcrete extends string>(
+  domain: CompiledDomain<TConcrete>,
+  node: SolverNode<TConcrete>,
+  incomingEdges: readonly SolverEdge[],
+  resolvedUpstream: ReadonlyMap<string, SolvedNode<TConcrete>>,
+): SingleNodeSolveResult<TConcrete> {
+  const msgs = domain.spec.messages
+  const initialAlive = initNodeClauses(node)
+  if (initialAlive.length === 0) {
+    return {
+      ok: false,
+      diagnostic: {
+        code: 'PORT_MISSING',
+        message: msgs?.noValidSignature ? msgs.noValidSignature(node.id) : `节点 ${node.id} 没有合法签名`,
+      },
+    }
+  }
+
+  const unified = unifyIncomingEdges(domain, node, incomingEdges, resolvedUpstream, initialAlive)
+  if (!unified.ok) return unified
+
+  const guarded = applyPostUnifyGuard(
+    domain,
+    node,
+    incomingEdges,
+    unified.alive,
+    unified.concreteInputs,
+    unified.concreteInputIds,
+  )
+  if (!guarded.ok) return guarded
+
+  const best = selectBestCandidate(domain, node, guarded.alive, unified.concreteInputIds)
+  if (!best) {
     return {
       ok: false,
       diagnostic: {
@@ -218,7 +269,6 @@ export function solveSingleNode<TConcrete extends string>(
   const pivot = bindingPivot(domain, clause, best, ports.inputs, ports.outputs)
   return {
     ok: true,
-    alive,
     solved: {
       id: node.id,
       clauseIndex: best.clauseIndex,
@@ -310,15 +360,13 @@ export function solveGraphTypes<TConcrete extends string>(
   }
 
   const resolved = new Map<string, SolvedNode<TConcrete>>()
-  const narrowed = new Map<string, readonly AliveClause[]>()
 
   for (let i = 0; i < order.length; i++) {
     const id = order[i]!
     const res = solveSingleNode(domain, nodeMap.get(id)!, incoming.get(id)!, resolved)
     if (!res.ok) return { ok: false, diagnostic: res.diagnostic }
     resolved.set(id, res.solved)
-    narrowed.set(id, res.alive)
   }
 
-  return { ok: true, resolved, narrowed }
+  return { ok: true, resolved }
 }

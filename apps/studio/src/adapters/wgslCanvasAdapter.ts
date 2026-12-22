@@ -22,7 +22,7 @@ import {
   isAggregateInputKind,
   isAggregateKind,
   isAggregateOutputKind,
-  isMaterialOutputKind,
+  isOutputKind,
   isMaterialShaderKind,
   isPreviewEnabled,
   isVertexOutputKind,
@@ -32,16 +32,15 @@ import {
   nodeStructuralStamp,
   nodeSubtitle,
   outputsOf,
-  paramsOf,
   portTypeExprOf,
   visiblePhysicalInputKeys,
   type GNode,
   type Kind,
   type PortType,
 } from '../graph'
-import { draggedNode, endNodeDrag, hasDraggedNode, readDraggedNode } from '../editor/NodeDragTransfer'
-import { resolveInputPortDescription, resolveOutputPortDescription } from '../editor/PortDescriptions'
-import { portTypes } from '../editor/PortTypes'
+import { draggedNode, endNodeDrag, hasDraggedNode, readDraggedNode } from './NodeDragTransfer'
+import { resolveInputPortDescription, resolveOutputPortDescription } from './PortDescriptions'
+import { portTypes } from './PortTypes'
 import { wgslSolver } from './wgslTypeDomain'
 
 /** 预构建并冻结的 19 种 WGSL 端口样式表，保证画布渲染热路径 O(1) 零分配查询。 */
@@ -72,7 +71,7 @@ const FALLBACK_PORT_STYLE: PortVisualStyle = Object.freeze({
 /** 按 WGSL 业务节点分组与类型决定节点卡片宽度（px）。 */
 export function wgslNodeWidth(kind: Kind): number {
   if (isAggregateKind(kind) || isAggregateOutputKind(kind)) return 216
-  if (isMaterialOutputKind(kind) || isVertexOutputKind(kind) || isMaterialShaderKind(kind)) return 224
+  if (isOutputKind(kind) || isVertexOutputKind(kind) || isMaterialShaderKind(kind)) return 224
   return isWideCardKind(kind) ? 212 : 200
 }
 
@@ -93,6 +92,11 @@ function isNonConcreteTypeExpr(expr: TypeExpr | undefined): boolean {
 /** 按结构指纹与激活端口列表缓存不变的 `NodeRenderMeta`，避免每帧重复构造端口数组。 */
 const renderMetaCache = new Map<string, NodeRenderMeta>()
 
+/**
+ * 解析并缓存单个节点在画布上的完整渲染元数据：
+ * - 对 `physicalMaterial` 按已启用的物理扩展层及当前连线状态动态折叠未启用端口；
+ * - 对 `uniform` / `attribute` / `aggregateInput` 注入无端口（`portless`）内联选择器行，便于在卡片内直接切换引用目标。
+ */
 function resolveWgslNodeMetaWithEdges(
   node: GNode,
   connectedInputs?: ReadonlySet<string>,
@@ -101,7 +105,7 @@ function resolveWgslNodeMetaWithEdges(
   const sig = nodeSignature(node)
   const previewEnabled = isPreviewEnabled(node)
   const isNoPreviewKind =
-    isMaterialOutputKind(node.kind) || isVertexOutputKind(node.kind) || isAggregateOutputKind(node.kind)
+    isOutputKind(node.kind) || isVertexOutputKind(node.kind) || isAggregateOutputKind(node.kind)
   const visibleKeys =
     node.kind === 'physicalMaterial' ? visiblePhysicalInputKeys(node, connectedInputs) : null
   const visTag = visibleKeys ? [...visibleKeys].join(',') : ''
@@ -230,12 +234,4 @@ export function createWgslCanvasAdapter(
     },
     dragDrop: wgslDragDropAdapter,
   }
-}
-
-/** 面向 `@starry/node-canvas` 的默认 WGSL 领域画布适配器单例。 */
-export const wgslCanvasAdapter: CanvasAdapter<GNode> = createWgslCanvasAdapter()
-
-/** 按参数键读取节点对应的参数定义（供 `#param-field` 插槽使用）。 */
-export function findNodeParam(node: GNode, key: string) {
-  return paramsOf(node).find(p => p.key === key)
 }

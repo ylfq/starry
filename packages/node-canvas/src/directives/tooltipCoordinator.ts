@@ -1,33 +1,37 @@
 /**
- * 全局悬停浮层（Tooltip）协同调度与四向自适应定位引擎。
+ * 全局悬停浮层（Tooltip）协同调度、四向自适应定位与统一 Vue 指令引擎。
  *
  * 职责划分：
- * - 为 `v-tip`（通用界面控件悬停提示）与 `v-port-tip`（端口/属性类型浮层）提供互斥单例协调，确保全应用任意时刻至多展示一枚悬停提示；
- * - 记录最近一次浮层关闭时间以支持连续滑过相邻按钮时的「预热快速切换」体验；
- * - 统一实现四向自动翻转、视口安全边距防裁切、滚动容器可视裁剪检测，以及指向锚点中心的精确箭头偏移计算。
+ * - 为 `v-tip` 与 `v-port-tip` 提供互斥单例协调、预热快速切换、65ms 相邻跨缝桥接滑移与原地柔和淡出；
+ * - 统一实现四向自动翻转、视口安全边距防裁切、可配置滚动容器可视裁剪检测，以及精确箭头偏移计算；
+ * - 宿主可通过 `configureTooltipClipSelectors(...)` 注入业务侧滚动容器选择器，保持子包零宿主耦合。
  */
+
+import type { ObjectDirective } from 'vue'
 
 /** 浮层首选弹出方位（`auto` 优先在锚点上方弹出，空间不足时自动翻转至下方）。 */
 export type TooltipPlacement = 'auto' | 'top' | 'bottom' | 'left' | 'right'
 
-/** 经过视口空间检测后的最终落位方向。 */
-export type ResolvedTooltipPlacement = 'top' | 'bottom' | 'left' | 'right'
+type ResolvedTooltipPlacement = 'top' | 'bottom' | 'left' | 'right'
 
-/** 四向定位与指示箭头偏移计算结果。 */
-export interface TooltipPositionResult {
+interface TooltipPositionResult {
   readonly left: number
   readonly top: number
   readonly placement: ResolvedTooltipPlacement
-  /** 指示箭头相对浮层左上角的局部像素偏移（水平方向或垂直方向，视 `placement` 而定）。 */
   readonly arrowOffset: number
 }
 
+// ==================== 布局与动效时序常量 ====================
 const VIEWPORT_MARGIN = 8
 const ARROW_EDGE_INSET = 14
 const WARM_WINDOW_MS = 280
 const TAB_NAV_WINDOW_MS = 120
-const CLIP_CONTAINER_SELECTOR = '.graph-surface, .properties, .node-list, .showcase-page'
+const LEAVE_BRIDGE_MS = 65
+const EXIT_FADE_MS = 110
+const GLIDE_DURATION_MS = 135
+const MAX_GLIDE_DISTANCE_PX = 320
 
+let clipContainerSelector = '.graph-surface'
 let activeCloser: (() => void) | null = null
 let lastClosedAt = 0
 let suppressDepth = 0
@@ -41,8 +45,16 @@ let hasSuppressOrigin = false
 let suppressOriginX = 0
 let suppressOriginY = 0
 
-/** 注册一次性的全局键盘导航与指针位移跟踪，避免弹窗/点击焦点回流误触悬停提示。 */
-export function ensureTooltipInputTrackers(): void {
+/** 配置滚动裁剪检测容器选择器列表（宿主可在应用初始化时注入自身滚动区域）。 */
+export function configureTooltipClipSelectors(selectors: readonly string[]): void {
+  const cleaned = selectors.map(s => s.trim()).filter(Boolean)
+  clipContainerSelector = cleaned.length > 0 ? cleaned.join(', ') : '.graph-surface'
+}
+
+// ==================== 全局输入追踪与模态弹窗悬停抑制 ====================
+
+/** 按需挂载一次全局键盘/指针监听器，用于区分 Tab 键盘聚焦与指针移入，以及弹窗开关后的误触抑制。 */
+function ensureTooltipInputTrackers(): void {
   if (inputTrackersInstalled || typeof window === 'undefined') return
   inputTrackersInstalled = true
 
@@ -95,16 +107,11 @@ export function ensureTooltipInputTrackers(): void {
   )
 }
 
-/** 当前焦点变化是否由真实的键盘 Tab 导航触发（排除点击、弹窗自动聚焦与关闭后焦点还原）。 */
-export function isKeyboardFocusNavigation(): boolean {
+function isKeyboardFocusNavigation(): boolean {
   return performance.now() - lastTabKeyAt <= TAB_NAV_WINDOW_MS
 }
 
-/**
- * 当前是否处于弹窗切换后的合成 pointerenter 抑制期（直到用户真实移动指针）。
- * 若事件自带坐标已相对抑制原点位移 >= 2px，立即解除抑制，避免快速单步移入时因 pointerenter 先于 pointermove 而漏触发。
- */
-export function isPointerHoverSuppressed(event?: Event): boolean {
+function isPointerHoverSuppressed(event?: Event): boolean {
   if (!pointerHoverSuppressed) return false
   if (event instanceof PointerEvent) {
     const x = event.clientX
@@ -121,9 +128,7 @@ export function isPointerHoverSuppressed(event?: Event): boolean {
   return true
 }
 
-/**
- * 在模态弹窗打开或关闭瞬间关闭现有浮层，并抑制未移动指针时由浏览器重命中合成的悬停触发。
- */
+/** 在模态弹窗打开或关闭瞬间关闭现有浮层，并抑制未移动指针时由浏览器重命中合成的悬停触发。 */
 export function suppressHoverUntilMove(): void {
   ensureTooltipInputTrackers()
   dismissActiveTooltip()
@@ -138,10 +143,7 @@ export function suppressHoverUntilMove(): void {
   }
 }
 
-/**
- * 临时挂起全局悬停提示（如自定义下拉菜单展开期间），并立即关闭当前活动提示。
- * 返回一次性恢复函数，采用引用计数以安全兼容嵌套或并发切换场景。
- */
+/** 临时挂起全局悬停提示（如自定义下拉菜单展开期间），返回一次性引用计数恢复函数。 */
 export function suspendTooltips(): () => void {
   suppressDepth += 1
   dismissActiveTooltip()
@@ -153,15 +155,13 @@ export function suspendTooltips(): () => void {
   }
 }
 
-/** 查询当前是否处于全局悬停提示挂起态（例如下拉菜单展开中）。 */
-export function isTooltipsSuspended(): boolean {
+function isTooltipsSuspended(): boolean {
   return suppressDepth > 0
 }
 
-/**
- * 激活一枚新的全局浮层前，先互斥关闭已存在的任意其他浮层（跨 `v-tip` 与 `v-port-tip`）。
- */
-export function claimActiveTooltip(closer: () => void): void {
+// ==================== 单例互斥调度与四向避让定位 ====================
+
+function claimActiveTooltip(closer: () => void): void {
   if (activeCloser && activeCloser !== closer) {
     const prev = activeCloser
     activeCloser = null
@@ -170,14 +170,9 @@ export function claimActiveTooltip(closer: () => void): void {
   activeCloser = closer
 }
 
-/** 释放当前已关闭浮层的全局占用登记，并刷新预热时间戳。 */
-export function releaseActiveTooltip(closer: () => void, recordWarm = true): void {
-  if (activeCloser === closer) {
-    activeCloser = null
-  }
-  if (recordWarm) {
-    lastClosedAt = performance.now()
-  }
+function releaseActiveTooltip(closer: () => void, recordWarm = true): void {
+  if (activeCloser === closer) activeCloser = null
+  if (recordWarm) lastClosedAt = performance.now()
 }
 
 /** 主动关闭当前处于展示态的任意全局浮层。 */
@@ -188,24 +183,17 @@ export function dismissActiveTooltip(): void {
   prev()
 }
 
-/** 查询当前是否已有处于展示态或退场桥接期的全局浮层。 */
-export function isAnyTooltipActive(): boolean {
-  return activeCloser !== null
-}
-
-/** 判断当前是否处于连续浏览浮层的预热窗口内（用于缩短相邻按钮切换延迟）。 */
-export function isTooltipWarm(): boolean {
+function isTooltipWarm(): boolean {
   return activeCloser !== null || performance.now() - lastClosedAt <= WARM_WINDOW_MS
 }
 
-/** 解析浮层挂载宿主：处于原生 `<dialog open>` 顶层时挂入该对话框内部，避免被浏览器的 Top Layer 遮挡。 */
-export function resolveTooltipHost(anchor: HTMLElement): HTMLElement {
+function resolveTooltipHost(anchor: HTMLElement): HTMLElement {
   return anchor.closest<HTMLElement>('dialog[open]') ?? document.body
 }
 
-/** 检测锚点元素是否已完全滚动出所属可滚容器的可视边界。 */
-export function isAnchorClippedByScrollArea(anchor: HTMLElement, rect: DOMRect): boolean {
-  const area = anchor.closest<HTMLElement>(CLIP_CONTAINER_SELECTOR)?.getBoundingClientRect()
+function isAnchorClippedByScrollArea(anchor: HTMLElement, rect: DOMRect): boolean {
+  if (!clipContainerSelector) return false
+  const area = anchor.closest<HTMLElement>(clipContainerSelector)?.getBoundingClientRect()
   if (!area) return false
   return rect.bottom <= area.top || rect.top >= area.bottom || rect.right <= area.left || rect.left >= area.right
 }
@@ -215,10 +203,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-/**
- * 计算浮层在视口中的安全坐标、自动翻转后的最终方位与精准指向锚点中心的箭头偏移量。
- */
-export function computeTooltipPlacement(
+/** 根据锚点与浮层尺寸自动选择不越界的首选方位，并在边缘挤压时精确修正指示箭头偏移量。 */
+function computeTooltipPlacement(
   anchorRect: DOMRect,
   tipWidth: number,
   tipHeight: number,
@@ -245,7 +231,6 @@ export function computeTooltipPlacement(
     else if (spaceRight >= tipWidth + gap) placement = 'right'
     else placement = spaceTop >= tipHeight + gap ? 'top' : 'bottom'
   } else {
-    // `'auto'` 与 `'top'` 默认优先置顶，顶部空间不足且下方更充裕时自动下翻
     placement = spaceTop >= tipHeight + gap || spaceTop >= spaceBottom ? 'top' : 'bottom'
   }
 
@@ -279,8 +264,7 @@ export function computeTooltipPlacement(
   }
 }
 
-/** 将定位结果写入浮层 DOM 的 GPU 合成变量与方位属性，驱动无闪烁定位与方向指示箭头对齐。 */
-export function applyTooltipPosition(tip: HTMLElement, pos: TooltipPositionResult): void {
+function applyTooltipPosition(tip: HTMLElement, pos: TooltipPositionResult): void {
   tip.dataset.placement = pos.placement
   tip.style.setProperty('--tip-x', `${pos.left}px`)
   tip.style.setProperty('--tip-y', `${pos.top}px`)
@@ -290,5 +274,405 @@ export function applyTooltipPosition(tip: HTMLElement, pos: TooltipPositionResul
   } else {
     tip.style.setProperty('--tip-arrow-y', `${pos.arrowOffset}px`)
     tip.style.removeProperty('--tip-arrow-x')
+  }
+}
+
+function attachAria(anchor: HTMLElement, tipId: string): void {
+  const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  if (!ids.includes(tipId)) {
+    ids.push(tipId)
+    anchor.setAttribute('aria-describedby', ids.join(' '))
+  }
+}
+
+function detachAria(anchor: HTMLElement, tipId: string): void {
+  const ids = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== tipId)
+  if (ids.length) anchor.setAttribute('aria-describedby', ids.join(' '))
+  else anchor.removeAttribute('aria-describedby')
+}
+
+function revealInPlace(tip: HTMLElement, pos: TooltipPositionResult): void {
+  tip.classList.add('is-positioning')
+  tip.classList.remove('is-leaving', 'is-visible', 'is-gliding')
+  applyTooltipPosition(tip, pos)
+  void tip.offsetHeight
+  tip.classList.remove('is-positioning')
+  tip.classList.add('is-visible')
+}
+
+interface ActiveTooltip {
+  anchor: HTMLElement
+  tip: HTMLElement
+  host: HTMLElement
+  left: number
+  top: number
+  leaving: boolean
+}
+
+/** 统一浮层指令工厂配置（描述延迟、滚动行为、内容渲染与焦点触发策略）。 */
+export interface TooltipDirectiveConfig<TRaw, TSpec extends object> {
+  readonly className: string
+  readonly idPrefix: string
+  readonly gap: number
+  readonly coldDelayMs: number
+  readonly warmDelayMs: number
+  readonly focusDelayMs: number
+  readonly scrollBehavior: 'dismiss' | 'reposition'
+  readonly dismissOnDragStart?: boolean | undefined
+  readonly stripNativeTitle?: boolean | undefined
+  readonly normalize: (raw: TRaw) => TSpec | null
+  readonly equals: (a: TSpec | undefined, b: TSpec) => boolean
+  readonly render: (tip: HTMLElement, spec: TSpec) => void
+  readonly getPlacement?: ((spec: TSpec) => TooltipPlacement) | undefined
+  readonly canShowOnFocus: (anchor: HTMLElement) => boolean
+}
+
+/** 构造共享全局单例协调、跨缝滑移、淡出桥接与无障碍关联的 Vue 悬浮提示指令。 */
+export function createTooltipDirective<TRaw, TSpec extends object>(
+  config: TooltipDirectiveConfig<TRaw, TSpec>,
+): ObjectDirective<HTMLElement, TRaw> {
+  const specs = new WeakMap<HTMLElement, TSpec>()
+  let openState: ActiveTooltip | undefined
+  let pendingAnchor: HTMLElement | undefined
+  let openTimer = 0
+  let leaveTimer = 0
+  let removeTimer = 0
+  let glideTimer = 0
+  let repositionRaf = 0
+  let nextTipId = 0
+
+  function clearPendingTimer(): void {
+    if (openTimer) {
+      window.clearTimeout(openTimer)
+      openTimer = 0
+    }
+    pendingAnchor = undefined
+  }
+
+  function clearExitTimers(): void {
+    if (leaveTimer) {
+      window.clearTimeout(leaveTimer)
+      leaveTimer = 0
+    }
+    if (removeTimer) {
+      window.clearTimeout(removeTimer)
+      removeTimer = 0
+    }
+  }
+
+  function clearGlideTimer(): void {
+    if (glideTimer) {
+      window.clearTimeout(glideTimer)
+      glideTimer = 0
+    }
+  }
+
+  function closeOpen(recordWarm = true): void {
+    clearPendingTimer()
+    clearExitTimers()
+    clearGlideTimer()
+    if (!openState) return
+    const { anchor, tip } = openState
+    openState = undefined
+
+    detachAria(anchor, tip.id)
+    tip.remove()
+    if (repositionRaf) {
+      cancelAnimationFrame(repositionRaf)
+      repositionRaf = 0
+    }
+    window.removeEventListener('keydown', onWindowKeydown, true)
+    window.removeEventListener('pointerdown', onWindowDismiss, true)
+    if (config.scrollBehavior === 'dismiss') {
+      window.removeEventListener('scroll', onWindowDismiss, true)
+      window.removeEventListener('wheel', onWindowDismiss, true)
+    } else {
+      window.removeEventListener('scroll', schedulePlace, true)
+      window.removeEventListener('wheel', schedulePlace, true)
+    }
+    window.removeEventListener('resize', schedulePlace)
+    releaseActiveTooltip(closeFromCoordinator, recordWarm)
+  }
+
+  function startFadeOut(): void {
+    leaveTimer = 0
+    clearGlideTimer()
+    if (!openState || openState.leaving) return
+    openState.leaving = true
+    detachAria(openState.anchor, openState.tip.id)
+    openState.tip.classList.remove('is-visible', 'is-gliding', 'is-positioning')
+    openState.tip.classList.add('is-leaving')
+    removeTimer = window.setTimeout(() => {
+      removeTimer = 0
+      closeOpen(true)
+    }, EXIT_FADE_MS)
+  }
+
+  function closeFromCoordinator(): void {
+    closeOpen(false)
+  }
+
+  function onWindowKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') closeOpen(false)
+  }
+
+  function onWindowDismiss(): void {
+    closeOpen(false)
+  }
+
+  function placementOf(spec: TSpec | undefined): TooltipPlacement {
+    return spec && config.getPlacement ? config.getPlacement(spec) : 'auto'
+  }
+
+  function placeNow(): void {
+    repositionRaf = 0
+    if (!openState || openState.leaving) return
+    const { anchor, tip } = openState
+    if (!anchor.isConnected || !anchor.getClientRects().length) {
+      closeOpen(false)
+      return
+    }
+    const rect = anchor.getBoundingClientRect()
+    if (isAnchorClippedByScrollArea(anchor, rect)) {
+      closeOpen(false)
+      return
+    }
+    const pos = computeTooltipPlacement(
+      rect,
+      tip.offsetWidth,
+      tip.offsetHeight,
+      placementOf(specs.get(anchor)),
+      config.gap,
+    )
+    openState.left = pos.left
+    openState.top = pos.top
+    clearGlideTimer()
+    tip.classList.add('is-positioning')
+    tip.classList.remove('is-gliding')
+    applyTooltipPosition(tip, pos)
+    void tip.offsetHeight
+    tip.classList.remove('is-positioning')
+  }
+
+  function schedulePlace(): void {
+    if (!openState || openState.leaving) return
+    if (!repositionRaf) repositionRaf = requestAnimationFrame(placeNow)
+  }
+
+  function showAnchor(anchor: HTMLElement): void {
+    clearPendingTimer()
+    if (isTooltipsSuspended()) return
+    const spec = specs.get(anchor)
+    if (!spec || !anchor.isConnected || !anchor.getClientRects().length) return
+
+    const rect = anchor.getBoundingClientRect()
+    if (isAnchorClippedByScrollArea(anchor, rect)) return
+
+    // 1. 仍在同一锚点：若正处于桥接或淡出途中则平滑恢复可见
+    if (openState && openState.anchor === anchor) {
+      clearExitTimers()
+      if (openState.leaving) {
+        openState.leaving = false
+        attachAria(anchor, openState.tip.id)
+        openState.tip.classList.remove('is-leaving')
+        openState.tip.classList.add('is-visible')
+      }
+      return
+    }
+
+    const host = resolveTooltipHost(anchor)
+
+    // 2. 同宿主相邻控件热切换：复用浮层顺滑滑移，保持可见态零闪烁
+    if (openState && openState.host === host && openState.tip.isConnected) {
+      clearExitTimers()
+      clearGlideTimer()
+      const prevAnchor = openState.anchor
+      const prevLeft = openState.left
+      const prevTop = openState.top
+      const wasLeaving = openState.leaving
+
+      detachAria(prevAnchor, openState.tip.id)
+      openState.anchor = anchor
+      openState.leaving = false
+      attachAria(anchor, openState.tip.id)
+      config.render(openState.tip, spec)
+
+      const pos = computeTooltipPlacement(
+        rect,
+        openState.tip.offsetWidth,
+        openState.tip.offsetHeight,
+        placementOf(spec),
+        config.gap,
+      )
+      openState.left = pos.left
+      openState.top = pos.top
+
+      const dist = Math.hypot(pos.left - prevLeft, pos.top - prevTop)
+      if (!wasLeaving && dist <= MAX_GLIDE_DISTANCE_PX) {
+        openState.tip.classList.remove('is-leaving', 'is-positioning')
+        openState.tip.classList.add('is-visible', 'is-gliding')
+        applyTooltipPosition(openState.tip, pos)
+        glideTimer = window.setTimeout(() => {
+          glideTimer = 0
+          openState?.tip.classList.remove('is-gliding')
+        }, GLIDE_DURATION_MS)
+      } else {
+        revealInPlace(openState.tip, pos)
+      }
+      return
+    }
+
+    // 3. 冷启动或跨宿主挂载：先落位再原地淡入
+    closeOpen(false)
+    claimActiveTooltip(closeFromCoordinator)
+
+    const tip = document.createElement('div')
+    tip.className = `${config.className} is-positioning`
+    tip.id = `${config.idPrefix}${++nextTipId}`
+    tip.setAttribute('role', 'tooltip')
+    config.render(tip, spec)
+
+    host.append(tip)
+    attachAria(anchor, tip.id)
+
+    const pos = computeTooltipPlacement(rect, tip.offsetWidth, tip.offsetHeight, placementOf(spec), config.gap)
+    revealInPlace(tip, pos)
+
+    openState = { anchor, tip, host, left: pos.left, top: pos.top, leaving: false }
+
+    window.addEventListener('keydown', onWindowKeydown, true)
+    window.addEventListener('pointerdown', onWindowDismiss, true)
+    window.addEventListener('resize', schedulePlace)
+    if (config.scrollBehavior === 'dismiss') {
+      window.addEventListener('scroll', onWindowDismiss, true)
+      window.addEventListener('wheel', onWindowDismiss, { capture: true, passive: true })
+    } else {
+      window.addEventListener('scroll', schedulePlace, true)
+      window.addEventListener('wheel', schedulePlace, { capture: true, passive: true })
+    }
+  }
+
+  function onPointerEnter(event: Event): void {
+    if (isTooltipsSuspended() || isPointerHoverSuppressed(event)) return
+    if (event instanceof PointerEvent && event.buttons !== 0) return
+    const anchor = event.currentTarget
+    if (!(anchor instanceof HTMLElement) || !specs.has(anchor)) return
+
+    if (openState && !openState.leaving) {
+      showAnchor(anchor)
+      return
+    }
+
+    clearPendingTimer()
+    pendingAnchor = anchor
+    const delay = openState?.leaving || isTooltipWarm() ? config.warmDelayMs : config.coldDelayMs
+    openTimer = window.setTimeout(() => {
+      openTimer = 0
+      if (pendingAnchor === anchor) {
+        pendingAnchor = undefined
+        showAnchor(anchor)
+      }
+    }, delay)
+  }
+
+  function onPointerLeave(event: Event): void {
+    const anchor = event.currentTarget
+    if (!(anchor instanceof HTMLElement)) return
+    if (pendingAnchor === anchor) clearPendingTimer()
+    if (openState?.anchor === anchor && !openState.leaving) {
+      clearExitTimers()
+      leaveTimer = window.setTimeout(startFadeOut, LEAVE_BRIDGE_MS)
+    }
+  }
+
+  function onFocusIn(event: Event): void {
+    if (isTooltipsSuspended() || !isKeyboardFocusNavigation()) return
+    const anchor = event.currentTarget
+    if (!(anchor instanceof HTMLElement) || !specs.has(anchor)) return
+    if (!config.canShowOnFocus(anchor)) return
+
+    if (config.focusDelayMs <= 0) {
+      showAnchor(anchor)
+      return
+    }
+
+    clearPendingTimer()
+    pendingAnchor = anchor
+    openTimer = window.setTimeout(() => {
+      openTimer = 0
+      if (pendingAnchor === anchor) {
+        pendingAnchor = undefined
+        showAnchor(anchor)
+      }
+    }, config.focusDelayMs)
+  }
+
+  function onFocusOut(event: FocusEvent): void {
+    const anchor = event.currentTarget
+    if (!(anchor instanceof HTMLElement)) return
+    const next = event.relatedTarget
+    if (next instanceof Node && anchor.contains(next)) return
+    if (pendingAnchor === anchor) clearPendingTimer()
+    if (openState?.anchor === anchor && !openState.leaving) {
+      clearExitTimers()
+      startFadeOut()
+    }
+  }
+
+  function onImmediateDismiss(event: Event): void {
+    const anchor = event.currentTarget
+    if (!(anchor instanceof HTMLElement)) return
+    if (pendingAnchor === anchor) clearPendingTimer()
+    if (openState?.anchor === anchor) closeOpen(false)
+  }
+
+  function syncBinding(el: HTMLElement, raw: TRaw): void {
+    if (config.stripNativeTitle && el.hasAttribute('title')) {
+      el.removeAttribute('title')
+    }
+    const prev = specs.get(el)
+    const next = config.normalize(raw)
+    if (!next) {
+      specs.delete(el)
+      if (pendingAnchor === el) clearPendingTimer()
+      if (openState?.anchor === el) closeOpen(false)
+      return
+    }
+    specs.set(el, next)
+    if (openState?.anchor === el && !openState.leaving && !config.equals(prev, next)) {
+      config.render(openState.tip, next)
+      schedulePlace()
+    }
+  }
+
+  return {
+    mounted(el, binding) {
+      ensureTooltipInputTrackers()
+      syncBinding(el, binding.value)
+      el.addEventListener('pointerenter', onPointerEnter)
+      el.addEventListener('pointerleave', onPointerLeave)
+      el.addEventListener('focusin', onFocusIn)
+      el.addEventListener('focusout', onFocusOut)
+      el.addEventListener('pointerdown', onImmediateDismiss, true)
+      if (config.dismissOnDragStart) {
+        el.addEventListener('dragstart', onImmediateDismiss, true)
+      }
+    },
+    updated(el, binding) {
+      syncBinding(el, binding.value)
+    },
+    beforeUnmount(el) {
+      if (pendingAnchor === el) clearPendingTimer()
+      if (openState?.anchor === el) closeOpen(false)
+      specs.delete(el)
+      el.removeEventListener('pointerenter', onPointerEnter)
+      el.removeEventListener('pointerleave', onPointerLeave)
+      el.removeEventListener('focusin', onFocusIn)
+      el.removeEventListener('focusout', onFocusOut)
+      el.removeEventListener('pointerdown', onImmediateDismiss, true)
+      if (config.dismissOnDragStart) {
+        el.removeEventListener('dragstart', onImmediateDismiss, true)
+      }
+    },
   }
 }

@@ -3,12 +3,12 @@
  * 供类型求解器候选排序与属性面板 `N × T` 向量控件拆分使用。
  */
 
-import { laneCount, laneType, matrixSize, scalarWgsl, type MathType, type ScalarType, type Width } from './MathTypes'
+import { laneCount, laneType, matrixSize, type GenWidth, type MathType, type ScalarType, type Width } from './MathTypes'
 
 /** 单个具体数学类型在形状、维度 N 与元素标量 T 三个正交轴上的结构特征。 */
 export interface TypeTraits {
   readonly shape: 'scalar' | 'vec' | 'mat'
-  readonly width: 1 | Width
+  readonly width: GenWidth
   readonly scalar: ScalarType
 }
 
@@ -19,11 +19,6 @@ export function typeTraits(type: MathType): TypeTraits {
   const count = laneCount(type)
   if (count === 1) return { shape: 'scalar', width: 1, scalar: laneType(type) }
   return { shape: 'vec', width: count as Width, scalar: laneType(type) }
-}
-
-/** 返回标量元素类型对应的 WGSL 短标签（如 `f32`、`i32`、`u32`、`bool`）。 */
-export function scalarLabel(scalar: ScalarType): string {
-  return scalarWgsl[scalar]
 }
 
 /**

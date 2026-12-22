@@ -10,11 +10,11 @@ import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { stringParam } from '../../ParamSpecs'
 
+/** 引用材质级内置或自定义外部参数（`Uniform`）的动态类型节点。 */
 export const uniformInputNode: NodeDefinition = defineNode({
   kind: 'uniform',
   label: 'Uniform',
   en: 'Uniform',
-  group: '输入',
   color: '#7fc29b',
   description:
     '引用在「材质配置」中预先定义的具名 Uniform 参数（Three.js UniformNode）。节点仅允许选择已声明项，输出类型由材质配置自动推断。',
