@@ -103,15 +103,17 @@ function perturbBumpView(
   const dHx = dpdxFineFloat(h).mul(scale)
   const dHy = dpdyFineFloat(h).mul(scale)
 
-  const vSigmaX = dpdxFineVec3(surfPos).normalize()
-  const vSigmaY = dpdyFineVec3(surfPos).normalize()
+  // Mikkelsen 标准表面梯度公式：切不可对 vSigmaX/vSigmaY 提前 normalize，以保持与 dHx/dHy 的像素尺度抵消，
+  // 确保凹凸强度在相机缩放、2× SSAA 超采样与自适应分辨率切换下严格一致
+  const vSigmaX = dpdxFineVec3(surfPos)
+  const vSigmaY = dpdyFineVec3(surfPos)
   const vN = baseNormal.normalize()
 
   const r1 = vSigmaY.cross(vN)
   const r2 = vN.cross(vSigmaX)
   const det = vSigmaX.dot(r1).mul(faceDirection)
   const vGrad = det.sign().mul(dHx.mul(r1).add(dHy.mul(r2)))
-  return det.abs().max(1e-4).mul(vN).sub(vGrad).normalize()
+  return det.abs().max(1e-7).mul(vN).sub(vGrad).normalize()
 }
 
 /**
@@ -238,11 +240,7 @@ export function evaluateMaterialShade(
 
     if (spec.reflectivity) {
       const nV = sphereFrame ? sphereFrame.normal : normalView.normalize()
-      const vV = sphereFrame
-        ? sphereFrame.viewDir
-        : isThumb
-          ? positionViewDirection.normalize()
-          : positionView.negate().normalize()
+      const vV = sphereFrame ? sphereFrame.viewDir : positionViewDirection.normalize()
       const rWorld = toWorldDir(reflect(vV.negate(), nV))
       const basicEnvScale = spec.envMapIntensity ? max(floatOf(spec.envMapIntensity), 0.0) : float(1.0)
       const envColor = sampleEnv(rWorld, float(0.045)).mul(basicEnvScale)
@@ -269,11 +267,7 @@ export function evaluateMaterialShade(
     true,
   ) as unknown as Node<'vec3'>
   const nView = resolveShadingNormalView(spec, geomNormalView, sphereFrame)
-  const vView = sphereFrame
-    ? sphereFrame.viewDir
-    : isThumb
-      ? positionViewDirection.normalize()
-      : positionView.negate().normalize()
+  const vView = sphereFrame ? sphereFrame.viewDir : positionViewDirection.normalize()
   const dotNV = clamp(nView.dot(vView), 0.0, 1.0)
   const nWorld = toWorldDir(nView)
 

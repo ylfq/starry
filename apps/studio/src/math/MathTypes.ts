@@ -183,14 +183,15 @@ export function validLane(value: unknown, type: MathType): value is number {
 
 /** 编辑参数或切换重载时，将数值分量规范化并钳制到目标标量类型的合法范围内。 */
 export function normalizeLane(value: number, type: MathType): number {
+  const safe = Number.isFinite(value) ? value : 0
   switch (laneType(type)) {
     case 'bool':
-      return value === 0 ? 0 : 1
+      return safe === 0 ? 0 : 1
     case 'int':
-      return Math.max(-2147483648, Math.min(2147483647, Math.trunc(value)))
+      return Math.max(-2147483648, Math.min(2147483647, Math.trunc(safe)))
     case 'uint':
-      return Math.max(0, Math.min(4294967295, Math.trunc(value)))
+      return Math.max(0, Math.min(4294967295, Math.trunc(safe)))
     default:
-      return value
+      return Number.isFinite(Math.fround(safe)) ? safe : 0
   }
 }

@@ -295,9 +295,9 @@ export class AdaptiveResolutionController {
 
     this.overBudgetStreak = 0
 
-    // 交互期间只降不升，杜绝旋转/缩放/调参过程中的来回分辨率抖动；仅在纯动画持续富裕时平滑升档
+    // 交互期间只降不升，杜绝旋转/缩放/调参过程中的来回分辨率抖动；仅在纯动画持续富裕且 GPU 探针未堆积（workMs !== null）时平滑升档
     if (isAnimationFrame && !this.interactionLocked && this.scaleIndex < ADAPTIVE_SCALE_STEPS.length - 1) {
-      const gpuUnder = workMs === null || this.emaWorkMs < 32
+      const gpuUnder = workMs !== null && this.emaWorkMs < 32
       const cpuUnder = sample.cpuMs < 12
       const rafUnder = sample.rafDelayMs < 24
       const intervalUnder = sample.intervalMs === null || sample.intervalMs < 38

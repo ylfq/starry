@@ -7,6 +7,7 @@
  */
 
 import type { CompiledDomain } from '../domain/CompiledDomain'
+import { isSingleClauseConcrete } from '../dsl/SignatureParser'
 import type { SolvedNode, SolverEdge, SolverNode } from './Diagnostics'
 import { solveGraphTypes, solveSingleNode } from './GraphTypeSolver'
 
@@ -41,11 +42,26 @@ function validateEdgeIncrementally<TConcrete extends string>(
   const srcOut = srcSolved.outputs.find(o => o.key === newEdge.output)
   if (!srcOut) return false
 
-  // 快路径：非重载/已锁定/单条无参数具体签名的目标节点输出恒定不变，直接查预编译转换矩阵 O(1)
+  // 快路径：仅当目标节点输出恒定不变、目标输入口不含 union/axisMask 歧义且无后置语义守卫时走 O(1) 转换矩阵查表
+  const activeClause = dstNode.scheme.clauses[dstBase.bindings.clauseIndex]
+  const hasPostGuard = Boolean(domain.spec.postUnifyGuard && activeClause && activeClause.flags !== 0)
+  const hasUnionOrMaskExpr = (expr: import('../ast/TypeAst').TypeExpr): boolean => {
+    switch (expr.kind) {
+      case 'void':
+        return false
+      case 'union':
+        return true
+      case 'product':
+        return expr.axes.some(a => a.kind === 'axisMask')
+      case 'tuple':
+        return expr.dim.kind === 'axisMask' || hasUnionOrMaskExpr(expr.elem)
+    }
+  }
+  const hasAmbiguousInputs = Boolean(activeClause?.inputs.some(p => hasUnionOrMaskExpr(p.type)))
   const isFixedTarget =
-    !dstNode.overloadable ||
-    dstNode.locked !== undefined ||
-    (dstNode.scheme.clauses.length === 1 && dstNode.scheme.clauses[0]!.typeParams.length === 0)
+    !hasPostGuard &&
+    !hasAmbiguousInputs &&
+    (!dstNode.overloadable || dstNode.locked !== undefined || isSingleClauseConcrete(dstNode.scheme))
 
   if (isFixedTarget) {
     const targetPort = dstBase.inputs.find(i => i.key === newEdge.input)

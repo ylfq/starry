@@ -29,6 +29,8 @@ export function useStudioShortcuts(options: StudioShortcutOptions): void {
       options.onEscape()
       return
     }
+    // 展开大图预览等非原生 `<dialog>` 的模态浮层开启时，拦截其余画布快捷键（避免按 Delete 静默删节点或折叠侧栏）
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
     if (event.target instanceof HTMLElement && event.target.matches('input, select, textarea')) return
     const key = event.key.toLowerCase()
     if (event.ctrlKey || event.metaKey) {

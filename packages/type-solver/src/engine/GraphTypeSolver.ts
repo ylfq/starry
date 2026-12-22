@@ -39,7 +39,9 @@ function freezeBindingToAlive<TConcrete extends string>(
   for (let i = 0; i < n; i++) {
     const tp = clause.typeParams[i]!
     const idx = binding.values[i]
-    env[i] = idx !== undefined ? indexToBit(idx) & tp.mask : tp.mask
+    const mask = idx !== undefined ? indexToBit(idx) & tp.mask : tp.mask
+    if (mask === 0) return []
+    env[i] = mask
   }
   return [{ clauseIndex: binding.clauseIndex, env }]
 }

@@ -199,7 +199,7 @@ watch(
   },
 )
 
-watch([() => props.mode, () => props.exposure, () => props.envIntensity], () => syncSurface(false))
+watch([() => props.mode, () => props.exposure], () => syncSurface(false))
 
 onMounted(() => {
   observer = new ResizeObserver(() => syncSurface(false))

@@ -127,7 +127,10 @@ export class GPUService {
     this.assets = new TextureAssetStore(() => {
       if (this.surfaces.markAllDirty()) this.wake()
     })
-    this.programs = new ProgramCache(this.ctx, this.store, fullKey => this.handleProgramReady(fullKey))
+    this.programs = new ProgramCache(this.ctx, this.store, fullKey => this.handleProgramReady(fullKey), {
+      onFailed: () => this.surfaces.syncCompilingSet(this.programs),
+      getPinnedKeys: () => this.surfaces.collectActiveProgramKeys(),
+    })
     this.readoutKernel = new ReadoutKernel(this.ctx, this.store, () => {
       this.storeNeedsSync = true
       this.wake()

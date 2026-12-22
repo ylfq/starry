@@ -1145,6 +1145,14 @@ export class GalaxyGpuRenderer {
       this.compiledEpoch = -1
       this.compiling = false
       this.invalidateCaches()
+      if (this.target) {
+        try {
+          this.ctx.detach(this.target)
+        } catch {
+          /* 忽略旧设备卸载异常 */
+        }
+        this.target = null
+      }
       if (this.canvas) {
         this.target = this.ctx.attach(this.canvas)
       }
@@ -1426,11 +1434,15 @@ export class GalaxyGpuRenderer {
             }
           })
           .catch(() => {
-            this.invalidateCaches()
-            this.compiledEpoch = targetEpoch
+            if (!this.disposed && this.ctx.epoch === targetEpoch) {
+              this.invalidateCaches()
+              this.compiledEpoch = -1
+            }
           })
           .finally(() => {
-            this.compiling = false
+            if (this.ctx.epoch === targetEpoch) {
+              this.compiling = false
+            }
           })
       }
       return

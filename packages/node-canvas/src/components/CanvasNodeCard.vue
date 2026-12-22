@@ -192,7 +192,7 @@ function onNodeKeydown(event: KeyboardEvent): void {
         :key="port.key"
         class="port-row"
         :class="{ 'has-param': !!port.hasParam, portless: !!port.portless }"
-        :data-port-node="node.id"
+        :data-port-node="port.portless ? undefined : node.id"
         :data-input="port.portless ? undefined : port.key"
       >
         <button

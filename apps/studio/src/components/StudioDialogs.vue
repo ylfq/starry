@@ -7,7 +7,11 @@
 
 import { nextTick, ref } from 'vue'
 import type { GPUStatus } from '../gpu'
-import { parseDocument, serializeDocumentWithAssets, type DocumentState } from '../editor/DocumentCodec'
+import {
+  parseDocumentDetailed,
+  serializeDocumentWithAssets,
+  type DocumentState,
+} from '../editor/DocumentCodec'
 import {
   isFixedPreviewResolution,
   PREVIEW_RESOLUTIONS,
@@ -46,6 +50,7 @@ const upload = ref<HTMLInputElement>()
 const modal = ref<DialogKind | ''>('')
 const rename = ref('')
 const busyTask = ref<'png' | 'zip' | ''>('')
+const dialogError = ref('')
 
 const tips: readonly [string, string][] = [
   ['检索并添加节点', '/ 或 A'],
@@ -62,12 +67,14 @@ const tips: readonly [string, string][] = [
 
 async function open(type: DialogKind): Promise<void> {
   if (type === 'document') rename.value = props.doc.name
+  dialogError.value = ''
   modal.value = type
   await nextTick()
   dialog.value?.showModal()
 }
 
 function close(): void {
+  dialogError.value = ''
   dialog.value?.close()
   modal.value = ''
 }
@@ -113,13 +120,14 @@ function onResolutionChange(nextValue: string): void {
 
 async function handleExportPNG(): Promise<void> {
   if (busyTask.value || props.gpuStatus !== 'ready') return
+  dialogError.value = ''
   busyTask.value = 'png'
   try {
     await props.exportPngAction(props.resolution)
     close()
     emit('notify', 'PNG 图像已导出')
   } catch {
-    emit('notify', '无法导出纹理，请重试')
+    dialogError.value = '无法导出纹理，请重试'
   } finally {
     busyTask.value = ''
   }
@@ -127,29 +135,32 @@ async function handleExportPNG(): Promise<void> {
 
 async function handleExportMrtZip(): Promise<void> {
   if (busyTask.value || props.gpuStatus !== 'ready') return
+  dialogError.value = ''
   busyTask.value = 'zip'
   try {
     await props.exportMrtZipAction(props.resolution)
     close()
     emit('notify', 'MRT 多目标贴图包 (.zip) 已单遍烘焙导出')
   } catch {
-    emit('notify', '无法烘焙 MRT 贴图包，请确认图中存在 MRT 材质输出节点')
+    dialogError.value = '无法烘焙 MRT 贴图包，请确认图中存在 MRT 材质输出节点'
   } finally {
     busyTask.value = ''
   }
 }
 
 function handleExportTSL(): void {
+  dialogError.value = ''
   try {
     props.exportTslAction()
     close()
     emit('notify', '原生 Three.js TSL 代码模块已导出')
   } catch {
-    emit('notify', '无法生成 TSL 代码，请检查节点连接')
+    dialogError.value = '无法生成 TSL 代码，请检查节点连接'
   }
 }
 
 async function handleExportJSON(): Promise<void> {
+  dialogError.value = ''
   try {
     const jsonText = await serializeDocumentWithAssets(props.doc)
     const file = new Blob([jsonText], { type: 'application/json' })
@@ -162,7 +173,7 @@ async function handleExportJSON(): Promise<void> {
     close()
     emit('notify', '节点图项目已导出')
   } catch {
-    emit('notify', '导出项目文件失败，请重试')
+    dialogError.value = '导出项目文件失败，请重试'
   }
 }
 
@@ -171,15 +182,35 @@ async function handleImportJSON(event: Event): Promise<void> {
   if (!(input instanceof HTMLInputElement)) return
   const file = input.files?.[0]
   if (!file) return
+  dialogError.value = ''
   try {
-    if (file.size > 16_000_000) throw new Error('节点图文件过大')
-    const next = parseDocument(await file.text())
+    if (file.size > 16_000_000) {
+      dialogError.value = '节点图文件过大（超过 16 MB 上限），已拒绝加载'
+      return
+    }
+    const result = parseDocumentDetailed(await file.text())
+    if (!result.ok) {
+      dialogError.value = result.error
+      return
+    }
+    const next = result.document
     next.name = next.name.slice(0, 60)
     emit('import', next)
     close()
-    emit('notify', '已打开节点图项目')
+    if (result.conversion.versionIncompatible) {
+      const src =
+        result.conversion.sourceVersion !== null ? `v${result.conversion.sourceVersion}` : '旧版'
+      emit(
+        'notify',
+        `检测到不兼容版本（${src} → v${result.conversion.targetVersion}），已自动转换并通过全部节点检查`,
+      )
+    } else if (result.conversion.converted) {
+      emit('notify', '已自动兼容转换并通过全部节点检查，节点图已打开')
+    } else {
+      emit('notify', '已打开节点图项目')
+    }
   } catch {
-    emit('notify', '无法读取文件，请选择有效的繁星（Starry）节点图 JSON')
+    dialogError.value = '无法读取文件，请选择有效的繁星（Starry）节点图 JSON'
   } finally {
     input.value = ''
   }
@@ -192,8 +223,14 @@ defineExpose({ open, isOpen })
   <dialog
     ref="dialog"
     class="studio-dialog dialog"
-    @cancel="modal = ''"
-    @close="modal = ''"
+    @cancel="
+      dialogError = '';
+      modal = ''
+    "
+    @close="
+      dialogError = '';
+      modal = ''
+    "
     @click="$event.target === dialog && close()"
   >
     <div v-if="modal" class="dialog-inner">
@@ -213,6 +250,9 @@ defineExpose({ open, isOpen })
           <Icon name="close" :size="18" />
         </button>
       </header>
+      <p v-if="dialogError" class="dialog-error" role="alert">
+        {{ dialogError }}
+      </p>
       <template v-if="modal === 'help'">
         <p>
           从左侧点击或直接拖拽节点到画布即可创建节点。工作台统一支持「3D 着色器编辑（常规材质输出 / MRT 多目标输出）」与「自定义节点（纯运算可复用子图）」，双击画布中的自定义节点卡片即可进入编辑内部算法。
@@ -352,5 +392,16 @@ defineExpose({ open, isOpen })
 .dialog-choice.compact {
   margin-top: 0;
   padding: 9px 11px;
+}
+.dialog-error {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(248, 113, 113, 0.36);
+  background: rgba(127, 29, 29, 0.24);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
 }
 </style>

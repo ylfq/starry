@@ -541,4 +541,22 @@ function onPointerLeave(event: PointerEvent): void {
   color: var(--text-3);
   white-space: nowrap;
 }
+
+@media (hover: none) {
+  .cover-shape-pill {
+    display: none;
+  }
+  .cover-shape-picker {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-skeleton {
+    animation: none;
+  }
+}
 </style>

@@ -308,6 +308,8 @@ export class GPUContext {
   private hdrLoadPromise: Promise<DataTexture | null> | null = null
   private activeEnvTexture: Texture = new CubeTexture()
   private readonly envIntensityUniform: UniformNode<'float', number> = uniform(1)
+  /** 串行化共享离屏编译场景上的 `compileAsync`，杜绝并发修改共享 mesh 材质与 `toneMapping` 的竞态。 */
+  private compileQueue: Promise<void> = Promise.resolve()
   private readonly trackedPmremNodes = new Set<WeakRef<{ value: Texture }>>()
   private nextPmremPruneThreshold = 64
 
@@ -385,6 +387,10 @@ export class GPUContext {
     this.hdrLoadPromise = loader
       .loadAsync(STUDIO_HDR_URL)
       .then(tex => {
+        if (this.disposed) {
+          tex.dispose()
+          return null
+        }
         tex.mapping = EquirectangularReflectionMapping
         tex.needsUpdate = true
         this.cachedHdrEquirect = tex
@@ -530,20 +536,49 @@ export class GPUContext {
     this.renderer = renderer
     this.defaultTarget = defaultTarget
 
-    this.envTarget = await this.bakeHdrEnvironment(renderer)
+    let bakedEnv: CubeRenderTarget
+    try {
+      bakedEnv = await this.bakeHdrEnvironment(renderer)
+    } catch (err) {
+      if (this.epoch === createdEpoch) {
+        await this.destroyCurrentRenderer()
+      } else {
+        try {
+          await renderer.dispose()
+        } catch {
+          /* 忽略旧渲染器销毁异常 */
+        }
+      }
+      throw err
+    }
+
     if (this.disposed || this.epoch !== createdEpoch) {
-      this.disposeEnvMaps()
-      await renderer.dispose()
+      try {
+        bakedEnv.dispose()
+      } catch {
+        /* 忽略过期环境贴图销毁异常 */
+      }
+      if (this.renderer === renderer) {
+        await this.destroyCurrentRenderer()
+      } else {
+        try {
+          await renderer.dispose()
+        } catch {
+          /* 忽略过期渲染器销毁异常 */
+        }
+      }
       return
     }
+    this.envTarget = bakedEnv
     this.applyEnvTexture(this.envTarget.texture)
 
     this.lastError.value = ''
     this.status.value = 'ready'
   }
 
-  /** 解除旧渲染器事件并释放关联资源，避免重建期间继续触发失效回调。 */
+  /** 递增生命周期代次、解除旧渲染器事件并释放关联资源，避免重建期间继续触发失效回调或并发竞态。 */
   private async destroyCurrentRenderer(): Promise<void> {
+    this.epoch++
     this.disposeEnvMaps()
     const old = this.renderer
     this.renderer = null
@@ -584,6 +619,7 @@ export class GPUContext {
         } catch (err) {
           this.consecutiveFailures++
           this.lastError.value = String(err instanceof Error ? err.message : err)
+          await this.destroyCurrentRenderer()
         }
       }
 
@@ -724,40 +760,52 @@ export class GPUContext {
     }
   }
 
-  /** 在匹配的离屏编译场景上异步预编译材质的 WGSL 渲染管线，避免首帧同步编译卡顿。 */
-  async compileMaterial(material: NodeMaterial, pbrScene = false): Promise<void> {
-    const renderer = this.renderer
-    const defaultTarget = this.defaultTarget
-    if (!renderer || !defaultTarget || this.status.value !== 'ready') {
-      throw new Error('渲染器尚未就绪')
-    }
-    renderer.setRenderTarget(null)
-    renderer.setCanvasTarget(defaultTarget)
+  /** 将所有涉及共享离屏编译场景与 `toneMapping` 切换的异步编译严格排队串行执行。 */
+  private enqueueCompile<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.compileQueue.then(task, task)
+    this.compileQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
 
-    const usePbrScene = pbrScene || material.lights === true
-    if (usePbrScene) {
-      renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
-      this.pbrCompileMesh.material = material
-      try {
-        await renderer.compileAsync(this.pbrCompileScene, this.pbrCompileCamera)
-      } finally {
-        if (this.pbrCompileMesh.material === material) {
-          this.pbrCompileMesh.material = this.starterMaterial
-        }
-        renderer.toneMapping = NoToneMapping
+  /** 在匹配的离屏编译场景上串行异步预编译材质的 WGSL 渲染管线，避免首帧同步卡顿与共享编译网格竞态。 */
+  compileMaterial(material: NodeMaterial, pbrScene = false): Promise<void> {
+    return this.enqueueCompile(async () => {
+      const renderer = this.renderer
+      const defaultTarget = this.defaultTarget
+      if (!renderer || !defaultTarget || this.status.value !== 'ready') {
+        throw new Error('渲染器尚未就绪')
       }
-    } else {
-      renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
-      this.orthoCompileMesh.material = material
-      try {
-        await renderer.compileAsync(this.orthoCompileScene, this.orthoCompileCamera)
-      } finally {
-        if (this.orthoCompileMesh.material === material) {
-          this.orthoCompileMesh.material = this.starterMaterial
+      renderer.setRenderTarget(null)
+      renderer.setCanvasTarget(defaultTarget)
+
+      const usePbrScene = pbrScene || material.lights === true
+      if (usePbrScene) {
+        renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
+        this.pbrCompileMesh.material = material
+        try {
+          await renderer.compileAsync(this.pbrCompileScene, this.pbrCompileCamera)
+        } finally {
+          if (this.pbrCompileMesh.material === material) {
+            this.pbrCompileMesh.material = this.starterMaterial
+          }
+          renderer.toneMapping = NoToneMapping
         }
-        renderer.toneMapping = NoToneMapping
+      } else {
+        renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
+        this.orthoCompileMesh.material = material
+        try {
+          await renderer.compileAsync(this.orthoCompileScene, this.orthoCompileCamera)
+        } finally {
+          if (this.orthoCompileMesh.material === material) {
+            this.orthoCompileMesh.material = this.starterMaterial
+          }
+          renderer.toneMapping = NoToneMapping
+        }
       }
-    }
+    })
   }
 
   /** 将全屏平面材质渲染到离屏 `RenderTarget`，供导出 PNG / PBR 贴图烘焙回读使用。 */
@@ -815,15 +863,17 @@ export class GPUContext {
     }
   }
 
-  /** 在默认离屏目标上异步预编译自定义场景的所有 WGSL 渲染管线，避免首次进入时阻塞主线程。 */
-  async compileCustomScene(scene: Scene, camera: Camera): Promise<void> {
-    const renderer = this.renderer
-    const defaultTarget = this.defaultTarget
-    if (!renderer || !defaultTarget || this.status.value !== 'ready') return
-    renderer.setRenderTarget(null)
-    renderer.setCanvasTarget(defaultTarget)
-    renderer.toneMapping = NoToneMapping
-    await renderer.compileAsync(scene, camera)
+  /** 在默认离屏目标上串行异步预编译自定义场景的所有 WGSL 渲染管线，避免首次进入时阻塞主线程或与材质编译竞态。 */
+  compileCustomScene(scene: Scene, camera: Camera): Promise<void> {
+    return this.enqueueCompile(async () => {
+      const renderer = this.renderer
+      const defaultTarget = this.defaultTarget
+      if (!renderer || !defaultTarget || this.status.value !== 'ready') return
+      renderer.setRenderTarget(null)
+      renderer.setCanvasTarget(defaultTarget)
+      renderer.toneMapping = NoToneMapping
+      await renderer.compileAsync(scene, camera)
+    })
   }
 
   /** 异步监听当前已提交 WebGPU 队列完成事件（供自适应分辨率评估真实 GPU 帧耗时，不可用时返回 `null`）。 */

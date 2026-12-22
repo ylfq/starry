@@ -127,9 +127,17 @@ function portDefaultToNodeParam(port: AggregatePortDef): ParamValue {
   return lanes
 }
 
+/** 与 `DocumentValidator` 严格对齐的编辑期容量上限（防止编辑超限后刷新触发文档校验拒绝）。 */
+const MAX_GRAPH_NODES = 256
+const MAX_GRAPH_EDGES = 1024
+const MAX_MATERIAL_UNIFORMS = 64
+const MAX_MATERIAL_ATTRIBUTES = 64
+const MAX_DOCUMENT_AGGREGATES = 64
+const MAX_DOCUMENT_ASSETS = 32
+
 /** 封装节点图编辑、着色器/聚合节点双模式切换、选择、连接、参数修改与自定义聚合接口管理的核心状态管理器。 */
 export function useGraphEditor() {
-  const { doc, saveStatus, canUndo, canRedo, remember, endTransaction, undo, redo } = useDocument()
+  const { doc, saveStatus, consumeStartupNotice, canUndo, canRedo, remember, endTransaction, undo, redo } = useDocument()
 
   /** 合并当前文档聚合节点与个人本地聚合库（文档内同 ID 定义优先），确保拖拽预览和检索始终可用。 */
   const availableAggregates = computed<readonly AggregateNodeDef[]>(() => {
@@ -409,6 +417,9 @@ export function useGraphEditor() {
     }
 
     const nodes = graph.value.nodes
+    if (nodes.length >= MAX_GRAPH_NODES) {
+      return { ok: false, reason: `当前画布节点数量已达上限（${MAX_GRAPH_NODES} 个）` }
+    }
     if (isSingletonEndpointKind(kind)) {
       const existing = nodes.find(n => n.kind === kind)
       if (existing) {
@@ -431,6 +442,18 @@ export function useGraphEditor() {
       while (nodes.some(n => Math.abs(n.x - x) < 40 && Math.abs(n.y - y) < 40)) {
         x += 30
         y += 34
+      }
+    }
+
+    if (isAggregateKind(kind)) {
+      const targetAggId = aggregateIdFromKind(kind)
+      const neededIds = collectTransitiveAggregateIds([targetAggId], availableAggregates.value)
+      const existingDocIds = new Set(docAggregates.value.map(a => a.id))
+      const missingCount = neededIds.filter(id => !existingDocIds.has(id)).length
+      const hasTarget = availableAggregates.value.some(a => a.id === targetAggId)
+      if (!hasTarget) return { ok: false, reason: '找不到对应的自定义节点定义' }
+      if (docAggregates.value.length + missingCount > MAX_DOCUMENT_AGGREGATES) {
+        return { ok: false, reason: `项目内自定义节点定义数量已达上限（${MAX_DOCUMENT_AGGREGATES} 个）` }
       }
     }
 
@@ -541,6 +564,9 @@ export function useGraphEditor() {
     }
     const result = tryConnectEdges(graph.value, from, to, input, output)
     if (!result.ok) return { ok: false, message: result.diagnostic.message }
+    if (result.edges.length > MAX_GRAPH_EDGES) {
+      return { ok: false, message: `当前画布连线数量已达上限（${MAX_GRAPH_EDGES} 条）` }
+    }
     remember()
     graph.value.edges = result.edges
     return { ok: true }
@@ -649,6 +675,7 @@ export function useGraphEditor() {
   }
 
   function addMaterialUniform(init?: { name?: string; type?: MathType; value?: MaterialUniformValue }): string {
+    if (materialUniforms.value.length >= MAX_MATERIAL_UNIFORMS) return ''
     const type: MathType = init?.type && isUniformMathType(init.type) ? init.type : 'scalar'
     const name = uniqueMaterialDefName(init?.name ?? 'uParam', 'uParam', [
       ...BUILTIN_UNIFORM_NAMES,
@@ -740,6 +767,7 @@ export function useGraphEditor() {
   }
 
   function addMaterialAttribute(init?: { name?: string; type?: MathType }): string {
+    if (materialAttributes.value.length >= MAX_MATERIAL_ATTRIBUTES) return ''
     const type: MathType = init?.type && isAttributeMathType(init.type) ? init.type : 'color'
     const name = uniqueMaterialDefName(init?.name ?? 'aCustom', 'aCustom', [
       ...BUILTIN_ATTRIBUTE_NAMES,
@@ -819,8 +847,9 @@ export function useGraphEditor() {
 
   // ── 自定义聚合节点 CRUD 与端口接口管理 ────────────────────────────────────────
 
-  /** 新建自定义纯运算聚合节点并可选立即进入其内部画布编辑。 */
-  function createAggregate(init?: { name?: string; empty?: boolean; enter?: boolean }): AggregateNodeDef {
+  /** 新建自定义纯运算聚合节点并可选立即进入其内部画布编辑（达项目上限时返回 `null`）。 */
+  function createAggregate(init?: { name?: string; empty?: boolean; enter?: boolean }): AggregateNodeDef | null {
+    if (docAggregates.value.length >= MAX_DOCUMENT_AGGREGATES) return null
     const existingNames = new Set(docAggregates.value.map(a => a.name))
     const baseName = init?.name?.trim() || '自定义节点'
     let name = baseName
@@ -844,8 +873,9 @@ export function useGraphEditor() {
     return created
   }
 
-  /** 复制指定聚合节点定义（深拷贝内部子图并分配新唯一 ID）。 */
+  /** 复制指定聚合节点定义（深拷贝内部子图并分配新唯一 ID；达上限时返回 `null`）。 */
   function duplicateAggregate(id: string): AggregateNodeDef | null {
+    if (docAggregates.value.length >= MAX_DOCUMENT_AGGREGATES) return null
     const source = docAggregates.value.find(a => a.id === id) ?? libraryAggregates.value.find(a => a.id === id)
     if (!source) return null
     const copy = cloneAggregateDef(source)
@@ -1182,12 +1212,15 @@ export function useGraphEditor() {
   }
 
   /** 将项目内指定聚合节点（连同其嵌套子聚合）保存到浏览器个人聚合库供跨项目复用。 */
-  function saveAggregateToLibrary(aggId: string): boolean {
+  function saveAggregateToLibrary(
+    aggId: string,
+  ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
     const def = docAggregates.value.find(a => a.id === aggId)
-    if (!def) return false
-    saveAggregateDefToLibrary(def, availableAggregates.value)
+    if (!def) return { ok: false, reason: '找不到要保存的自定义节点' }
+    const res = saveAggregateDefToLibrary(def, availableAggregates.value)
+    if (!res.ok) return res
     syncRuntimeRegistry()
-    return true
+    return { ok: true }
   }
 
   /** 从浏览器个人聚合库移除指定条目（不影响当前项目内已拷贝使用的副本）。 */
@@ -1197,7 +1230,19 @@ export function useGraphEditor() {
   }
 
   /** 从外部 JSON 文件导入一个自定义聚合节点及其嵌套子聚合到当前项目并可选存入个人聚合库。 */
-  function importAggregateBundle(root: AggregateNodeDef, bundle: readonly AggregateNodeDef[]): AggregateNodeDef {
+  function importAggregateBundle(
+    root: AggregateNodeDef,
+    bundle: readonly AggregateNodeDef[],
+  ): { readonly ok: true; readonly imported: AggregateNodeDef; readonly libraryWarning?: string } | { readonly ok: false; readonly reason: string } {
+    const existingIds = new Set(docAggregates.value.map(a => a.id))
+    const newCount = bundle.filter(item => !existingIds.has(item.id)).length
+    if (docAggregates.value.length + newCount > MAX_DOCUMENT_AGGREGATES) {
+      return {
+        ok: false,
+        reason: `导入后自定义节点总数将超过项目上限（${MAX_DOCUMENT_AGGREGATES} 个），请先清理旧节点`,
+      }
+    }
+
     remember()
     doc.value.aggregates ??= []
     const existingById = new Map(doc.value.aggregates.map((a, idx) => [a.id, idx]))
@@ -1211,9 +1256,10 @@ export function useGraphEditor() {
         doc.value.aggregates.push(cloned)
       }
     }
-    saveAggregateDefToLibrary(root, bundle)
+    const libRes = saveAggregateDefToLibrary(root, bundle)
     pruneAllDocumentGraphs()
-    return doc.value.aggregates.find(a => a.id === root.id) ?? root
+    const imported = doc.value.aggregates.find(a => a.id === root.id) ?? root
+    return libRes.ok ? { ok: true, imported } : { ok: true, imported, libraryWarning: libRes.reason }
   }
 
   /** 修改未连线驱动的节点参数值（按节点与参数键合并连续编辑事务）。 */
@@ -1236,10 +1282,23 @@ export function useGraphEditor() {
     if (key === 'asset') pruneUnusedAssets()
   }
 
-  /** 注册用户上传的位图贴图。 */
+  /** 注册用户上传的位图贴图（校验目标节点与 32 张上限后再写入 IndexedDB 与撤销栈）。 */
   function uploadNodeAsset(nodeId: string, paramKey: string, record: TextureAssetRecord): string {
     const node = graph.value.nodes.find(n => n.id === nodeId)
     const active = resolved.value.nodes.find(n => n.id === nodeId)
+    if (!node || !active) return ''
+
+    const currentAssetCount = Object.keys(doc.value.assets ?? {}).length
+    const prevAssetId = typeof active.params[paramKey] === 'string' ? active.params[paramKey] : ''
+    const willReclaimPrev =
+      prevAssetId.startsWith('asset:') &&
+      !doc.value.graph.nodes.some(
+        n => n.id !== nodeId && Object.values(n.params).some(v => v === prevAssetId),
+      )
+    if (currentAssetCount - (willReclaimPrev ? 1 : 0) >= MAX_DOCUMENT_ASSETS) {
+      return ''
+    }
+
     const suffix = globalThis.crypto?.randomUUID?.()?.slice(0, 8) ?? Math.random().toString(36).slice(2, 10)
     const assetId = `asset:${suffix}`
     if (record.blob) {
@@ -1254,9 +1313,7 @@ export function useGraphEditor() {
       ...(record.width !== undefined ? { width: record.width } : {}),
       ...(record.height !== undefined ? { height: record.height } : {}),
     }
-    if (node && active) {
-      editableParams(node, active)[paramKey] = assetId
-    }
+    editableParams(node, active)[paramKey] = assetId
     pruneUnusedAssets()
     return assetId
   }
@@ -1321,6 +1378,7 @@ export function useGraphEditor() {
     compatibleNodeSignatures,
     outputNodeCount,
     saveStatus,
+    consumeStartupNotice,
     canUndo,
     canRedo,
     undo,

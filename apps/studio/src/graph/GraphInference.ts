@@ -18,6 +18,11 @@ export function adaptParamsForSignature(node: GNode, signature: NodeSignature): 
     const fallback = signature.defaults[key]
     if (fallback === undefined) continue
     const original = node.params[key]
+    // 颜色参数为十六进制字符串（如 `#rrggbb`），不可按数值通道转换，避免产生 `[NaN, NaN, NaN]`
+    if (typeof fallback === 'string') {
+      params[key] = typeof original === 'string' && /^#[a-f0-9]{6}$/i.test(original) ? original : fallback
+      continue
+    }
     const lane = (i: number) => {
       const value = Array.isArray(original) ? original[i] : original
       const initial = Array.isArray(fallback) ? fallback[i] : fallback

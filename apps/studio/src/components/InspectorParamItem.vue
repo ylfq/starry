@@ -8,7 +8,7 @@ import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import type { Kind, Param, ParamValue } from '../graph'
 import { BUILTIN_TEXTURE_ASSETS, type TextureAssetRecord } from '../gpu'
-import { laneType, matrixSize } from '../math'
+import { laneCount, laneType, matrixSize } from '../math'
 import { drivenRangeFill, drivenRangeText, formatTupleLane, type DrivenParamState } from '../editor/DrivenValues'
 import { buildParamPortTip } from '../editor/PortDescriptions'
 import Icon from './Icon.vue'
@@ -62,7 +62,7 @@ const assetSelectGroups = computed<readonly StudioSelectGroup[]>(() => {
   const imported = Object.entries(props.assets ?? {}).map(([id, rec]) => ({
     value: id,
     label: rec.name,
-    badge: `${rec.width}×${rec.height}`,
+    ...(rec.width !== undefined && rec.height !== undefined ? { badge: `${rec.width}×${rec.height}` } : {}),
     dotColor: '#38e8ff',
   }))
   if (imported.length > 0) {
@@ -80,8 +80,8 @@ const assetSelectGroups = computed<readonly StudioSelectGroup[]>(() => {
 })
 
 function tupleValue(): number[] {
-  if (!Array.isArray(props.value)) throw new Error('向量或矩阵缺少分量')
-  return props.value
+  if (Array.isArray(props.value)) return props.value
+  return props.param.type === 'tuple' ? Array.from({ length: laneCount(props.param.valueType) }, () => 0) : []
 }
 
 const isVectorTuple = computed(() => props.param.type === 'tuple' && !matrixSize(props.param.valueType))
@@ -180,6 +180,8 @@ async function onAssetFileChosen(event: Event): Promise<void> {
       el.onerror = () => reject(new Error('解码图片失败'))
       el.src = objectUrl
     })
+  } catch {
+    return
   } finally {
     URL.revokeObjectURL(objectUrl)
   }

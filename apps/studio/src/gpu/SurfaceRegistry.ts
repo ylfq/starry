@@ -301,7 +301,7 @@ export class SurfaceRegistry {
     return shouldWake
   }
 
-  /** 动画时钟推进时，将所有依赖时间的表面标脏；若有表面变脏返回 `true`。 */
+  /** 动画时钟推进时，将所有依赖时间的表面标脏；仅当主预览或可见缩略图受影响时返回 `true`。 */
   markAnimatedDirty(): boolean {
     let anyDirty = false
     if (this.mainSurface?.animated) {
@@ -311,7 +311,7 @@ export class SurfaceRegistry {
     for (const surface of this.thumbnailsMap.values()) {
       if (surface.animated) {
         surface.dirty = true
-        anyDirty = true
+        if (surface.visible) anyDirty = true
       }
     }
     return anyDirty
@@ -333,14 +333,37 @@ export class SurfaceRegistry {
     return matched
   }
 
-  /** 设备恢复后，为所有仍挂载的画布重新创建 `CanvasTarget` 并强制重绘。 */
+  /** 收集当前活跃主预览与可见缩略图正在使用的程序键，供 ProgramCache LRU 淘汰时保护。 */
+  collectActiveProgramKeys(): Set<string> {
+    const pinned = new Set<string>()
+    if (this.mainSurface?.programKey) pinned.add(this.mainSurface.programKey)
+    if (this.mainSurface?.activeProgramKey) pinned.add(this.mainSurface.activeProgramKey)
+    for (const surface of this.thumbnailsMap.values()) {
+      if (!surface.visible) continue
+      if (surface.programKey) pinned.add(surface.programKey)
+      if (surface.activeProgramKey) pinned.add(surface.activeProgramKey)
+    }
+    return pinned
+  }
+
+  /** 设备恢复后，先安全卸载旧 `CanvasTarget` 再为所有仍挂载的画布重新创建目标并强制重绘。 */
   reattachAll(): void {
     if (this.mainSurface) {
+      try {
+        this.ctx.detach(this.mainSurface.target)
+      } catch {
+        /* 忽略旧设备销毁阶段卸载异常 */
+      }
       this.mainSurface.target = this.ctx.attach(this.mainSurface.canvas)
       this.mainSurface.activeProgramKey = ''
       this.mainSurface.dirty = true
     }
     for (const surface of this.thumbnailsMap.values()) {
+      try {
+        this.ctx.detach(surface.target)
+      } catch {
+        /* 忽略旧设备销毁阶段卸载异常 */
+      }
       surface.target = this.ctx.attach(surface.canvas)
       surface.activeProgramKey = ''
       surface.dirty = true
@@ -364,12 +387,12 @@ export class SurfaceRegistry {
     return list
   }
 
-  /** 重新计算处于首次编译等待中的可见缩略图集合。 */
+  /** 重新计算处于首次编译等待中的可见缩略图集合（已编译失败的键自动退出等待态）。 */
   syncCompilingSet(programs: ProgramCache): void {
     const next = new Set<string>()
     for (const surface of this.thumbnailsMap.values()) {
       if (!surface.visible || surface.activeProgramKey !== '') continue
-      if (!programs.get(surface.programKey)) {
+      if (!programs.get(surface.programKey) && !programs.isFailed(surface.programKey)) {
         next.add(surface.nodeId)
       }
     }

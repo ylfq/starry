@@ -79,7 +79,21 @@ function formatFloat(n: number): string {
 }
 
 function sanitizeIdent(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_]/g, '_')
+  return sanitizeShaderIdent(raw, 'v_ident')
+}
+
+/** 清洗将插入 JSDoc 块注释中的用户文本，剥离注释闭合序列与换行符防止代码注入。 */
+function sanitizeCommentLine(raw: string): string {
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\*\//g, '* /')
+    .replace(/\/\*/g, '/ *')
+    .trim()
+}
+
+/** 安全转义嵌入 TS 模板字面量中的 WGSL 源码（转义反斜杠、反引号与插值起始符）。 */
+function escapeTemplateLiteral(code: string): string {
+  return code.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
 }
 
 interface UniformDecl {
@@ -221,7 +235,7 @@ function generateTslModuleCodeInner(
     const id = `wgslHelper_${helperIds.size + 1}`
     helperIds.set(helper, id)
     const depsCode = deps.length > 0 ? `[${deps.join(', ')}]` : '[]'
-    helperDecls.push(`const ${id} = new FunctionNode(\`${helper.code.replace(/`/g, '\\`')}\`, ${depsCode}, 'wgsl')`)
+    helperDecls.push(`const ${id} = new FunctionNode(\`${escapeTemplateLiteral(helper.code)}\`, ${depsCode}, 'wgsl')`)
     return id
   }
 
@@ -235,7 +249,8 @@ function generateTslModuleCodeInner(
     const params = spec.inputs.map(inp => `${inp.key}: ${typeName(inp.type)}`).join(', ')
     const body = spec.wgslBody ? spec.wgsl : `return ${spec.wgsl};`
     const incCode = includes.length > 0 ? `, [${includes.join(', ')}]` : ''
-    opDecls.push(`const ${id} = wgslFn(\`fn (${params}) -> ${typeName(spec.output)} {\n${body}\n}\`${incCode})`)
+    const wgslSrc = escapeTemplateLiteral(`fn (${params}) -> ${typeName(spec.output)} {\n${body}\n}`)
+    opDecls.push(`const ${id} = wgslFn(\`${wgslSrc}\`${incCode})`)
     return id
   }
 
@@ -961,7 +976,7 @@ function generateTslModuleCodeInner(
     const lines: string[] = [
       `/**`,
       ` * 由繁星（Starry Studio）自动导出的纯运算自定义节点（Three.js TSL）`,
-      ` * 自定义节点：${activeAggregate.name}`,
+      ` * 自定义节点：${sanitizeCommentLine(activeAggregate.name)}`,
       ` */`,
       ``,
       `import { ${sortedTsl.join(', ')} } from 'three/tsl'`,
@@ -1222,7 +1237,7 @@ function generateTslModuleCodeInner(
   const lines: string[] = [
     `/**`,
     ` * 由繁星（Starry Studio）自动导出的原生 Three.js WebGPU TSL / MRT 材质模块`,
-    ` * 项目名称：${projectName}`,
+    ` * 项目名称：${sanitizeCommentLine(projectName)}`,
     ` */`,
     ``,
     `import { ${sortedTsl.join(', ')} } from 'three/tsl'`,
@@ -1282,14 +1297,14 @@ function buildBumpHelperLines(): string[] {
     `function perturbProceduralBump(heightNode: Node, bumpScaleNode: Node, baseNormal: Node<'vec3'>): Node<'vec3'> {`,
     `  const dHx = dFdx(float(heightNode)).mul(float(bumpScaleNode))`,
     `  const dHy = dFdy(float(heightNode)).mul(float(bumpScaleNode))`,
-    `  const vSigmaX = dFdx(positionView).normalize()`,
-    `  const vSigmaY = dFdy(positionView).normalize()`,
+    `  const vSigmaX = dFdx(positionView)`,
+    `  const vSigmaY = dFdy(positionView)`,
     `  const vN = baseNormal.normalize()`,
     `  const r1 = vSigmaY.cross(vN)`,
     `  const r2 = vN.cross(vSigmaX)`,
     `  const fDet = vSigmaX.dot(r1).mul(faceDirection)`,
     `  const vGrad = fDet.sign().mul(dHx.mul(r1).add(dHy.mul(r2)))`,
-    `  return fDet.abs().max(1e-4).mul(vN).sub(vGrad).normalize()`,
+    `  return fDet.abs().max(1e-7).mul(vN).sub(vGrad).normalize()`,
     `}`,
   ]
 }

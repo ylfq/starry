@@ -168,7 +168,7 @@ const paths: Record<string, string> = {
 }
 
 function iconPath(name: string): string {
-  return paths[name] ?? paths.nodes!
+  return Object.hasOwn(paths, name) ? paths[name]! : paths.nodes!
 }
 </script>
 

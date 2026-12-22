@@ -2,6 +2,7 @@
  * 浏览器本地持久化的「个人自定义聚合节点库」。
  * 允许用户将任意纯运算聚合节点（连同其嵌套子聚合依赖）保存至本地库，
  * 并在任意着色器或其他聚合节点项目中一键复用与拖拽实例化。
+ * 加载时若遇到旧版或不兼容数据会先尝试转换，仅当全部自定义节点及子图检查无误时才加载。
  */
 
 import { ref } from 'vue'
@@ -10,40 +11,54 @@ import {
   collectTransitiveAggregateIds,
   type AggregateNodeDef,
 } from '../graph'
-import { isValidAggregateDefs } from './DocumentCodec'
+import { parseAggregateLibraryDetailed } from './DocumentCodec'
 
 const LIBRARY_STORAGE_KEY = 'starry.aggregates.library.v1'
+const LIBRARY_BACKUP_KEY = 'starry.aggregates.library.incompatible-backup.v1'
+const MAX_LIBRARY_AGGREGATES = 64
 
-function loadInitialLibrary(): AggregateNodeDef[] {
-  try {
-    const raw = localStorage.getItem(LIBRARY_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (isValidAggregateDefs(parsed)) {
-      return parsed.map(cloneAggregateDef)
-    }
-  } catch {
-    /* 忽略受限或损坏的本地聚合库存储 */
-  }
-  return []
-}
-
-function persistLibrary(list: readonly AggregateNodeDef[]): void {
+function persistLibrary(list: readonly AggregateNodeDef[]): boolean {
   try {
     localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(list))
+    return true
   } catch {
-    /* 忽略无痕/配额不足写入失败 */
+    return false
   }
+}
+
+function loadInitialLibrary(): AggregateNodeDef[] {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(LIBRARY_STORAGE_KEY)
+  } catch {
+    return []
+  }
+  if (!raw) return []
+
+  const parsed = parseAggregateLibraryDetailed(raw)
+  if (parsed.ok) {
+    if (parsed.converted) {
+      persistLibrary(parsed.aggregates)
+    }
+    return parsed.aggregates
+  }
+
+  try {
+    localStorage.setItem(LIBRARY_BACKUP_KEY, raw)
+  } catch {
+    /* 忽略受限存储写入失败 */
+  }
+  return []
 }
 
 /** 响应式个人自定义聚合节点库列表（全局单例，跨项目共享）。 */
 export const savedAggregateLibrary = ref<AggregateNodeDef[]>(loadInitialLibrary())
 
-/** 将指定聚合节点及其全部嵌套子聚合依赖保存到个人聚合库（同 ID 覆盖更新）。 */
+/** 将指定聚合节点及其全部嵌套子聚合依赖保存到个人聚合库（同 ID 覆盖更新；严格执行 64 项上限与存储写入结果反馈）。 */
 export function saveAggregateDefToLibrary(
   root: AggregateNodeDef,
   allSourceAggregates: readonly AggregateNodeDef[],
-): void {
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   const orderedIds = collectTransitiveAggregateIds([root.id], allSourceAggregates)
   const sourceById = new Map(allSourceAggregates.map(a => [a.id, a]))
   const nextMap = new Map(savedAggregateLibrary.value.map(a => [a.id, cloneAggregateDef(a)]))
@@ -55,8 +70,20 @@ export function saveAggregateDefToLibrary(
   nextMap.set(root.id, cloneAggregateDef(root))
 
   const nextList = [...nextMap.values()]
+  if (nextList.length > MAX_LIBRARY_AGGREGATES) {
+    return {
+      ok: false,
+      reason: `个人自定义节点库已达上限（${MAX_LIBRARY_AGGREGATES} 个），请先清理旧条目后再保存`,
+    }
+  }
+  if (!persistLibrary(nextList)) {
+    return {
+      ok: false,
+      reason: '浏览器本地存储空间不足或被禁用，无法保存到个人自定义节点库',
+    }
+  }
   savedAggregateLibrary.value = nextList
-  persistLibrary(nextList)
+  return { ok: true }
 }
 
 /** 从个人聚合库删除指定 ID 的自定义聚合节点。 */
