@@ -13,7 +13,7 @@ import {
   usesTimeFromIndex,
   withScopedAggregates,
 } from '../graph'
-import { showcaseDocument, showcaseInfo, type ShowcaseId } from '../showcase'
+import { showcaseDocument, type ShowcaseId } from '../showcase'
 import type { GPUContext } from './GPUContext'
 import { makeSurfaceMaterial } from './MaterialFactory'
 import { TextureAssetStore } from './TextureAssetStore'
@@ -26,18 +26,8 @@ export interface CompiledShowcaseProgram {
   readonly material: NodeMaterial
   readonly sphere: UniformNode<'float', number> | null
   readonly pbrScene: boolean
-  /** 是否在网格卡片平面视图下自动切换为 3D 球体展示受光材质。 */
-  readonly prefer3DCard: boolean
   readonly animated: boolean
 }
-
-const LIT_MATERIAL_KINDS = new Set([
-  'standardMaterial',
-  'physicalMaterial',
-  'phongMaterial',
-  'lambertMaterial',
-  'toonMaterial',
-])
 
 /** 案例库串行编译池与就绪/失败状态管理器。 */
 export class ShowcaseProgramPool {
@@ -92,7 +82,6 @@ export class ShowcaseProgramPool {
     try {
       const payload = showcaseDocument(caseId)
       const aggregates = payload.aggregates ?? []
-      const info = showcaseInfo(caseId)
 
       built = withScopedAggregates(aggregates, () => {
         const resolved = resolveGraph(payload.graph) ?? payload.graph
@@ -110,9 +99,7 @@ export class ShowcaseProgramPool {
         const animated =
           (out ? usesTimeFromIndex(index, out.id) : false) ||
           (vertOut ? usesTimeFromIndex(index, vertOut.id) : false)
-        const hasLitMaterial = resolved.nodes.some(n => LIT_MATERIAL_KINDS.has(n.kind))
-        const prefer3DCard = info.category === 'pbr' || hasLitMaterial
-        return { caseId, store, material, sphere, pbrScene, prefer3DCard, animated }
+        return { caseId, store, material, sphere, pbrScene, animated }
       })
 
       await this.ctx.compileMaterial(built.material, built.pbrScene)

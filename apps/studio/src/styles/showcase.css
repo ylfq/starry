@@ -6,49 +6,69 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 4px;
-  font: 9.5px var(--mono);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font: 500 10px/1 var(--mono);
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .showcase-badge.code-badge {
-  background: rgba(7, 11, 18, 0.82);
+  background: rgba(7, 10, 16, 0.84);
   border: 1px solid rgba(148, 174, 214, 0.22);
-  color: #eaf2fd;
+  color: #dce8f8;
 }
 
 .showcase-badge.live-badge {
-  background: rgba(11, 32, 28, 0.86);
-  border: 1px solid rgba(46, 229, 157, 0.42);
-  color: #a4f9d5;
+  background: rgba(8, 13, 21, 0.84);
+  border: 1px solid rgba(148, 174, 214, 0.24);
+  color: #c7d9ee;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.showcase-badge.live-badge.active {
+  background: rgba(9, 32, 27, 0.92);
+  border-color: rgba(46, 229, 157, 0.5);
+  color: #a8fbe0;
+  box-shadow: 0 0 14px rgba(46, 229, 157, 0.2);
 }
 
 .showcase-badge.static-badge {
-  background: rgba(10, 15, 24, 0.82);
+  background: rgba(10, 15, 24, 0.86);
   border: 1px solid rgba(148, 174, 214, 0.18);
   color: var(--text-2);
 }
 
 .showcase-badge.editing-badge {
-  background: var(--accent);
+  background: rgba(56, 232, 255, 0.92);
+  border: 1px solid rgba(155, 245, 255, 0.55);
   color: #04131c;
   font-weight: 700;
 }
 
-/* 静态实时状态圆点（避免同屏多张案例卡持续触发 CSS 合成层重绘） */
+/* 动态圆点指示：仅在真正播放态（悬停动态卡或弹窗播放中）点亮发光 */
 .live-pulse {
   display: inline-block;
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ok);
-  box-shadow: 0 0 0 2px rgba(46, 229, 157, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(46, 229, 157, 0.24);
+  transition:
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    opacity 0.18s ease;
 }
 
 .live-pulse.paused {
-  opacity: 0.45;
+  background: #8aa2be;
+  opacity: 0.65;
   box-shadow: none;
 }
 
@@ -62,10 +82,10 @@
 }
 
 .showcase-tags li {
-  font: 10px var(--mono);
-  color: #bdd0e8;
-  background: #0a101b;
-  border: 1px solid var(--border);
+  font: 10px/1.35 var(--mono);
+  color: #9cb2ce;
+  background: rgba(148, 174, 214, 0.06);
+  border: 1px solid rgba(148, 174, 214, 0.13);
   padding: 2px 7px;
   border-radius: 4px;
 }

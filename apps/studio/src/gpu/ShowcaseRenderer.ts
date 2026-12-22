@@ -1,14 +1,15 @@
 /**
  * 案例库专用的多表面实时 WebGPU 渲染调度器。
- * 复用全局唯一 `GPUContext` 设备并组合 `ShowcaseProgramPool`，
- * 对 PBR 材质案例自动启用 3D IBL 球体视窗，仅对视口内可见表面按需渲染（网格 30fps / 沉浸弹窗 60fps）。
+ * 复用全局唯一 `GPUContext` 设备并组合 `ShowcaseProgramPool`：
+ * - 网格卡片默认静态单帧呈现高分辨率代表画面，仅在鼠标悬停到「动态案例」时按 60fps 独立推进该卡片时钟；
+ * - 静态卡片与未悬停态完全休眠（0 帧循环开销），将 GPU 预算集中于高分辨率超采样与沉浸预览弹窗。
  */
 
 import { ref, watch, type Ref, type WatchStopHandle } from 'vue'
 import type { CanvasTarget } from 'three/webgpu'
 import type { ShowcaseId } from '../showcase'
 import { is3DPreviewMode, type GPUContext, type PreviewMode } from './GPUContext'
-import { ShowcaseProgramPool } from './ShowcaseProgramPool'
+import { ShowcaseProgramPool, type CompiledShowcaseProgram } from './ShowcaseProgramPool'
 
 /** 单个案例预览画布表面的运行时状态。 */
 interface ShowcaseSurface {
@@ -24,6 +25,10 @@ interface ShowcaseSurface {
   zoom: number
   envIntensity: number
   autoSpin: boolean
+  /** 仅网格卡片使用：悬停态为 true 且案例本身为动态时才启用实时帧循环。 */
+  hovered: boolean
+  /** 网格卡片专属时钟（秒），悬停离开后定格当前画面、再次悬停无缝续播且不干扰其他卡片。 */
+  localSeconds: number
   visible: boolean
   priority: number
   dirty: boolean
@@ -40,19 +45,29 @@ export interface ShowcaseSurfaceOptions {
   zoom?: number
   envIntensity?: number
   autoSpin?: boolean
+  hovered?: boolean
   visible: boolean
   priority?: number
 }
 
-/** 网格多卡并发播放时单帧最多推进的动态卡片数量，采用轮转分片避免同屏多张 3D 卡片瞬间打满 GPU 队列。 */
-const MAX_ANIMATED_GRID_DRAWS_PER_TICK = 4
+/** 案例初始定格的代表时刻（秒），避免动态噪声/裂隙停在空白或单调的 t=0 帧。 */
+const DEFAULT_SHOWCASE_SECONDS = 2.4
+/** 沉浸预览弹窗 3D 自动旋转角速度（弧度/秒）。 */
+const AUTO_SPIN_SPEED = 0.38
+/** 案例卡片悬停时的 3D 几何旋转角速度（弧度/秒）。 */
+const CARD_HOVER_SPIN_SPEED = 0.48
+
+/** 判断几何体在自动展示与悬停预览时是否适合水平自转（球体、水晶、方块、环结旋转；布面与平面保持正向）。 */
+export function isRotatablePreviewMode(mode: PreviewMode): boolean {
+  return mode === 'sphere' || mode === 'crystal' || mode === 'box' || mode === 'torus'
+}
 
 /** 案例库多表面实时渲染与时钟调度器。 */
 export class ShowcaseRenderer {
-  /** 是否处于播放状态（自动尊重系统 `prefers-reduced-motion` 偏好）。 */
+  /** 沉浸预览弹窗是否处于播放状态（自动尊重系统 `prefers-reduced-motion` 偏好）。 */
   readonly playing: Ref<boolean>
-  /** 当前案例预览时钟（秒），默认停留在具有代表性的画面时刻。 */
-  readonly seconds: Ref<number> = ref(2.4)
+  /** 沉浸预览弹窗当前时钟（秒）。 */
+  readonly seconds: Ref<number> = ref(DEFAULT_SHOWCASE_SECONDS)
   /** 已完成编译的案例 ID 集合。 */
   readonly readyIds: Ref<ReadonlySet<ShowcaseId>>
   /** 编译失败的案例 ID 集合。 */
@@ -67,7 +82,6 @@ export class ShowcaseRenderer {
   private rafId = 0
   private lastTick = 0
   private lastDraw = 0
-  private gridBatchCursor = 0
   private pausedForModal = false
   private disposed = false
 
@@ -109,29 +123,39 @@ export class ShowcaseRenderer {
   private readonly handleVisibility = (): void => {
     if (document.hidden) {
       this.stopRaf()
+      this.lastTick = 0
+      this.lastDraw = 0
     } else {
       this.lastTick = 0
+      this.lastDraw = 0
       this.schedule()
     }
   }
 
-  /** 切换案例预览播放/暂停状态。 */
+  /** 切换沉浸预览弹窗的播放/暂停状态。 */
   setPlaying(next: boolean): void {
     if (this.playing.value === next) return
     this.playing.value = next
     this.lastTick = 0
+    this.lastDraw = 0
     if (next) this.schedule()
   }
 
-  /** 跳转到指定预览时间并立即重绘受影响的动态或自转表面。 */
+  /** 读取指定预览表面当前累计的实际水平旋转角（弧度），供 3D 交互起手无缝衔接。 */
+  getSurfaceYaw(key: string): number {
+    return this.surfaces.get(key)?.yaw ?? 0
+  }
+
+  /** 跳转到指定预览时间并立即重绘沉浸弹窗表面（仅重置着色器时钟，不打断当前 3D 视角角度）。 */
   setTime(nextSeconds: number): void {
     if (!Number.isFinite(nextSeconds) || nextSeconds < 0) return
     this.seconds.value = nextSeconds
     this.lastTick = 0
+    this.lastDraw = 0
     for (const surface of this.surfaces.values()) {
+      if (surface.priority > 0) continue
       const program = this.pool.get(surface.caseId)
-      const effectiveMode = program?.prefer3DCard && surface.mode === 'plane' && surface.priority > 0 ? 'sphere' : surface.mode
-      if (program?.animated || (is3DPreviewMode(effectiveMode) && surface.autoSpin)) {
+      if (program?.animated) {
         surface.dirty = true
       }
     }
@@ -142,9 +166,11 @@ export class ShowcaseRenderer {
   setModalActive(active: boolean): void {
     if (this.pausedForModal === active) return
     this.pausedForModal = active
+    this.lastTick = 0
+    this.lastDraw = 0
     if (!active) {
       for (const surface of this.surfaces.values()) {
-        if (surface.priority > 0) surface.dirty = true
+        if (surface.priority > 0 && !surface.hasDrawn) surface.dirty = true
       }
       this.pool.pump()
     }
@@ -176,6 +202,8 @@ export class ShowcaseRenderer {
       zoom: options.zoom ?? 1,
       envIntensity: options.envIntensity ?? 1,
       autoSpin: options.autoSpin ?? false,
+      hovered: options.hovered ?? false,
+      localSeconds: DEFAULT_SHOWCASE_SECONDS,
       visible: options.visible,
       priority: options.priority ?? 1,
       dirty: true,
@@ -186,13 +214,16 @@ export class ShowcaseRenderer {
     this.schedule()
   }
 
-  /** 局部更新已挂载表面的尺寸、模式、轨道姿态、可见性或绑定案例。 */
+  /** 局部更新已挂载表面的尺寸、模式、轨道姿态、悬停态、可见性或绑定案例。 */
   update(key: string, patch: Partial<ShowcaseSurfaceOptions & { caseId: ShowcaseId }>): void {
     const surface = this.surfaces.get(key)
     if (!surface) return
     let changed = false
+    let hoverActivated = false
+
     if (patch.caseId !== undefined && patch.caseId !== surface.caseId) {
       surface.caseId = patch.caseId
+      surface.localSeconds = DEFAULT_SHOWCASE_SECONDS
       surface.hasDrawn = false
       changed = true
     }
@@ -234,6 +265,15 @@ export class ShowcaseRenderer {
       surface.autoSpin = patch.autoSpin
       changed = true
     }
+    if (patch.hovered !== undefined && surface.hovered !== patch.hovered) {
+      surface.hovered = patch.hovered
+      if (patch.hovered) {
+        hoverActivated = true
+      } else if (!this.hasActiveAnimation()) {
+        this.lastTick = 0
+        this.lastDraw = 0
+      }
+    }
     if (patch.visible !== undefined && surface.visible !== patch.visible) {
       surface.visible = patch.visible
       if (patch.visible) changed = true
@@ -242,8 +282,14 @@ export class ShowcaseRenderer {
       surface.priority = patch.priority
       changed = true
     }
+
     if (changed) {
       surface.dirty = true
+      this.pool.pump()
+      this.schedule()
+    } else if (hoverActivated) {
+      this.lastTick = 0
+      this.lastDraw = 0
       this.pool.pump()
       this.schedule()
     }
@@ -256,6 +302,10 @@ export class ShowcaseRenderer {
     if (canvas && surface.canvas !== canvas) return
     this.ctx.detach(surface.target)
     this.surfaces.delete(key)
+    if (!this.hasActiveAnimation()) {
+      this.lastTick = 0
+      this.lastDraw = 0
+    }
   }
 
   private isSurfaceActive(surface: ShowcaseSurface): boolean {
@@ -269,7 +319,18 @@ export class ShowcaseRenderer {
     for (const surface of this.surfaces.values()) {
       if (!this.isSurfaceActive(surface)) continue
       if (this.pool.isSettled(surface.caseId)) continue
-      if (!best || surface.priority < best.priority) best = surface
+      if (!best) {
+        best = surface
+        continue
+      }
+      if (surface.priority !== best.priority) {
+        if (surface.priority < best.priority) best = surface
+        continue
+      }
+      // 同优先级网格卡片中，鼠标当前悬停的案例优先编译
+      if (surface.hovered && !best.hovered) {
+        best = surface
+      }
     }
     return best?.caseId
   }
@@ -281,20 +342,22 @@ export class ShowcaseRenderer {
     this.schedule()
   }
 
-  private effectiveModeFor(surface: ShowcaseSurface, prefer3DCard: boolean): PreviewMode {
-    // 网格卡片（priority > 0）在平面视图下遇到受光 3D 物理材质时，自动以 3D 光照球体呈现真实反射质感
-    if (prefer3DCard && surface.mode === 'plane' && surface.priority > 0) return 'sphere'
-    return surface.mode
+  private isSurfaceAnimating(surface: ShowcaseSurface, program: CompiledShowcaseProgram): boolean {
+    const canSpin = isRotatablePreviewMode(surface.mode) && surface.autoSpin
+    if (surface.priority === 0) {
+      if (!this.playing.value) return false
+      return program.animated || canSpin
+    }
+    // 网格卡片：全部案例在悬停时按需动态渲染（动态着色器推进时间，可旋转 3D 几何体平滑自转）
+    return surface.hovered && (program.animated || canSpin)
   }
 
   private hasActiveAnimation(): boolean {
-    if (!this.playing.value) return false
     for (const surface of this.surfaces.values()) {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      const mode = this.effectiveModeFor(surface, program.prefer3DCard)
-      if (program.animated || (is3DPreviewMode(mode) && surface.autoSpin)) return true
+      if (this.isSurfaceAnimating(surface, program)) return true
     }
     return false
   }
@@ -323,56 +386,62 @@ export class ShowcaseRenderer {
     })
   }
 
-  /** 执行单帧节流绘制与时间推进（沉浸弹窗 60fps，网格卡片 24fps 并按预算轮转分片避免 GPU 尖峰）。 */
+  /** 执行单帧按需绘制与独立时钟推进（静态/未悬停卡片零帧循环开销，悬停动态卡与沉浸弹窗 60fps 流畅渲染）。 */
   private tick(now: number): void {
     if (this.disposed || document.hidden || this.ctx.status.value !== 'ready') return
 
     const animated = this.hasActiveAnimation()
     const hasPending = this.hasPendingDraw()
-    if (!animated && !hasPending) return
+    if (!animated && !hasPending) {
+      this.lastTick = 0
+      this.lastDraw = 0
+      return
+    }
 
-    const frameInterval = this.pausedForModal ? 1000 / 60 - 1 : 1000 / 24 - 1
+    // 同一时刻最多仅有 1 张悬停动态卡片或 1 个沉浸预览弹窗处于动画态，可直接享受完整 60fps 流畅度
+    const frameInterval = 1000 / 60 - 1
     const shouldStep = animated && (this.lastDraw === 0 || now - this.lastDraw >= frameInterval)
 
+    let dt = 0
     if (shouldStep) {
-      if (this.lastTick > 0) {
-        const dt = Math.min(0.1, Math.max(0, (now - this.lastTick) / 1000))
+      dt = this.lastTick > 0 ? Math.min(0.05, Math.max(0, (now - this.lastTick) / 1000)) : 1 / 60
+      if (this.pausedForModal) {
         this.seconds.value += dt
       }
       this.lastTick = now
       this.lastDraw = now
     } else if (!animated) {
       this.lastTick = 0
+      this.lastDraw = 0
     }
-
-    const t = this.seconds.value
-    const immediateQueue: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }[] = []
-    const animatedGridQueue: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }[] = []
 
     for (const surface of this.surfaces.values()) {
       if (!this.isSurfaceActive(surface)) continue
       const program = this.pool.get(surface.caseId)
       if (!program) continue
-      const mode = this.effectiveModeFor(surface, program.prefer3DCard)
+
+      const mode = surface.mode
       const is3D = is3DPreviewMode(mode)
-      const needsAnimatedFrame = shouldStep && (program.animated || (is3D && surface.autoSpin))
+      const surfaceAnimating = this.isSurfaceAnimating(surface, program)
+      const needsAnimatedFrame = shouldStep && surfaceAnimating
       if (!surface.dirty && !needsAnimatedFrame) continue
 
-      // 首帧、尺寸/参数变脏或沉浸弹窗表面优先立即绘制；常规网格动态帧按配额轮转分摊 GPU 负载
-      if (surface.dirty || surface.priority === 0 || !surface.hasDrawn) {
-        immediateQueue.push({ surface, mode, is3D })
-      } else {
-        animatedGridQueue.push({ surface, mode, is3D })
+      if (surface.priority > 0) {
+        if (needsAnimatedFrame) {
+          if (program.animated) surface.localSeconds += dt
+          if (isRotatablePreviewMode(mode) && surface.autoSpin) {
+            surface.yaw += dt * CARD_HOVER_SPIN_SPEED
+          }
+        }
+      } else if (isRotatablePreviewMode(mode) && surface.autoSpin && shouldStep && this.playing.value) {
+        // 以增量积分更新实际朝向角，确保随时拖动/滚轮/暂停都能从当前真实角度无缝续接
+        surface.yaw += dt * AUTO_SPIN_SPEED
       }
-    }
 
-    const drawItem = (item: { surface: ShowcaseSurface; mode: PreviewMode; is3D: boolean }): void => {
-      const { surface, mode, is3D } = item
-      const program = this.pool.get(surface.caseId)
-      if (!program) return
+      const t = surface.priority === 0 ? this.seconds.value : surface.localSeconds
       program.store.seconds.value = t
       if (program.sphere) program.sphere.value = is3D ? 1 : 0
-      const yaw = is3D ? surface.yaw + (surface.autoSpin ? t * 0.38 : 0) : 0
+      const yaw = is3D ? surface.yaw : 0
       this.ctx.drawSurface(surface.target, surface.width, surface.height, program.material, mode, yaw, {
         pitch: surface.pitch,
         zoom: surface.zoom,
@@ -383,22 +452,11 @@ export class ShowcaseRenderer {
       surface.hasDrawn = true
     }
 
-    for (const item of immediateQueue) {
-      drawItem(item)
-    }
-
-    const gridCount = animatedGridQueue.length
-    if (gridCount > 0) {
-      const budget = Math.min(gridCount, MAX_ANIMATED_GRID_DRAWS_PER_TICK)
-      const start = this.gridBatchCursor % gridCount
-      for (let i = 0; i < budget; i++) {
-        drawItem(animatedGridQueue[(start + i) % gridCount]!)
-      }
-      this.gridBatchCursor = (start + budget) % gridCount
-    }
-
     if (this.hasPendingDraw() || this.hasActiveAnimation()) {
       this.schedule()
+    } else {
+      this.lastTick = 0
+      this.lastDraw = 0
     }
   }
 

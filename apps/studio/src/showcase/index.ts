@@ -10,7 +10,6 @@ import type { ShowcasePayload } from './GraphBuilder'
 import {
   celadonJadeGraph,
   damascusSteelGraph,
-  iridescentCarbonGraph,
   moltenObsidianGraph,
 } from './MaterialCases'
 import {
@@ -24,6 +23,16 @@ export type { ShowcasePayload }
 
 /** 案例库筛选分类标识。 */
 export type ShowcaseCategoryId = 'all' | 'pbr' | 'dynamic' | 'fluid' | 'optical' | 'aggregate'
+
+/** 案例封面可选渲染几何体模式（与 `PreviewMode` 严格对齐，保持顶层无循环依赖）。 */
+export type ShowcaseCoverMode = 'plane' | 'sphere' | 'crystal' | 'box' | 'torus' | 'cloth'
+
+/** 单个案例可选的默认封面 3D 视角覆盖参数。 */
+export interface ShowcaseCoverPose {
+  readonly yaw?: number
+  readonly pitch?: number
+  readonly zoom?: number
+}
 
 /** 案例分类页签元信息。 */
 export interface ShowcaseCategory {
@@ -50,6 +59,10 @@ export interface ShowcaseCase {
   readonly en: string
   readonly category: Exclude<ShowcaseCategoryId, 'all' | 'dynamic'>
   readonly animated: boolean
+  /** 案例库卡片默认展示的封面渲染几何体（用户亦可在界面自由切换）。 */
+  readonly coverMode: ShowcaseCoverMode
+  /** 可选：自定义该案例默认封面 3D 镜头姿态（未指定时按 `coverMode` 选用预设英雄角度）。 */
+  readonly coverPose?: ShowcaseCoverPose
   readonly tint: string
   readonly description: string
   readonly tags: readonly string[]
@@ -58,7 +71,7 @@ export interface ShowcaseCase {
 
 const wrapGraph = (fn: () => Graph) => (): ShowcasePayload => ({ graph: fn() })
 
-/** 全部 16 个内置着色器与聚合节点案例元数据注册表。 */
+/** 全部 15 个内置着色器与聚合节点案例元数据注册表。 */
 const showcaseDefinitions = [
   {
     id: 'molten-obsidian',
@@ -67,6 +80,7 @@ const showcaseDefinitions = [
     en: 'Molten Obsidian Rock',
     category: 'pbr',
     animated: true,
+    coverMode: 'sphere',
     tint: '#ff7a45',
     description: '标准 PBR 玄武岩材质与 Phong 高光熔晶材质经裂隙遮罩实时混合，输出至四路 MRT 并驱动三维顶点法线置换。',
     tags: ['双材质混合', 'MRT 四目标', '顶点置换'],
@@ -79,6 +93,7 @@ const showcaseDefinitions = [
     en: 'Damascus Forged Steel',
     category: 'pbr',
     animated: false,
+    coverMode: 'box',
     tint: '#94b8d7',
     description:
       '三维局部坐标驱动单纯形与柏林叠频折叠锻纹，各向异性亮钢（Physical）与酸洗暗铁（Standard）双材质节点按蚀刻遮罩混编，连入常规单目标「材质输出」。',
@@ -92,22 +107,11 @@ const showcaseDefinitions = [
     en: 'Celadon Clearcoat Jade',
     category: 'pbr',
     animated: false,
+    coverMode: 'crystal',
     tint: '#6ee7b7',
     description: '局部三维单纯形云絮调制玉色与透射深度，配合极低粗糙清漆釉面与球面菲涅尔温润边缘光，直出常规单目标「材质输出」。',
     tags: ['Physical 透射', '清漆釉面', '常规材质输出'],
     build: wrapGraph(celadonJadeGraph),
-  },
-  {
-    id: 'iridescent-carbon',
-    code: 'PBR—004',
-    title: '虹彩碳纤维编织',
-    en: 'Iridescent Carbon Weave',
-    category: 'pbr',
-    animated: false,
-    tint: '#a78bfa',
-    description: '同一碳纤贴图同步驱动写实虹彩物理材质（Target 0）与卡通色阶材质（MRT 1），可在 MRT 2×2 四宫格同屏对比双着色流。',
-    tags: ['写实+卡通双MRT', '薄膜虹彩', '高度转法线'],
-    build: wrapGraph(iridescentCarbonGraph),
   },
   {
     id: 'aurora-warp',
@@ -116,6 +120,7 @@ const showcaseDefinitions = [
     en: 'Aurora Domain Warp',
     category: 'fluid',
     animated: true,
+    coverMode: 'plane',
     tint: '#6ef5d2',
     description: '将双层 3D 单纯形域扭曲与 3D 柏林极光场封装为纯运算自定义节点，由外层着色器传入 UV 与时间驱动。',
     tags: ['自定义节点', '域扭曲', '3D Simplex'],
@@ -128,6 +133,7 @@ const showcaseDefinitions = [
     en: 'Chromatic Vortex',
     category: 'optical',
     animated: true,
+    coverMode: 'plane',
     tint: '#ffbe6b',
     description: '无缝极坐标对数旋臂与吸积盘纯运算封装为自定义节点，可复用至任意三维曲面着色器。',
     tags: ['自定义节点', '极坐标', '吸积盘'],
@@ -137,12 +143,14 @@ const showcaseDefinitions = [
     id: 'molten-caustics',
     code: 'FX—003',
     title: '熔岩裂晶',
-    en: 'Molten Magma Veins',
+    en: 'Molten Magma Crystal',
     category: 'fluid',
     animated: true,
+    coverMode: 'crystal',
     tint: '#ff6e3b',
-    description: '3D 单纯形扰动三维 Voronoi 晶格封装为自定义节点，F2 − F1 裂隙随晶胞相位持续脉动出炽热熔浆。',
-    tags: ['自定义节点', '3D Voronoi', 'F2−F1 裂隙'],
+    description:
+      '纯三维局部坐标构建双尺度黑曜石解理裂隙与上升 3D 热对流熔浆，外层结合清漆物理材质、RNM 双层法线与菲涅尔内炽余辉。',
+    tags: ['3D 坐标', '清漆物理', 'RNM 法线'],
     build: moltenCausticsCase,
   },
   {
@@ -152,6 +160,7 @@ const showcaseDefinitions = [
     en: 'Iridescent Liquid Silk',
     category: 'fluid',
     animated: true,
+    coverMode: 'cloth',
     tint: '#c084fc',
     description: '三层 3D 噪声级联扭曲与解析余弦 RGB 薄膜干涉封装为自定义节点，输出液态珍珠虹彩光谱。',
     tags: ['自定义节点', '余弦光谱', '薄膜干涉'],
@@ -164,6 +173,7 @@ const showcaseDefinitions = [
     en: 'Neon Kaleidoscope',
     category: 'optical',
     animated: true,
+    coverMode: 'plane',
     tint: '#f472b6',
     description: '八重无缝极坐标镜像折叠与径向谐波共振自定义节点，驱动基础着色器折射赛博激光曼陀罗。',
     tags: ['自定义节点', '八重对称', '激光共振'],
@@ -176,6 +186,7 @@ const showcaseDefinitions = [
     en: 'Quantum Wave Interference',
     category: 'optical',
     animated: true,
+    coverMode: 'plane',
     tint: '#67e8f9',
     description: '双轨道相干波源干涉运算封装为可复用自定义节点，实时叠加高对比度干涉条纹与发光波核。',
     tags: ['自定义节点', '双波源干涉', '利萨如轨道'],
@@ -188,6 +199,7 @@ const showcaseDefinitions = [
     en: 'Oceanic Caustics',
     category: 'fluid',
     animated: true,
+    coverMode: 'cloth',
     tint: '#38bdf8',
     description: '双层反向漂移 3D Voronoi 焦散运算自定义节点，在交汇处触发水底折射聚焦耀斑。',
     tags: ['自定义节点', '双层焦散', '3D Voronoi'],
@@ -200,6 +212,7 @@ const showcaseDefinitions = [
     en: 'Plasma Energy Core',
     category: 'optical',
     animated: true,
+    coverMode: 'plane',
     tint: '#60a5fa',
     description: '三维电弧噪声约束环与心率脉动核封装为纯运算自定义节点，可随时双击进入编辑内部算法。',
     tags: ['自定义节点', '电弧日冕', '谐波冲击'],
@@ -212,9 +225,10 @@ const showcaseDefinitions = [
     en: 'Amber Simplex',
     category: 'aggregate',
     animated: false,
+    coverMode: 'sphere',
     tint: '#d5a76b',
-    description: '基础自定义节点模板：封装 TRS 变换、单纯形噪声与琥珀色带，双输出颜色与高度驱动 3D Standard PBR 材质。',
-    tags: ['自定义节点', '双输出端口', '3D PBR'],
+    description: '基础自定义节点模板：以三维几何坐标采样 3D 单纯形噪声与琥珀色带，双输出颜色与高度无缝驱动 3D PBR 材质。',
+    tags: ['3D 坐标', '3D Simplex', '3D PBR'],
     build: amberCase,
   },
   {
@@ -224,9 +238,10 @@ const showcaseDefinitions = [
     en: 'Glacial Cells',
     category: 'aggregate',
     animated: false,
+    coverMode: 'crystal',
     tint: '#9acbbb',
-    description: '基于 Voronoi F1 封装冰晶自定义节点，同步输出冰川冷色与粗糙度高度场接入三维标准材质。',
-    tags: ['自定义节点', 'Voronoi F1', '3D PBR'],
+    description: '基于三维几何坐标与 3D Voronoi F1 封装冰晶自定义节点，无缝包裹晶体切面并输出冰川冷色与粗糙度高度场。',
+    tags: ['3D 坐标', '3D Voronoi F1', '3D PBR'],
     build: glacierCase,
   },
   {
@@ -236,9 +251,10 @@ const showcaseDefinitions = [
     en: 'Indigo Veins',
     category: 'aggregate',
     animated: false,
+    coverMode: 'plane',
     tint: '#a9a7d4',
-    description: '提取 Voronoi F2 − F1 差值封装为晶格脉络自定义节点，双输出驱动矿物切片质感三维着色器。',
-    tags: ['自定义节点', 'F2−F1 边缘', '3D PBR'],
+    description: '提取 Voronoi F2 − F1 差值封装为晶格脉络自定义节点，在 2D UV 平面直出带法线浮雕的矿物切片质感。',
+    tags: ['自定义节点', 'F2−F1 边缘', '2D UV'],
     build: indigoCase,
   },
   {
@@ -248,9 +264,10 @@ const showcaseDefinitions = [
     en: 'Neon Perlin',
     category: 'aggregate',
     animated: true,
+    coverMode: 'torus',
     tint: '#f6919f',
-    description: '动态自定义节点入门模板：外部时间与坐标端口驱动 TRS 矩阵平移采样 2D 柏林噪声。',
-    tags: ['动态自定义节点', '2D Perlin', 'TRS 变换'],
+    description: '动态自定义节点入门模板：外部时间与三维几何坐标驱动 3D 柏林噪声无缝流转于环结曲面。',
+    tags: ['3D 坐标', '3D Perlin', '动态自定义节点'],
     build: pulseCase,
   },
 ] as const
