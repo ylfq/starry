@@ -17,6 +17,7 @@ import { useEditorContext, type DialogKind } from '../../editor/state/editorCont
 import { downloadTextFile } from '../../utils/download'
 import Icon from '../common/Icon.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
+import McpDialogContent from './McpDialogContent.vue'
 
 export type { DialogKind }
 
@@ -196,6 +197,7 @@ defineExpose({ open, isOpen })
   <dialog
     ref="dialog"
     class="studio-dialog dialog"
+    :class="{ 'dialog-wide': modal === 'mcp' }"
     @cancel="
       dialogError = '';
       modal = ''
@@ -212,11 +214,13 @@ defineExpose({ open, isOpen })
           {{
             modal === 'help'
               ? '操作与快捷键'
-              : modal === 'export'
-                ? editor.activeMode.value === 'aggregate'
-                  ? '导出自定义节点与 TSL 函数'
-                  : '导出着色器、图像与代码'
-                : '项目设置'
+              : modal === 'mcp'
+                ? 'MCP 本地桥接与接入配置'
+                : modal === 'export'
+                  ? editor.activeMode.value === 'aggregate'
+                    ? '导出自定义节点与 TSL 函数'
+                    : '导出着色器、图像与代码'
+                  : '项目设置'
           }}
         </h2>
         <button class="icon-button" aria-label="关闭" @click="close">
@@ -235,6 +239,8 @@ defineExpose({ open, isOpen })
           <kbd>{{ t[1] }}</kbd>
         </div>
       </template>
+
+      <McpDialogContent v-else-if="modal === 'mcp'" />
 
       <template v-else-if="modal === 'export'">
         <p>
@@ -350,6 +356,9 @@ defineExpose({ open, isOpen })
 </template>
 
 <style scoped>
+.dialog-wide {
+  width: min(540px, calc(100vw - 28px));
+}
 .template-divider {
   margin-top: 16px;
   padding-top: 14px;

@@ -152,4 +152,5 @@ export const ICON_PATHS: Readonly<Record<string, string>> = {
   'arrow-up': '<path d="M12 18V6m-5 5 5-5 5 5"/>',
   'arrow-down': '<path d="M12 6v12m-5-5 5 5 5-5"/>',
   import: '<path d="M12 3v12m-4-4 4 4 4-4M4 14v5a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-5"/>',
+  mcp: '<circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="6.5" r="2.2"/><circle cx="18.5" cy="17.5" r="2.2"/><path d="M8 11.2 16.4 7.4M8 12.8l8.4 3.8M18.5 8.7v6.6"/>',
 }

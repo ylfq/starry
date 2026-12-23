@@ -284,7 +284,25 @@ export function useGraphCommands({
     nodes.push(node)
     selected.value = node.id
     selectedIds.value = new Set([node.id])
-    return { ok: true }
+    return { ok: true, nodeId: node.id }
+  }
+
+  /** 原子替换当前活动画布的节点与连线（供批量声明式构图单步可撤销提交使用）。 */
+  function replaceActiveGraph(
+    next: Graph,
+    selection?: string,
+    requiredAggregateIds?: readonly string[],
+  ): void {
+    remember()
+    if (requiredAggregateIds) {
+      for (const aggId of requiredAggregateIds) {
+        ensureAggregateInDoc(aggId)
+      }
+    }
+    graph.value.nodes = next.nodes
+    graph.value.edges = next.edges
+    pruneUnusedAssetsInDoc(doc.value)
+    resetSelectionForGraph(graph.value, selection)
   }
 
   /** 成组更新多个节点的世界坐标（同一拖拽事务合并历史快照）。 */
@@ -388,6 +406,14 @@ export function useGraphCommands({
     if (!node) return
     remember()
     node.preview = !isPreviewEnabled(node)
+  }
+
+  /** 显式设置单个节点卡片上方的实时缩略图显示状态。 */
+  function setNodePreview(id: string, enabled: boolean): void {
+    const node = graph.value.nodes.find(n => n.id === id)
+    if (!node || isPreviewEnabled(node) === enabled) return
+    remember()
+    node.preview = enabled
   }
 
   /** 手动切换节点卡片缩略图的平面 / 球面几何映射模式。 */
@@ -522,6 +548,7 @@ export function useGraphCommands({
     select,
     selectMany,
     replaceDocument,
+    replaceActiveGraph,
     renameDocument,
     addNode,
     move,
@@ -531,6 +558,7 @@ export function useGraphCommands({
     disconnect,
     compatiblePorts,
     togglePreview,
+    setNodePreview,
     togglePreviewShape,
     editNodeParam,
     uploadNodeAsset,

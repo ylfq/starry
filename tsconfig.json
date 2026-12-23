@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/type-solver" },
     { "path": "./packages/node-canvas" },
+    { "path": "./packages/mcp-server" },
     { "path": "./apps/studio" }
   ]
 }

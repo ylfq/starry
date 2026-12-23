@@ -20,7 +20,9 @@ import { isScalarType, type MathType } from '../../math'
 import type { DocumentState } from '../document/DocumentCodec'
 
 /** 尝试添加节点的结果。 */
-export type AddNodeOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: string }
+export type AddNodeOutcome =
+  | { readonly ok: true; readonly nodeId: string }
+  | { readonly ok: false; readonly reason: string }
 
 /** 编辑面包屑单项。 */
 export interface EditBreadcrumbItem {

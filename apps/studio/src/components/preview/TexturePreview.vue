@@ -235,7 +235,20 @@ function resetView(): void {
   orbit.reset(true)
 }
 
-defineExpose({ resetView })
+function setView(pose: {
+  yaw?: number | undefined
+  pitch?: number | undefined
+  zoom?: number | undefined
+  reset?: boolean | undefined
+}): void {
+  if (pose.reset) {
+    orbit.reset(true)
+    return
+  }
+  orbit.setPose(pose)
+}
+
+defineExpose({ resetView, setView })
 </script>
 
 <template>

@@ -14,6 +14,7 @@ import type { GPUStatus, PreviewChannel, PreviewMode, TextureAssetRecord } from 
 import type { Kind, OutputKind } from '../../graph'
 import type { DocumentState } from '../document/DocumentCodec'
 import type { DrivenParamState } from '../inspector/DrivenValues'
+import type { McpBridgeState } from '../mcp/useMcpBridge'
 import type { FixedPreviewResolution, PreviewResolutionSetting } from '../preview/PreviewShapes'
 import type { GraphEditorState } from './useGraphEditor'
 import type { StudioView } from './useStudioView'
@@ -25,7 +26,7 @@ export type MobileTab = 'library' | 'graph' | 'inspector'
 export type InspectorTab = 'node' | 'material' | 'aggregate'
 
 /** 工作室顶层弹窗模式类型。 */
-export type DialogKind = 'help' | 'export' | 'document'
+export type DialogKind = 'help' | 'export' | 'document' | 'mcp'
 
 /** 注入给工作室业务面板的统一上下文接口。 */
 export interface StudioEditorContext {
@@ -100,6 +101,9 @@ export interface StudioEditorContext {
     readonly exportMrtZip: (size: number) => Promise<void>
     readonly exportTsl: () => void
   }
+
+  /** 本地 MCP 桥接实时连接状态、配置生成与调用日志。 */
+  readonly mcp: McpBridgeState
 }
 
 /** Vue 依赖注入键：工作室业务面板共享上下文。 */

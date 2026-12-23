@@ -430,6 +430,82 @@ export class GPUContext {
     }
   }
 
+  /** 将 2D/3D 预览材质与 HDR 环境背景渲染到离屏 `RenderTarget`（线性空间无色调映射，供 MCP 截图后处理使用）。 */
+  renderSurfaceToTarget(
+    material: NodeMaterial,
+    renderTarget: Parameters<WebGPURenderer['setRenderTarget']>[0],
+    width: number,
+    height: number,
+    mode: PreviewMode = 'sphere',
+    yaw = 0,
+    options?: SurfaceDrawOptions,
+  ): void {
+    const renderer = this.renderer
+    const defaultTarget = this.defaultTarget
+    if (!renderer || !defaultTarget || this.status.value !== 'ready') {
+      throw new Error('渲染器尚未就绪')
+    }
+
+    const w = Math.max(1, Math.round(width))
+    const h = Math.max(1, Math.round(height))
+    const aspect = w / h
+    const usePbr3D = is3DPreviewMode(mode) && options?.pbrScene === true
+    const rawEnvIntensity = options?.envIntensity ?? 1.0
+    const envIntensity = Number.isFinite(rawEnvIntensity) ? Math.max(0, rawEnvIntensity) : 1.0
+
+    renderer.setCanvasTarget(defaultTarget)
+    renderer.setRenderTarget(renderTarget)
+    renderer.toneMapping = NoToneMapping
+    try {
+      this.environment.intensityUniform.value = envIntensity
+      if (usePbr3D) {
+        const pitch = Math.max(-1.45, Math.min(1.45, options?.pitch ?? 0.22))
+        const zoom = Math.max(0.45, Math.min(2.6, options?.zoom ?? 1))
+        const aspectFit = aspect < 1 ? 1 / Math.max(0.55, aspect) : 1
+        const radius = (3.15 / zoom) * aspectFit
+        const cosPitch = Math.cos(pitch)
+        this.perspCamera.aspect = aspect
+        this.perspCamera.position.set(
+          -radius * cosPitch * Math.sin(yaw),
+          radius * Math.sin(pitch),
+          radius * cosPitch * Math.cos(yaw),
+        )
+        this.perspCamera.lookAt(0, 0, 0)
+        this.perspCamera.updateProjectionMatrix()
+
+        this.pbrMesh.geometry = this.geometries.forMode(mode)
+        this.pbrMesh.rotation.set(mode === 'cloth' ? -0.48 : 0, 0, 0)
+        this.pbrMesh.material = material
+        this.pbrScene.backgroundIntensity = BASE_ENV_BACKGROUND_INTENSITY * envIntensity
+        renderer.render(this.pbrScene, this.perspCamera)
+      } else {
+        this.orthoCamera.left = -aspect
+        this.orthoCamera.right = aspect
+        this.orthoCamera.top = 1
+        this.orthoCamera.bottom = -1
+        this.orthoCamera.updateProjectionMatrix()
+
+        const is3D = is3DPreviewMode(mode)
+        this.orthoMesh.geometry = is3D ? this.geometries.forMode(mode) : this.geometries.plane
+        this.orthoMesh.material = material
+        if (is3D) {
+          this.orthoMesh.scale.setScalar(0.86 * Math.min(aspect, 1))
+          this.orthoMesh.rotation.set(options?.pitch ?? 0, yaw, 0)
+        } else {
+          this.orthoMesh.scale.set(aspect, 1, 1)
+          this.orthoMesh.rotation.set(0, 0, 0)
+        }
+        renderer.render(this.orthoScene, this.orthoCamera)
+      }
+    } finally {
+      this.environment.intensityUniform.value = 1.0
+      this.pbrScene.backgroundIntensity = BASE_ENV_BACKGROUND_INTENSITY
+      this.orthoMesh.material = this.starterMaterial
+      this.pbrMesh.material = this.starterMaterial
+      renderer.setRenderTarget(null)
+    }
+  }
+
   /** 将自定义场景（如 WebGPU 动态星河多实例光学场景）渲染到目标画布，绘制完成后自动切回默认离屏目标。 */
   renderCustomScene(target: CanvasTarget, width: number, height: number, scene: Scene, camera: Camera): void {
     const renderer = this.renderer

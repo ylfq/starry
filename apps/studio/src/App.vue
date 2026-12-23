@@ -37,6 +37,7 @@ import {
 } from './editor/document/DocumentCodec'
 import { MAX_IMPORT_FILE_BYTES } from './editor/document/DocumentLimits'
 import { resolveNodeDrivenStates } from './editor/inspector/DrivenValues'
+import { useMcpBridge } from './editor/mcp/useMcpBridge'
 import { usePlayback } from './editor/preview/usePlayback'
 import {
   editorContextKey,
@@ -70,6 +71,7 @@ const gpu = injectedGpu
 
 const viewport = ref<InstanceType<typeof GraphCanvas>>()
 const library = ref<InstanceType<typeof NodeLibrary>>()
+const previewPanel = ref<InstanceType<typeof MaterialPreviewPanel>>()
 const dialogs = ref<InstanceType<typeof StudioDialogs>>()
 
 // ==================== 编辑器状态、偏好与视图模式装配 ====================
@@ -515,6 +517,38 @@ function exportTsl(): void {
   )
 }
 
+// ==================== 本地 MCP 桥接与上下文注入 ====================
+
+const mcp = useMcpBridge({
+  editor,
+  gpu,
+  gpuStatus,
+  mode,
+  previewChannel,
+  envIntensity,
+  aggregateOutputPort,
+  hasMrtOutput,
+  hasVertexOutput,
+  hasTimeNode,
+  presentOutputs,
+  materialColorConnected,
+  playing,
+  seconds,
+  play,
+  seek,
+  selectOutputTarget,
+  centerPoint: () => viewport.value?.centerPoint() ?? { x: 220, y: 160 },
+  fitCanvas: animate => viewport.value?.fit(animate),
+  setPreviewCamera: pose => previewPanel.value?.setCamera(pose),
+  importDocument: switchDocument,
+  createNewMaterialDoc,
+  createNewMrtMaterialDoc,
+  createNewAggregateDoc,
+  enterAggregate,
+  exitAggregate,
+  notify,
+})
+
 // ==================== 向业务面板注入强类型编辑器上下文与全局快捷键 ====================
 
 provide(editorContextKey, {
@@ -582,6 +616,7 @@ provide(editorContextKey, {
     exportMrtZip,
     exportTsl,
   },
+  mcp,
 })
 
 useStudioShortcuts({
@@ -657,7 +692,7 @@ onMounted(() => {
       </section>
 
       <aside class="inspector-panel">
-        <MaterialPreviewPanel />
+        <MaterialPreviewPanel ref="previewPanel" />
 
         <div
           class="inspector-tabs"

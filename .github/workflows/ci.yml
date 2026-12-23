@@ -45,5 +45,8 @@ jobs:
       - name: Typecheck monorepo
         run: pnpm typecheck
 
+      - name: Build MCP server
+        run: pnpm --filter @starry/mcp-server build
+
       - name: Build studio
         run: pnpm --filter @starry/studio build
