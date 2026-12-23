@@ -26,6 +26,10 @@ const importChecks = [
     dir: 'packages/node-canvas/src/core',
     forbidden: ['vue'],
   },
+  {
+    dir: 'packages/mcp-server/src',
+    forbidden: ['@starry/type-solver', '@starry/node-canvas', '@starry/studio', 'three', 'vue'],
+  },
 ]
 
 /** Studio 应用内部分层单向依赖规则：底层数学、适配器、节点图与 GPU 层严禁反向依赖编辑器或界面层。 */
@@ -63,12 +67,19 @@ const layerChecks = [
       'apps/studio/src/components',
     ],
   },
+  {
+    dir: 'apps/studio/src/editor/mcp',
+    forbiddenTargets: [
+      'apps/studio/src/showcase',
+    ],
+  },
 ]
 
 /** 纳入相对导入图与循环依赖检查的源码根目录。 */
 const SOURCE_ROOTS = [
   'packages/type-solver/src',
   'packages/node-canvas/src',
+  'packages/mcp-server/src',
   'apps/studio/src',
 ]
 
@@ -119,7 +130,7 @@ function collectSpecifiers(source) {
   return specs
 }
 
-/** 按 TypeScript/Vite 约定将相对导入路径解析为仓库内的具体源文件。 */
+/** 按 TypeScript/Vite 约定将相对导入路径解析为仓库内的具体源文件（支持 NodeNext `.js` -> `.ts` 映射）。 */
 function resolveRelativeImport(fromAbs, spec) {
   const base = path.resolve(path.dirname(fromAbs), spec)
   const candidates = [
@@ -131,6 +142,10 @@ function resolveRelativeImport(fromAbs, spec) {
     path.join(base, 'index.ts'),
     path.join(base, 'index.js'),
   ]
+  if (spec.endsWith('.js')) {
+    const stem = base.slice(0, -3)
+    candidates.push(`${stem}.ts`, `${stem}.mts`, `${stem}.tsx`)
+  }
   for (const candidate of candidates) {
     if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
       return toPosixRel(candidate)
@@ -172,6 +187,18 @@ for (const file of walk('packages/node-canvas/src/core')) {
       console.error(`Boundary violation in ${toPosixRel(file)}: forbidden DOM symbol matching ${re}`)
       failed = true
     }
+  }
+}
+
+// 2b. MCP 共享协议契约（供浏览器 Studio 与 Node MCP Server 共用）严禁引入 Node / DOM / 第三方依赖
+const mcpProtocolPath = path.resolve(ROOT, 'packages/mcp-server/src/protocol.ts')
+if (fs.existsSync(mcpProtocolPath)) {
+  const protoSpecs = collectSpecifiers(fs.readFileSync(mcpProtocolPath, 'utf8'))
+  if (protoSpecs.length > 0) {
+    console.error(
+      `Boundary violation in packages/mcp-server/src/protocol.ts: protocol must be zero-dependency, found imports: ${protoSpecs.join(', ')}`,
+    )
+    failed = true
   }
 }
 

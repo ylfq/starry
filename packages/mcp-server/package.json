@@ -1,0 +1,28 @@
+{
+  "name": "@starry/mcp-server",
+  "description": "繁星（Starry）Model Context Protocol (MCP) stdio 服务端与本地 Studio 实时桥接",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "starry-mcp": "./dist/index.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./protocol": "./src/protocol.ts"
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "ws": "^8.18.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.1"
+  }
+}

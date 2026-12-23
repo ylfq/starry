@@ -66,6 +66,20 @@ export function useSphereRotation(options: SphereRotationOptions) {
     if (notify) options.onChange(yaw.value, 'reset', pitch.value, zoom.value)
   }
 
+  /** 直接设定轨道姿态（供外部指令如 MCP 预览视角控制调用）。 */
+  function setPose(pose: { yaw?: number | undefined; pitch?: number | undefined; zoom?: number | undefined }): void {
+    drag = null
+    dragging.value = false
+    if (pose.yaw !== undefined && Number.isFinite(pose.yaw)) yaw.value = pose.yaw
+    if (pose.pitch !== undefined && Number.isFinite(pose.pitch)) {
+      pitch.value = clamp(pose.pitch, MIN_PITCH, MAX_PITCH)
+    }
+    if (pose.zoom !== undefined && Number.isFinite(pose.zoom)) {
+      zoom.value = clamp(pose.zoom, MIN_ZOOM, MAX_ZOOM)
+    }
+    options.onChange(yaw.value, 'reset', pitch.value, zoom.value)
+  }
+
   /** 按指定水平/俯仰增量旋转模型并通知外部。 */
   function nudge(deltaYaw: number, deltaPitch = 0): void {
     pullLiveYaw()
@@ -148,6 +162,7 @@ export function useSphereRotation(options: SphereRotationOptions) {
     zoom,
     dragging,
     reset,
+    setPose,
     nudge,
     startDrag,
     moveDrag,

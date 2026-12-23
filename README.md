@@ -105,7 +105,8 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `packages/type-solver` | `@starry/type-solver` | **零运行时依赖**（纯 TypeScript，不含 Vue / Three / WGSL） | [packages/type-solver/README.md](./packages/type-solver/README.md) |
 | `packages/node-canvas` | `@starry/node-canvas` | 仅对等依赖 `vue ^3.5`（`core/` **零 Vue、零 DOM 依赖**） | [packages/node-canvas/README.md](./packages/node-canvas/README.md) |
-| `apps/studio` | `@starry/studio` | 组合根应用，装配 Vue 3、Three.js WebGPU/TSL 与两个内核子包 | [apps/studio/README.md](./apps/studio/README.md) |
+| `packages/mcp-server` | `@starry/mcp-server` | Node.js stdio MCP 服务端与本地 Studio 实时桥接（`protocol.ts` 零依赖共享） | [packages/mcp-server/README.md](./packages/mcp-server/README.md) |
+| `apps/studio` | `@starry/studio` | 组合根应用，装配 Vue 3、Three.js WebGPU/TSL 与内核子包 | [apps/studio/README.md](./apps/studio/README.md) |
 
 ### Studio 大型业务与引擎模块（`apps/studio/src/`）
 
@@ -132,9 +133,10 @@ flowchart TB
 ## 构建与质量门禁
 
 ```sh
-pnpm check:boundaries   # 校验三包隔离、node-canvas/core 零 DOM、Studio 单向分层与全仓零循环依赖
-pnpm typecheck          # 全仓 TypeScript / Vue 复合工程类型检查（type-solver -> node-canvas -> studio）
-pnpm build              # 类型检查 + 生产打包输出至 apps/studio/dist
+pnpm check:boundaries   # 校验包隔离、node-canvas/core 零 DOM、Studio 单向分层与全仓零循环依赖
+pnpm typecheck          # 全仓 TypeScript / Vue 复合工程类型检查（type-solver -> node-canvas -> mcp-server -> studio）
+pnpm mcp:build          # 编译 MCP stdio 服务端产物至 packages/mcp-server/dist
+pnpm build              # 类型检查 + 编译 MCP 服务端 + 生产打包 Studio 输出至 apps/studio/dist
 pnpm preview            # 启动本地生产预览服务
 ```
 

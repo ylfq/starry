@@ -3,11 +3,23 @@
  * 复用全局共享 `GPUContext` 在多附件离屏 `RenderTarget({ count })` 中单次 Pass 写出全部活跃 MRT 通道并回读打包。
  */
 
-import { RenderTarget, RGBAFormat, UnsignedByteType, type Node } from 'three/webgpu'
+import { screenUV, sRGBTransferOETF, texture, toneMapping } from 'three/tsl'
+import {
+  HalfFloatType,
+  MeshBasicNodeMaterial,
+  NeutralToneMapping,
+  RenderTarget,
+  RGBAFormat,
+  UnsignedByteType,
+  type Node,
+} from 'three/webgpu'
 import {
   AGGREGATE_OUTPUT_KIND,
+  hasMaterialShaderAncestor,
   indexResolvedGraph,
+  isMaterialShaderKind,
   isOutputKind,
+  resolveThumbShapeFromIndex,
   withAggregateInterface,
   withScopedAggregates,
   type AggregateNodeDef,
@@ -22,9 +34,10 @@ import type { UniformStore } from '../core/UniformStore'
 import {
   makeExportMaterial,
   makeHardwareMrtBakeMaterial,
+  makeSurfaceMaterial,
   type MrtBakeTargetSpec,
 } from '../shading/MaterialFactory'
-import type { BakeChannel } from '../types'
+import type { BakeChannel, PreviewChannel, PreviewMode } from '../types'
 import { buildStoreZip } from './zipStore'
 
 /** 离屏纹理烘焙与导出配置项（目标节点、烘焙通道、纹理资产库、环境光强度与聚合上下文）。 */
@@ -63,6 +76,201 @@ async function encodePixelsToPngBlob(pixels: Uint8ClampedArray, width: number, h
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('无法生成 PNG 图像'))), 'image/png')
   })
+}
+
+async function encodeBlobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+/** 离屏预览截图参数（支持 3D PBR 视窗截图、2D 纹理烘焙及单节点可视化捕获）。 */
+export interface CapturePreviewOptions {
+  readonly source: '3d' | 'bake' | 'node'
+  readonly width: number
+  readonly height: number
+  readonly seconds: number
+  readonly mode?: PreviewMode | undefined
+  readonly channel?: PreviewChannel | BakeChannel | undefined
+  readonly nodeId?: string | undefined
+  readonly targetId?: string | undefined
+  readonly envIntensity?: number | undefined
+  readonly yaw?: number | undefined
+  readonly pitch?: number | undefined
+  readonly zoom?: number | undefined
+  readonly exposure?: number | undefined
+  readonly assets?: TextureAssetStore | undefined
+  readonly materialDefs?: MaterialDefinitions | undefined
+  readonly aggregates?: readonly AggregateNodeDef[] | undefined
+  readonly activeAggregate?: AggregateNodeDef | null | undefined
+  readonly aggregateOutputPort?: string | undefined
+}
+
+/** 离屏执行 WebGPU 渲染并回传无头 PNG Base64 图像（专供 MCP 视觉审查与调试使用，零影响当前实时画布）。 */
+export async function captureGraphPreviewPng(
+  ctx: GPUContext,
+  store: UniformStore,
+  resolvedGraph: Graph,
+  options: CapturePreviewOptions,
+): Promise<{ readonly base64: string; readonly width: number; readonly height: number }> {
+  const renderer = ctx.renderer
+  if (!renderer || ctx.status.value !== 'ready') {
+    throw new Error('WebGPU 渲染器未就绪，请等待工作室完成渲染器初始化')
+  }
+
+  const w = Math.max(128, Math.min(2048, Math.round(options.width)))
+  const h = Math.max(128, Math.min(2048, Math.round(options.height)))
+
+  if (options.source === 'bake') {
+    const bakeChannel: BakeChannel =
+      options.channel === 'mrt1' ||
+      options.channel === 'mrt2' ||
+      options.channel === 'mrt3' ||
+      options.channel === 'aggregate'
+        ? options.channel
+        : options.activeAggregate
+          ? 'aggregate'
+          : 'target0'
+    const pixels = await renderGraphPixels(ctx, store, resolvedGraph, w, h, options.seconds, undefined, {
+      targetId: options.targetId,
+      channel: bakeChannel,
+      assets: options.assets,
+      envIntensity: options.envIntensity,
+      materialDefs: options.materialDefs,
+      aggregates: options.aggregates,
+      activeAggregate: options.activeAggregate,
+      aggregateOutputPort: options.aggregateOutputPort,
+    })
+    const blob = await encodePixelsToPngBlob(pixels, w, h)
+    return { base64: await encodeBlobToBase64(blob), width: w, height: h }
+  }
+
+  const usedUniforms = new Set<string>()
+  const previewChannel: PreviewChannel =
+    options.channel === 'mrt1' ||
+    options.channel === 'mrt2' ||
+    options.channel === 'mrt3' ||
+    options.channel === 'quad'
+      ? options.channel
+      : 'target0'
+  const renderMode: PreviewMode = options.source === 'node' ? 'plane' : (options.mode ?? 'sphere')
+
+  const built = runWithExportAggregates(options.aggregates, options.activeAggregate, () => {
+    const idx = indexResolvedGraph(resolvedGraph)
+    if (options.source === 'node') {
+      const targetNode = options.nodeId ? idx.nodes.get(options.nodeId) : undefined
+      if (!targetNode) {
+        throw new Error(`节点图内找不到指定节点「${options.nodeId ?? ''}」`)
+      }
+      const thumbShape = resolveThumbShapeFromIndex(idx, targetNode.id)
+      const shadedThumb = Boolean(
+        isMaterialShaderKind(targetNode.kind) || hasMaterialShaderAncestor(idx, targetNode.id),
+      )
+      const surface = makeSurfaceMaterial(idx, targetNode, store, usedUniforms, {
+        sphere: false,
+        thumbnail: true,
+        thumbShape,
+        shadedThumb,
+        assets: options.assets,
+        envSampler: ctx.samplePmrem,
+        materialDefs: options.materialDefs,
+        activeAggregate: options.activeAggregate,
+      })
+      return { index: idx, surface }
+    }
+
+    const outNode = resolveExportTarget(resolvedGraph, options.targetId)
+    const surface = makeSurfaceMaterial(idx, outNode, store, usedUniforms, {
+      sphere: true,
+      channel: previewChannel,
+      assets: options.assets,
+      envSampler: ctx.samplePmrem,
+      materialDefs: options.materialDefs,
+      activeAggregate: options.activeAggregate,
+      aggregateOutputPort: options.aggregateOutputPort,
+    })
+    return { index: idx, surface }
+  })
+
+  const rtHdr = new RenderTarget(w, h, {
+    format: RGBAFormat,
+    type: HalfFloatType,
+    depthBuffer: true,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  })
+  const rtOut = new RenderTarget(w, h, {
+    format: RGBAFormat,
+    type: UnsignedByteType,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  })
+
+  const blitMat = new MeshBasicNodeMaterial()
+  blitMat.toneMapped = false
+  const sampledRgb = texture(rtHdr.texture, screenUV).rgb as Node<'vec3'>
+  const exposure = options.exposure ?? 1.0
+  const displayLinear = built.surface.material.toneMapped
+    ? (toneMapping(NeutralToneMapping, exposure, sampledRgb) as Node<'vec3'>)
+    : sampledRgb
+  blitMat.colorNode = (sRGBTransferOETF(displayLinear.max(0)) as Node<'vec3'>).clamp(0, 1)
+
+  const previousSeconds = store.seconds.value
+  let secondsRestored = false
+  try {
+    store.sync(resolvedGraph, built.index.nodes)
+    store.syncMaterialUniforms(options.materialDefs?.uniforms)
+    store.syncAggregateInputs(options.activeAggregate)
+    store.seconds.value = options.seconds
+    if (built.surface.sphere) {
+      built.surface.sphere.value = renderMode !== 'plane' ? 1 : 0
+    }
+
+    ctx.renderSurfaceToTarget(built.surface.material, rtHdr, w, h, renderMode, options.yaw ?? 0, {
+      pitch: options.pitch ?? 0.22,
+      zoom: options.zoom ?? 1,
+      exposure,
+      envIntensity: options.envIntensity ?? 1,
+      pbrScene: built.surface.pbrScene,
+    })
+    ctx.renderToTarget(blitMat, rtOut, 1)
+
+    store.seconds.value = previousSeconds
+    secondsRestored = true
+
+    const raw = await renderer.readRenderTargetPixelsAsync(rtOut, 0, 0, w, h)
+    const pixels = new Uint8ClampedArray(raw.buffer, raw.byteOffset, w * h * 4)
+    const blob = await encodePixelsToPngBlob(pixels, w, h)
+    return { base64: await encodeBlobToBase64(blob), width: w, height: h }
+  } finally {
+    if (!secondsRestored) store.seconds.value = previousSeconds
+    try {
+      rtHdr.dispose()
+    } catch {
+      /* 忽略设备丢失异常 */
+    }
+    try {
+      rtOut.dispose()
+    } catch {
+      /* 忽略设备丢失异常 */
+    }
+    try {
+      blitMat.dispose()
+    } catch {
+      /* 忽略材质释放异常 */
+    }
+    try {
+      built.surface.material.dispose()
+    } catch {
+      /* 忽略材质释放异常 */
+    }
+    store.release(usedUniforms)
+  }
 }
 
 /** 在指定聚合作用域下同步执行构建回调（修复导出独立自定义聚合节点时未绑定 `options.aggregates` 的潜在缺陷）。 */

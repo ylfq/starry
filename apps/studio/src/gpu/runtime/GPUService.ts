@@ -35,7 +35,12 @@ import {
 import { TextureAssetStore } from '../assets/TextureAssetStore'
 import { GPUContext } from '../core/GPUContext'
 import { UniformStore } from '../core/UniformStore'
-import { exportGraphPNG, exportMrtArchiveZip } from '../export/TextureExporter'
+import {
+  captureGraphPreviewPng,
+  exportGraphPNG,
+  exportMrtArchiveZip,
+  type CapturePreviewOptions,
+} from '../export/TextureExporter'
 import { ReadoutKernel } from '../readout/ReadoutKernel'
 import { emptyReadoutPlan, planGraphReadouts, type GraphReadoutPlan } from '../readout/ReadoutPlanner'
 import { makeSurfaceMaterial } from '../shading/MaterialFactory'
@@ -533,6 +538,62 @@ export class GPUService {
 
   detachThumbnail(nodeId: string, canvas?: HTMLCanvasElement): void {
     this.surfaces.detachThumbnail(nodeId, this.programs, canvas)
+  }
+
+  /** 返回当前主预览轨道相机视角快照（供 MCP 截图继承当前用户视角）。 */
+  getMainCameraSnapshot(): { readonly yaw: number; readonly pitch: number; readonly zoom: number } {
+    const main = this.surfaces.main
+    return {
+      yaw: main?.yaw ?? 0,
+      pitch: main?.pitch ?? 0.22,
+      zoom: main?.zoom ?? 1,
+    }
+  }
+
+  /** 离屏捕获当前着色器 3D 视窗、2D 烘焙纹理或指定中间节点的 PNG Base64 图像。 */
+  async capturePreviewPng(
+    options: Omit<
+      CapturePreviewOptions,
+      'assets' | 'materialDefs' | 'aggregates' | 'activeAggregate' | 'targetId'
+    > & {
+      readonly resolvedGraph?: Graph | undefined
+      readonly targetId?: string | undefined
+      readonly aggregatesOverride?: readonly AggregateNodeDef[] | undefined
+      readonly activeAggregateOverride?: AggregateNodeDef | null | undefined
+      readonly materialDefsOverride?:
+        | {
+            readonly uniforms?: readonly MaterialUniformDef[] | undefined
+            readonly attributes?: readonly MaterialAttributeDef[] | undefined
+          }
+        | undefined
+    },
+  ): Promise<{ readonly base64: string; readonly width: number; readonly height: number }> {
+    const graphToRender = options.resolvedGraph ?? this.graph
+    const cam = this.getMainCameraSnapshot()
+    const out = this.outputNode()
+    return captureGraphPreviewPng(this.ctx, this.store, graphToRender, {
+      source: options.source,
+      width: options.width,
+      height: options.height,
+      seconds: options.seconds,
+      mode: options.mode ?? this.surfaces.main?.mode ?? 'sphere',
+      channel: options.channel ?? this.previewChannel,
+      nodeId: options.nodeId,
+      targetId: options.targetId ?? out?.id,
+      envIntensity: options.envIntensity ?? this.envIntensity,
+      yaw: options.yaw ?? cam.yaw,
+      pitch: options.pitch ?? cam.pitch,
+      zoom: options.zoom ?? cam.zoom,
+      exposure: options.exposure ?? this.surfaces.main?.exposure ?? 1,
+      assets: this.assets,
+      materialDefs: options.materialDefsOverride ?? this.materialDefs,
+      aggregates: options.aggregatesOverride ?? this.aggregates,
+      activeAggregate:
+        options.activeAggregateOverride !== undefined
+          ? options.activeAggregateOverride
+          : this.currentActiveAggregate(),
+      aggregateOutputPort: options.aggregateOutputPort ?? (this.aggregateOutputPort || undefined),
+    })
   }
 
   /** 导出当前激活输出节点的结果为单张 PNG 文件下载。 */

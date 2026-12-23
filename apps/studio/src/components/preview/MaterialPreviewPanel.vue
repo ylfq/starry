@@ -237,6 +237,17 @@ function onAggregatePortChange(nextKey: string): void {
 function resetCamera(): void {
   texturePreviewRef.value?.resetView()
 }
+
+function setCamera(pose: {
+  yaw?: number | undefined
+  pitch?: number | undefined
+  zoom?: number | undefined
+  reset?: boolean | undefined
+}): void {
+  texturePreviewRef.value?.setView(pose)
+}
+
+defineExpose({ resetCamera, setCamera })
 </script>
 
 <template>

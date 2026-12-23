@@ -12,4 +12,9 @@ declare module 'vue' {
   }
 }
 
+declare global {
+  /** 由 Vite 在本地 dev 模式注入的 `@starry/mcp-server` 入口脚本路径（生产构建为空字符串）。 */
+  const __STARRY_MCP_ENTRY__: string
+}
+
 export {}

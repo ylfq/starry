@@ -7,9 +7,11 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "dev": "pnpm --filter @starry/studio dev",
+    "mcp:build": "pnpm --filter @starry/mcp-server build",
+    "mcp": "node packages/mcp-server/dist/index.js",
     "typecheck": "vue-tsc -b",
     "check:boundaries": "node scripts/check-boundaries.mjs",
-    "build": "pnpm typecheck && pnpm --filter @starry/studio build",
+    "build": "pnpm typecheck && pnpm --filter @starry/mcp-server build && pnpm --filter @starry/studio build",
     "preview": "pnpm --filter @starry/studio preview"
   },
   "devDependencies": {
