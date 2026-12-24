@@ -2,11 +2,14 @@
 /**
  * 画布工作区顶部精简工具条。
  * 负责左右侧栏折叠开关、聚合节点子图钻取面包屑导航、按需显示的编译/管线阶段提示、
- * 节点与连线计数以及撤销/重做控制。
+ * 节点与连线计数、星图切换以及撤销/重做控制。
  */
 
 import { useEditorContext } from '../../editor/state/editorContext'
 import Icon from '../common/Icon.vue'
+
+defineProps<{ galaxyActive: boolean }>()
+const emit = defineEmits<{ 'toggle-galaxy': [] }>()
 
 const { editor, shell, actions } = useEditorContext()
 </script>
@@ -92,6 +95,18 @@ const { editor, shell, actions } = useEditorContext()
 
     <div class="workspace-tools">
       <button
+        v-tip="{ text: galaxyActive ? '返回节点画布' : '查看星图', shortcut: 'G', placement: 'bottom' }"
+        type="button"
+        class="hud-action-btn galaxy-toggle"
+        aria-keyshortcuts="G"
+        :aria-pressed="galaxyActive"
+        @click="emit('toggle-galaxy')"
+      >
+        <Icon name="constellation" :size="15" />
+        星图
+      </button>
+      <span class="separator" />
+      <button
         v-tip="{ text: '撤销', shortcut: 'Ctrl+Z', placement: 'bottom' }"
         type="button"
         class="icon-button"
@@ -127,6 +142,11 @@ const { editor, shell, actions } = useEditorContext()
 </template>
 
 <style scoped>
+.galaxy-toggle[aria-pressed='true'] {
+  color: var(--accent-strong);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
 .agg-breadcrumb {
   display: inline-flex;
   align-items: center;

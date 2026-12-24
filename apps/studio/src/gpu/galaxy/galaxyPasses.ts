@@ -1,11 +1,10 @@
 /**
- * 星座星河四通道实例几何、材质装配与按需脏区缓冲更新模块。
+ * 星座星河五通道实例几何、材质装配与按需脏区缓冲更新模块。
  * - 修复启动期重复 TypedArray 分配；
- * - 将恒星静态几何/颜色属性（`StaticDrawUsage`）与交互状态（`aStarState`, `DynamicDrawUsage`）完全分离，
- *   悬停/选中时仅更新 1 条缓冲而非全部 5 条。
+ * - 恒星的几何与颜色属性保持静态，选中状态变化时仅更新 `aStarState` 缓冲。
  */
 
-import { attribute, float, positionGeometry, varying } from 'three/tsl'
+import { attribute, float, instanceIndex, positionGeometry, uniform, varying, vec3 } from 'three/tsl'
 import {
   AdditiveBlending,
   DoubleSide,
@@ -22,6 +21,11 @@ import {
 } from 'three/webgpu'
 import { BG_TILE_MIN_ZOOM, STAR_PALETTE, type GalaxyField } from './galaxyField'
 import {
+  STAR_TILE_SIZE,
+  STAR_TILE_ZOOM_POWER,
+  STARS_PER_TILE,
+  wgslDistantStar,
+  wgslDistantStarFrag,
   wgslDustFrag,
   wgslDustVertCol,
   wgslDustVertLocal,
@@ -39,7 +43,7 @@ import {
 
 const INITIAL_STAR_CAP = 256
 const INITIAL_LINE_CAP = 512
-const BG_DUST_COUNT = 420
+const BG_DUST_COUNT = 1600
 const MAX_FLOW_SPARKS = 120
 const MAX_DUST_CAP = BG_DUST_COUNT + MAX_FLOW_SPARKS
 /** 并发活跃的深空微流星实例槽位总数（由 WGSL 按时间周期哈希循环复用）。 */
@@ -96,16 +100,24 @@ function createAdditiveQuadMaterial(): MeshBasicNodeMaterial {
   return mat
 }
 
-/** 星河四通道共享的每帧全局 Uniform 集合（分辨率、累计秒数、视口偏移与缩放）。 */
+/** 星云与各实例通道共享的分辨率、时间、相机和星云主轴。 */
 export interface GalaxySharedUniforms {
   readonly uRes: UniformNode<'vec4', Vector4>
   readonly uTime: UniformNode<'float', number>
   readonly uView: UniformNode<'vec4', Vector4>
+  readonly uBand: UniformNode<'vec4', Vector4>
 }
 
-/** 封装星座星河四个 WebGPU 多实例渲染通道的几何缓冲与按需脏区上传。 */
+/** 封装星座星河五个 WebGPU 多实例渲染通道的几何缓冲与按需脏区上传。 */
 export class GalaxyRenderPasses {
   private readonly baseQuad: PlaneGeometry
+  private readonly uniforms: GalaxySharedUniforms
+
+  // Pass 0: 远景星群。实例序号即随机采样的输入，无需分配或上传星表。
+  private readonly distantColumns = uniform(1)
+  readonly distantGeo = new InstancedBufferGeometry()
+  readonly distantMat = createAdditiveQuadMaterial()
+  readonly distantMesh = new Mesh(this.distantGeo, this.distantMat)
 
   // Pass 1: 深空星空 + 微晶流沙
   private readonly dustPosBuf = new Float32Array(MAX_DUST_CAP * 4)
@@ -120,6 +132,7 @@ export class GalaxyRenderPasses {
   readonly dustMat: MeshBasicNodeMaterial
   readonly dustMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial>
   private lastDustField: GalaxyField | null = null
+  private readonly dustSeed = Math.floor(Math.random() * 0x100000000)
   private cachedDustCount = 0
 
   // Pass 2: 三维深空微流星
@@ -127,7 +140,7 @@ export class GalaxyRenderPasses {
   readonly meteorMat: MeshBasicNodeMaterial
   readonly meteorMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial>
 
-  // Pass 3: 恒定常态星轨
+  // Pass 3: 银蓝星轨
   private lineCap = 0
   private lineEndpointsBuf!: Float32Array
   private lineColABuf!: Float32Array
@@ -157,13 +170,29 @@ export class GalaxyRenderPasses {
   readonly starMat: MeshBasicNodeMaterial
   readonly starMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial>
   private lastStarField: GalaxyField | null = null
-  private lastHoveredId: string | null = null
   private lastSelectedKey = ''
   private cachedStarCount = 0
 
   constructor(baseQuad: PlaneGeometry, uniforms: GalaxySharedUniforms) {
     this.baseQuad = baseQuad
+    this.uniforms = uniforms
     const { uRes, uTime, uView } = uniforms
+
+    copyBaseQuad(baseQuad, this.distantGeo)
+    const point = wgslDistantStar({
+      index: instanceIndex,
+      columns: this.distantColumns,
+      seed: uniform(Math.floor(Math.random() * 0x1000000)),
+      resInfo: uRes,
+      viewVec: uView,
+    }) as unknown as Node<'vec4'>
+    const local = positionGeometry.xy.mul(3.2)
+    this.distantMat.positionNode = vec3(point.xy.add(local.mul(point.z)), -1.9)
+    this.distantMat.colorNode = wgslDistantStarFrag({
+      local: varying(vec3(local, point.w), 'vGalDistant'),
+    }) as unknown as Node<'vec3'>
+    this.distantMesh.frustumCulled = false
+    this.distantMesh.renderOrder = -1
 
     // 通道 1：深空星空与微晶流沙
     copyBaseQuad(baseQuad, this.dustGeo)
@@ -273,25 +302,22 @@ export class GalaxyRenderPasses {
     const aColorA = attribute('aColorA', 'vec4')
     const aColorB = attribute('aColorB', 'vec4')
     const aLineMeta = attribute('aLineMeta', 'vec4')
-    this.lineMat.positionNode = wgslLineVertPos({
-      quadPos: positionGeometry,
+    const lineParams = {
       endpoints: aEndpoints,
       lineCfg: aLineMeta,
       resInfo: uRes,
       viewVec: uView,
+    }
+    const lineCoord = wgslLineVertCoord({
+      ...lineParams,
+      quadPos: positionGeometry,
     })
-    const vLineCoord = varying(
-      wgslLineVertCoord({
-        quadPos: positionGeometry,
-        endpoints: aEndpoints,
-        lineCfg: aLineMeta,
-        resInfo: uRes,
-        viewVec: uView,
-      }),
-      'vGalLineCoord',
-    )
+    this.lineMat.positionNode = wgslLineVertPos({
+      ...lineParams,
+      coordVec: lineCoord,
+    })
     this.lineMat.colorNode = wgslLineFrag({
-      coordVec: vLineCoord,
+      coordVec: varying(lineCoord, 'vGalLineCoord'),
       colA: varying(aColorA, 'vGalLineColA'),
       colB: varying(aColorB, 'vGalLineColB'),
       lineCfg: varying(aLineMeta, 'vGalLineCfg'),
@@ -388,6 +414,7 @@ export class GalaxyRenderPasses {
     this.meteorMesh.visible = true
     this.lineMesh.visible = true
     this.starMesh.visible = true
+    this.distantGeo.instanceCount = 1
     this.dustGeo.instanceCount = 1
     this.meteorGeo.instanceCount = 1
     this.lineGeo.instanceCount = 1
@@ -400,12 +427,19 @@ export class GalaxyRenderPasses {
     this.lastStarField = null
   }
 
-  syncAll(field: GalaxyField, hoveredStarId: string | null, selectedIds: ReadonlySet<string>): void {
+  syncAll(field: GalaxyField, selectedIds: ReadonlySet<string>): void {
+    // 取三层中最小的分块跨度。两侧预留相邻星群跨界的空间，防止拖拽时星点突然出现。
+    const { x: width, y: height } = this.uniforms.uRes.value
+    const zoom = this.uniforms.uView.value.z
+    const span = STAR_TILE_SIZE * Math.min(1, (zoom * 5) ** STAR_TILE_ZOOM_POWER)
+    this.distantColumns.value = Math.ceil(width / span) + 3
+    this.distantGeo.instanceCount = this.distantColumns.value * (Math.ceil(height / span) + 3) * STARS_PER_TILE
+
     this.meteorGeo.instanceCount = METEOR_SLOT_COUNT
     this.meteorMesh.visible = true
     this.syncDust(field)
     this.syncLines(field)
-    this.syncStars(field, hoveredStarId, selectedIds)
+    this.syncStars(field, selectedIds)
   }
 
   private syncDust(field: GalaxyField): void {
@@ -415,7 +449,8 @@ export class GalaxyRenderPasses {
       return
     }
 
-    const rng = createMulberry32(0x9e3779b9 ^ (field.stars.length * 2654435761))
+    // 同一工作台内复用种子，增删节点时保留原有星群。
+    const rng = createMulberry32(this.dustSeed)
     let count = 0
     let prevU = 0.5
     let prevV = 0.5
@@ -425,7 +460,7 @@ export class GalaxyRenderPasses {
       let u: number
       let v: number
       let depthNorm: number
-      const isCompanion = i > 0 && rng() < 0.24
+      const isCompanion = i > 0 && rng() < 0.3
 
       if (isCompanion) {
         const ang = rng() * Math.PI * 2
@@ -442,32 +477,30 @@ export class GalaxyRenderPasses {
         prevDepthNorm = depthNorm
       }
 
-      const depthAlpha = 1.8 + 42.0 * Math.pow(depthNorm, 1.82)
+      const depthAlpha = 7 + 72 * Math.pow(depthNorm, 1.6)
       const sMin = BG_TILE_MIN_ZOOM / (1 + depthAlpha * BG_TILE_MIN_ZOOM)
       const refRho = (0.1 / (1 + depthAlpha * 0.1)) / sMin
       const maxRho = (0.16 / (1 + depthAlpha * 0.16)) / sMin
 
-      const magCurve = Math.pow(rng(), 2.45)
+      const magCurve = Math.pow(rng(), 5.2)
       const nearBias = 1 - depthNorm * 0.45
-      const isPrimarySkyStar = i % 10 < 3 || magCurve > 0.4
+      const isPrimarySkyStar = rng() < 0.3 || magCurve > 0.4
       const emergeSpan = Math.max(0.18, (maxRho - 1.0) * 0.82)
       const emergeRho = isPrimarySkyStar ? 0.78 : 1.01 + Math.pow(rng(), 1.15) * emergeSpan
 
-      const hasStarCross = magCurve > 0.28
-      const crossGain = hasStarCross ? Math.min(1, (magCurve - 0.28) * 1.45 + 0.25) : 0
-      const baseRad = (0.95 + magCurve * 2.45 + rng() * 0.36) * (0.8 + nearBias * 0.34)
-      const radiusPx = hasStarCross ? baseRad * 1.24 : baseRad
-      const amp = (0.052 + magCurve * 0.285 + rng() * 0.042) * (0.82 + nearBias * 0.38)
+      const crossGain = Math.max(0, (magCurve - 0.7) * 3.2)
+      const radiusPx = (0.74 + magCurve * 1.72 + rng() * 0.29) * (0.8 + nearBias * 0.28)
+      const amp = (0.072 + magCurve * 0.98 + rng() * 0.109) * (0.75 + nearBias * 0.32)
       const phase = rng() * Math.PI * 2
-      const twinkleFreq = 0.78 + Math.pow(rng(), 1.15) * 3.65
-      const twinkleDepth = 0.34 + rng() * 0.5
+      const twinkleFreq = 0.42 + Math.pow(rng(), 1.15) * 1.65
+      const twinkleDepth = 0.18 + rng() * 0.36
 
       const rangeScale = isCompanion ? 0.72 : 1.0
       const signX = rng() < 0.5 ? -1 : 1
       const signY = rng() < 0.5 ? -1 : 1
-      const rangeWx = signX * (55 + Math.pow(rng(), 0.85) * 185) * rangeScale
-      const rangeWy = signY * (55 + Math.pow(rng(), 0.85) * 185) * rangeScale
-      const wanderFreq = 0.38 + Math.pow(rng(), 1.1) * 0.74
+      const rangeWx = signX * (8 + rng() * 26) * rangeScale
+      const rangeWy = signY * (8 + rng() * 26) * rangeScale
+      const wanderFreq = 0.09 + rng() * 0.18
       const base = count * 4
 
       this.dustPosBuf[base] = u
@@ -538,7 +571,7 @@ export class GalaxyRenderPasses {
 
         const mag = Math.pow(rng(), 2.2)
         const driftWorld = 110 + rng() * 250
-        const sparkAlpha = -0.82 + Math.pow(rng(), 1.1) * 3.0
+        const sparkAlpha = -0.22 + Math.pow(rng(), 1.1) * 0.68
         const base = count * 4
 
         this.dustPosBuf[base] = wx
@@ -548,11 +581,11 @@ export class GalaxyRenderPasses {
 
         this.dustCfgBuf[base] = 2 + sparkAlpha
         this.dustCfgBuf[base + 1] = rng()
-        this.dustCfgBuf[base + 2] = 1.05 + mag * 1.75 + rng() * 0.3
+        this.dustCfgBuf[base + 2] = 0.7 + mag * 0.8 + rng() * 0.26
         this.dustCfgBuf[base + 3] = 1.4 + rng() * 2.8
 
-        this.dustExtraBuf[base] = 0.068 + mag * 0.22
-        this.dustExtraBuf[base + 1] = 0.075 + rng() * 0.135
+        this.dustExtraBuf[base] = 0.07 + mag * 0.18
+        this.dustExtraBuf[base + 1] = 0.04 + rng() * 0.055
         this.dustExtraBuf[base + 2] = 0.25 + rng() * 0.45
         this.dustExtraBuf[base + 3] = rng()
 
@@ -629,13 +662,11 @@ export class GalaxyRenderPasses {
     this.lastLineField = field
   }
 
-  private syncStars(field: GalaxyField, hoveredStarId: string | null, selectedIds: ReadonlySet<string>): void {
+  private syncStars(field: GalaxyField, selectedIds: ReadonlySet<string>): void {
     const stars = field.stars
     const fieldChanged = this.lastStarField !== field
     const selectedKey = serializeSelectedIds(selectedIds)
-    const stateChanged = this.lastHoveredId !== hoveredStarId || this.lastSelectedKey !== selectedKey
-
-    if (!fieldChanged && !stateChanged) {
+    if (!fieldChanged && this.lastSelectedKey === selectedKey) {
       this.starGeo.instanceCount = this.cachedStarCount
       this.starMesh.visible = this.cachedStarCount > 0
       return
@@ -650,7 +681,6 @@ export class GalaxyRenderPasses {
       const s = stars[i]!
       const base = i * 4
       const roleCode = s.role === 'output' ? 2 : s.role === 'input' ? 1 : 0
-      const interact = hoveredStarId === s.id ? 2 : selectedIds.has(s.id) ? 1 : 0
 
       if (fieldChanged) {
         const glow = PALETTE_GLOW[s.paletteIdx]!
@@ -673,7 +703,7 @@ export class GalaxyRenderPasses {
 
       this.starStateBuf[base] = s.magnitude
       this.starStateBuf[base + 1] = roleCode
-      this.starStateBuf[base + 2] = interact
+      this.starStateBuf[base + 2] = selectedIds.has(s.id) ? 1 : 0
       this.starStateBuf[base + 3] = s.phase
     }
 
@@ -689,12 +719,13 @@ export class GalaxyRenderPasses {
       this.starStateAttr.needsUpdate = true
     }
     this.lastStarField = field
-    this.lastHoveredId = hoveredStarId
     this.lastSelectedKey = selectedKey
   }
 
-  /** 释放四个多实例渲染通道的全部几何体与材质 GPU 资源。 */
+  /** 释放五个多实例渲染通道的全部几何体与材质 GPU 资源。 */
   dispose(): void {
+    this.distantGeo.dispose()
+    this.distantMat.dispose()
     this.dustGeo.dispose()
     this.meteorGeo.dispose()
     this.lineGeo.dispose()

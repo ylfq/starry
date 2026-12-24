@@ -20,34 +20,35 @@ import {
 } from '../../graph'
 import { portTypes } from '../../adapters/PortTypes'
 
-/** 触发从节点图直接过渡切换至星图的单一缩放阈值（低于 16% 直接触发整层平滑切换）。 */
+/** 节点画布缩小到该倍率以下时，自动进入星图。 */
 export const GALAXY_SWITCH_ZOOM = 0.16
-/** 退出星图切回节点图的微小回差阈值（16.5% 以上直接平滑切回节点图，防止临界点微抖闪烁）。 */
+/** 自动进入星图后，放大至该倍率时返回节点画布。回差避免在临界点反复切换。 */
 export const GALAXY_EXIT_ZOOM = 0.165
 /** 星河模式允许的最小缩放倍率（4%）。 */
 export const GALAXY_MIN_ZOOM = 0.04
-/** 恒星基准尺寸对应的参考缩放倍率（10% 缩放处为 1.0×）。 */
+/** 用于计算恒星投影尺寸的参考倍率。 */
 export const GALAXY_REF_ZOOM = 0.1
 /** 三维深空视锥无缝平铺基准缩放（略低于 `GALAXY_MIN_ZOOM`，确保任意缩放下周期边界恒在屏幕外）。 */
 export const BG_TILE_MIN_ZOOM = 0.036
 
-/** 天文星光调色板（高明度星光辉光与外晕色温）。 */
+/** 蓝白星光按端口类型区分内层色温和外晕。提示卡仍使用端口原色。 */
 export const STAR_PALETTE = [
-  { glow: '#5ee3f5', tint: '#38bdf8' }, // 0: 青蓝星（f32 / 标量）
-  { glow: '#5ce59a', tint: '#34d399' }, // 1: 翠星（vec2 / UV）
-  { glow: '#ffc766', tint: '#f59e0b' }, // 2: 暖金主星（vec3 / Color / Output）
-  { glow: '#ed84eb', tint: '#d946ef' }, // 3: 紫红星（vec4）
-  { glow: '#78b4ff', tint: '#3b82f6' }, // 4: 蓝巨星（int / ivec）
-  { glow: '#ebe064', tint: '#eab308' }, // 5: 柠金星（uint / uvec）
-  { glow: '#fc8d96', tint: '#f43f5e' }, // 6: 玫瑰星（bool / bvec）
-  { glow: '#be98ff', tint: '#8b5cf6' }, // 7: 紫罗兰星（mat）
-  { glow: '#b8d4ff', tint: '#60a5fa' }, // 8: 银白星
+  { glow: '#9ce9ff', tint: '#48bcff' }, // f32
+  { glow: '#b2fff6', tint: '#28d9e8' }, // vec2 / UV
+  { glow: '#d7edff', tint: '#508aff' }, // vec3 / Color / Output
+  { glow: '#e7dbff', tint: '#8d80ff' }, // vec4
+  { glow: '#a8ccff', tint: '#4874ff' }, // int / ivec
+  { glow: '#ddfff5', tint: '#62ddd4' }, // uint / uvec
+  { glow: '#ffdeef', tint: '#bb88fc' }, // bool / bvec
+  { glow: '#c9c4ff', tint: '#7861ff' }, // mat
+  { glow: '#ebf5ff', tint: '#87b8ff' },
 ] as const
 
-/** 计算恒星随视口缩放的次线性缩放系数（0.55 次幂衰减）。 */
+/** 远景收紧星芒以分开相邻节点，近景放缓增长以保留星轨的可见长度。 */
 export function computeStarZoomScale(zoom: number): number {
   const ratio = Math.max(0.02, zoom) / GALAXY_REF_ZOOM
-  return Math.max(0.52, Math.min(1.55, Math.pow(ratio, 0.55)))
+  // 远景按节点间距线性收紧，抑制密集星群的光晕叠加。近景只缓慢增大。
+  return Math.max(0.4, Math.min(1.8, ratio * 0.76, Math.pow(ratio, 0.34)))
 }
 
 /** 单颗严格对应真实节点的恒星描述。 */
@@ -81,11 +82,13 @@ export interface ConstellationLine {
   readonly jitter: number
 }
 
-/** 完整星座星河场景模型（仅含真实节点星、有向星座连线与输入->输出主轴方向角）。 */
+/** 星图的节点、去重连线、主轴方向和取景范围。 */
 export interface GalaxyField {
   readonly stars: readonly GalaxyStar[]
   readonly lines: readonly ConstellationLine[]
   readonly bandAngle: number
+  /** 以实际卡片中心计算的世界包围盒，供星河构图与快捷键取景共用。 */
+  readonly bounds: { readonly cx: number; readonly cy: number; readonly width: number; readonly height: number }
 }
 
 function hashString(str: string): number {
@@ -241,11 +244,19 @@ export function buildGalaxyField(
 
   let sumX = 0
   let sumY = 0
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
   for (let i = 0; i < n; i++) {
     const node: GNode = nodes[i]!
     const center = posById.get(node.id)!
     sumX += center.x
     sumY += center.y
+    minX = Math.min(minX, center.x)
+    minY = Math.min(minY, center.y)
+    maxX = Math.max(maxX, center.x)
+    maxY = Math.max(maxY, center.y)
 
     const degree = degreeById.get(node.id) ?? 0
     const def = definitionOf(node.kind)
@@ -275,7 +286,7 @@ export function buildGalaxyField(
       id: node.id,
       kind: node.kind,
       title: nodeLabel(node),
-      subtitle: nodeSubtitle(node),
+      subtitle: metaById.get(node.id)?.subtitle ?? nodeSubtitle(node),
       worldX: center.x,
       worldY: center.y,
       degree,
@@ -384,5 +395,8 @@ export function buildGalaxyField(
     bandAngle += Math.PI
   }
 
-  return { stars, lines, bandAngle }
+  const bounds = n
+    ? { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, width: maxX - minX, height: maxY - minY }
+    : { cx: 220, cy: 160, width: 0, height: 0 }
+  return { stars, lines, bandAngle, bounds }
 }

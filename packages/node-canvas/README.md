@@ -126,7 +126,7 @@ export const myAdapter: CanvasAdapter<MyNode> = {
 
 ### 3. `<GraphCanvas>` 暴露能力（`defineExpose`）
 
-- `fit(animate?)`：自适应缩放并居中整张节点图（计入卡片、展开预览区与实际 SVG 曲线包围盒）。
+- `fit(animate?)` 自适应缩放并居中整张节点图（计入卡片、展开预览区与实际 SVG 曲线包围盒）。显式调用此方法或点击工具栏的适应画布按钮时，组件会先发出 `fit` 事件，便于宿主关闭叠加视图。
 - `centerPoint()`：返回当前视口中心的世界坐标。
 - `previewPosition(node)`：返回指定节点上方预览框的世界坐标。
 - `isRectVisible(rect, margin?)`：判断世界坐标矩形是否处于当前可视区域内。

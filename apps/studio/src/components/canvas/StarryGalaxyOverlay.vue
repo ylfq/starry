@@ -2,17 +2,14 @@
 /**
  * 繁星（Starry）「星座星河」实时动态 WebGPU 叠加渲染层。
  *
- * 架构与美学设计：
- * - 零离线 CPU 贴图预烘焙，100% 由共享 `GPUContext`（WebGPU + 原生 WGSL）逐像素实时动态计算：
- *   1. 三维流体域扭曲（3D Domain-Warped FBM）旋臂星云、电离等离子激波丝缕、动态暗尘裂隙与深空视差微星尘；
- *   2. GPU 多实例高能等离子星座光轨与沿数据流向飞行的双向光子数据彗星；
- *   3. GPU 多实例韦伯级（JWST）光学衍射恒星、实时湍流日冕、光谱色散艾里环、局部星团电离气云与全息轨道锁定环；
- * - 严格保持「仅真实节点成星」的精确空间拓扑映射，支持悬停检视、单击选中节点与双击跃迁聚焦；
- * - 正常节点图编辑态（`progress <= 0.005`）完全休眠不运行帧循环。
+ * 共享 GPUContext 绘制程序化星云、视差星尘、有向连线和节点星。
+ * 仅真实节点可拾取，DOM 注记与 GPU 共用投影。退出过渡完成后停止绘制。
  */
 
 import type { NodeRenderMeta, Point } from '@starry/node-canvas'
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { layoutStarLabels } from '../../editor/canvas/galaxyLabels'
+import { watchDevicePixelRatio } from '../../editor/preview/useDevicePixelRatio'
 import {
   buildGalaxyField,
   computeStarZoomScale,
@@ -29,13 +26,15 @@ const props = defineProps<{
   bounds: { readonly width: number; readonly height: number }
   offset: Point
   zoom: number
-  /** 当前是否处于星图激活态（达到缩放阈值即直接激活，无分阶延迟）。 */
+  /** 通过快捷键或缩放请求进入星图。 */
   active: boolean
   /** 整层统一过渡不透明度进度（`0` = 节点编辑态，`1` = 星图态）。 */
   progress: number
   selected: string
   selectedIds: ReadonlySet<string>
 }>()
+
+const ready = defineModel<boolean>('ready', { required: true })
 
 const emit = defineEmits<{
   select: [id: string]
@@ -49,88 +48,32 @@ if (!injectedGpu) throw new Error('缺少 GPUService 上下文')
 const gpuRenderer = new GalaxyGpuRenderer(injectedGpu.ctx)
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
-const hoveredStarId = ref<string | null>(null)
+const atNativeResolution = ref(false)
+const pointer = shallowRef<Point | null>(null)
 
-const isVisible = computed(() => props.progress > 0.002)
-const isInteractive = computed(() => props.active)
+const isVisible = computed(() => props.active || props.progress > 0.002)
+const isInteractive = computed(() => props.active && ready.value)
 
-let cachedGraphRef: Graph | null = null
-let cachedFieldRef: GalaxyField | null = null
+// 编辑态惰性取值。快捷键取景、绘制、命中和注记共享同一组卡片中心。
+const scene = computed(() => buildGalaxyField(props.graph, props.metaById))
+const field = computed<GalaxyField | null>(() => isVisible.value ? scene.value : null)
 
-const field = computed<GalaxyField | null>(() => {
-  if (!isVisible.value) return null
-  if (cachedFieldRef && cachedGraphRef === props.graph) {
-    return cachedFieldRef
-  }
-  cachedGraphRef = props.graph
-  cachedFieldRef = buildGalaxyField(props.graph, props.metaById)
-  return cachedFieldRef
-})
-
-const hoveredStar = computed<GalaxyStar | null>(() => {
-  if (!hoveredStarId.value || !field.value) return null
-  return field.value.stars.find(s => s.id === hoveredStarId.value) ?? null
-})
-
-/** 悬停提示框实时跟随视口平移与缩放阻尼同步计算，绝不滞留旧屏幕坐标。 */
-const hoveredScreen = computed<Point>(() => {
-  const s = hoveredStar.value
-  if (!s) return { x: 0, y: 0 }
-  return {
-    x: s.worldX * props.zoom + props.offset.x,
-    y: s.worldY * props.zoom + props.offset.y,
-  }
-})
-
-interface AnchorLabelItem {
-  readonly id: string
-  readonly title: string
-  readonly x: number
-  readonly y: number
-  readonly side: -1 | 1
-  readonly role: 'input' | 'output' | 'normal'
-  readonly color: string
-}
-
-/** 关键锚点星（输入源星、输出终点主星）与当前选中星的清晰矢量文字注记（亚像素刚性跟随恒星）。 */
-const visibleLabels = computed<readonly AnchorLabelItem[]>(() => {
-  if (!field.value) return []
-  const w = props.bounds.width
-  const h = props.bounds.height
-  const ox = props.offset.x
-  const oy = props.offset.y
-  const z = props.zoom
-  const starScale = computeStarZoomScale(z)
-  const items: AnchorLabelItem[] = []
-
-  for (const s of field.value.stars) {
-    const isSelected = props.selectedIds.has(s.id)
-    if (s.role === 'normal' && !isSelected) continue
-    if (hoveredStarId.value === s.id) continue
-    const sx = s.worldX * z + ox
-    const sy = s.worldY * z + oy
-    if (sx < -140 || sx > w + 140 || sy < -48 || sy > h + 48) continue
-    const gap = (s.clearance + 7.5) * starScale + 3
-    items.push({
-      id: s.id,
-      title: s.title,
-      x: sx + s.labelSide * gap,
-      y: sy,
-      side: s.labelSide,
-      role: s.role,
-      color: s.colorHex,
-    })
-  }
-  return items
-})
+// Shift + 滚轮及阻尼平移时指针可以完全静止，命中结果仍随视口改变。
+const hoveredStar = computed(() => pointer.value ? hitTestStar(pointer.value.x, pointer.value.y) : null)
+const layout = computed(() => field.value ? layoutStarLabels(field.value, props, hoveredStar.value?.id ?? null) : null)
+const visibleLabels = computed(() => layout.value?.labels ?? [])
+const tooltipBox = computed(() => layout.value?.tooltip)
 
 // ── WebGPU 按需节流 rAF 调度与同帧 DOM 文字零延迟锁步同步 ──
 const GALAXY_IDLE_INTERVAL_MS = 1000 / 30 - 1
 const GALAXY_ACTIVE_INTERVAL_MS = 1000 / 60 - 1
-/** WebGPURenderer 已启用硬件 4x MSAA，在高分屏上保留至多 2x DPR 并将总物理像素预算控制在 2.2M 以内。 */
-const GALAXY_MAX_PIXELS = 2_200_000
+/** 优先为高分屏保留细线和星芒。持续掉帧时，本次星图退回较低的像素预算。 */
+const GALAXY_MAX_PIXELS = 5_400_000
+const GALAXY_LOW_PIXELS = 2_200_000
 
 let rafId = 0
+let pixelBudget = GALAXY_MAX_PIXELS
+let slowFrames = 0
 let reducedMotion = false
 let pageHidden = false
 let lastDrawMs = 0
@@ -142,12 +85,18 @@ let lastDrawnW = Number.NaN
 let lastDrawnH = Number.NaN
 
 function drawFrame(nowMs: number): void {
-  const p = props.progress
   const data = field.value
-  if (p <= 0.002 || !data || !canvasEl.value) return
+  if (!data || !canvasEl.value) return
 
   const w = Math.max(1, props.bounds.width)
   const h = Math.max(1, props.bounds.height)
+  const nativeDpr = window.devicePixelRatio || 1
+  const targetDpr = Math.min(2, nativeDpr)
+  // 避开首帧编译和按需绘制产生的间隔。保持单向降档，避免频繁重建渲染目标。
+  const highRes = w * h * targetDpr ** 2 > GALAXY_LOW_PIXELS
+  const slow = highRes && isInteractive.value && !reducedMotion && nowMs - lastDrawMs > 45
+  slowFrames = slow ? slowFrames + 1 : 0
+  if (slowFrames === 8) pixelBudget = GALAXY_LOW_PIXELS
   lastDrawMs = nowMs
   lastDrawnOx = props.offset.x
   lastDrawnOy = props.offset.y
@@ -155,13 +104,12 @@ function drawFrame(nowMs: number): void {
   lastDrawnW = w
   lastDrawnH = h
 
-  // 在 2.2M 物理像素预算内尽量保持原生 HiDPI（至多 2x），并把真实 dpr 传入着色器用于物理像素核预滤波
-  const area = w * h
-  const nativeDpr = Math.min(2, window.devicePixelRatio || 1)
-  const maxDprForBudget = Math.sqrt(GALAXY_MAX_PIXELS / Math.max(1, area))
-  const dpr = Math.max(0.75, Math.min(nativeDpr, maxDprForBudget))
+  const maxDprForBudget = Math.sqrt(pixelBudget / (w * h))
+  const dpr = Math.max(0.75, Math.min(targetDpr, maxDprForBudget))
+  // 着色器已按物理像素做抗锯齿。原生分辨率下避免分数布局导致浏览器再次平滑星点。
+  atNativeResolution.value = dpr === nativeDpr
   gpuRenderer.setCanvas(canvasEl.value)
-  gpuRenderer.render(
+  const drawn = gpuRenderer.render(
     {
       field: data,
       width: w,
@@ -170,7 +118,6 @@ function drawFrame(nowMs: number): void {
       offset: props.offset,
       zoom: props.zoom,
       timeSec: reducedMotion ? 2.4 : nowMs * 0.001,
-      hoveredStarId: hoveredStarId.value,
       selectedIds: props.selectedIds,
     },
     () => {
@@ -179,6 +126,7 @@ function drawFrame(nowMs: number): void {
       if (isVisible.value && !pageHidden) scheduleLoop()
     },
   )
+  if (drawn && !ready.value) ready.value = true
 }
 
 function stopLoop(): void {
@@ -221,7 +169,7 @@ function hitTestStar(localX: number, localY: number): GalaxyStar | null {
   const ox = props.offset.x
   const oy = props.offset.y
   const z = props.zoom
-  const hitR = Math.max(15, 23 * computeStarZoomScale(z))
+  const hitR = Math.max(13, 16 * computeStarZoomScale(z))
   let best: GalaxyStar | null = null
   let bestDist2 = hitR * hitR
   for (let i = 0; i < data.stars.length; i++) {
@@ -239,26 +187,14 @@ function hitTestStar(localX: number, localY: number): GalaxyStar | null {
   return best
 }
 
-let lastPtrX = -9999
-let lastPtrY = -9999
-
 function handleSurfacePointerMove(localPt: Point): void {
-  if (!isInteractive.value) {
-    if (hoveredStarId.value) hoveredStarId.value = null
-    return
-  }
-  if (Math.abs(localPt.x - lastPtrX) + Math.abs(localPt.y - lastPtrY) < 1.5) return
-  lastPtrX = localPt.x
-  lastPtrY = localPt.y
-  const hit = hitTestStar(localPt.x, localPt.y)
-  if ((hit?.id ?? null) === hoveredStarId.value) return
-  hoveredStarId.value = hit?.id ?? null
+  const last = pointer.value
+  if (last && Math.abs(localPt.x - last.x) + Math.abs(localPt.y - last.y) < 1.5) return
+  pointer.value = localPt
 }
 
 function handleSurfacePointerLeave(): void {
-  lastPtrX = -9999
-  lastPtrY = -9999
-  hoveredStarId.value = null
+  pointer.value = null
 }
 
 function handleSurfaceClick(localPt: Point): boolean {
@@ -287,6 +223,7 @@ function handleSurfaceDblClick(localPt: Point): boolean {
 }
 
 defineExpose({
+  getFieldBounds: () => scene.value.bounds,
   handleSurfacePointerMove,
   handleSurfacePointerLeave,
   handleSurfaceClick,
@@ -298,9 +235,13 @@ watch(canvasEl, el => {
   if (el && isVisible.value) scheduleLoop()
 })
 
+watch([() => props.bounds, isInteractive], handleSurfacePointerLeave)
+
 watch(isVisible, visible => {
   if (!visible) {
-    hoveredStarId.value = null
+    ready.value = false
+    pixelBudget = GALAXY_MAX_PIXELS
+    slowFrames = 0
     stopLoop()
     gpuRenderer.setCanvas(null)
     return
@@ -310,12 +251,10 @@ watch(isVisible, visible => {
 
 watch(
   [
-    () => props.progress,
     () => props.offset,
     () => props.zoom,
     () => props.bounds,
     field,
-    hoveredStarId,
     () => props.selectedIds,
     () => injectedGpu.ctx.status.value,
   ],
@@ -331,10 +270,11 @@ watch(
     if (viewOutOfSync && !pageHidden) {
       const now = performance.now()
       lastViewportMutationMs = now
+      if (reducedMotion) stopLoop()
       drawFrame(now)
+      return
     }
-    if (reducedMotion) scheduleLoop()
-    else if (!rafId && !pageHidden) scheduleLoop()
+    if (reducedMotion || !rafId) scheduleLoop()
   },
   { flush: 'post' },
 )
@@ -346,12 +286,15 @@ function onVisibilityChange(): void {
 }
 
 let motionQuery: MediaQueryList | null = null
+let stopWatchDpr: (() => void) | undefined
 function onMotionChange(e: MediaQueryListEvent): void {
   reducedMotion = e.matches
   if (isVisible.value) scheduleLoop()
 }
 
 onMounted(() => {
+  pageHidden = document.hidden
+  stopWatchDpr = watchDevicePixelRatio(scheduleLoop)
   motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null
   reducedMotion = motionQuery?.matches ?? false
   motionQuery?.addEventListener('change', onMotionChange)
@@ -361,6 +304,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopLoop()
+  stopWatchDpr?.()
   gpuRenderer.dispose()
   motionQuery?.removeEventListener('change', onMotionChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -374,28 +318,34 @@ onBeforeUnmount(() => {
     :style="{ opacity: progress }"
     aria-hidden="true"
   >
-    <canvas ref="canvasEl" class="starry-galaxy-canvas" />
+    <canvas
+      ref="canvasEl"
+      class="starry-galaxy-canvas"
+      :style="{ imageRendering: atNativeResolution ? 'pixelated' : 'auto' }"
+    />
 
     <div v-if="visibleLabels.length > 0" class="star-anchor-labels">
       <span
         v-for="lbl in visibleLabels"
-        :key="lbl.id"
+        :key="lbl.star.id"
         class="star-anchor-label"
-        :class="lbl.role"
+        :class="[lbl.star.role, { selected: lbl.selected }]"
         :style="{
-          transform: `translate3d(${lbl.x}px, ${lbl.y}px, 0) translate(${lbl.side < 0 ? '-100%' : '0'}, -50%)`,
-          '--lbl-tint': lbl.color,
+          transform: `translate3d(${lbl.x}px, ${lbl.y}px, 0)`,
+          width: lbl.width + 'px',
+          '--lbl-tint': lbl.star.colorHex,
         }"
       >
-        {{ lbl.title }}
+        {{ lbl.star.title }}
       </span>
     </div>
 
     <div
-      v-if="hoveredStar && isInteractive"
+      v-if="hoveredStar && tooltipBox"
       class="star-tooltip"
       :style="{
-        transform: `translate3d(${Math.min(Math.max(12, bounds.width - 224), Math.max(12, hoveredScreen.x + 18))}px, ${Math.max(12, hoveredScreen.y - 52)}px, 0)`,
+        transform: `translate3d(${tooltipBox.x}px, ${tooltipBox.y}px, 0)`,
+        width: tooltipBox.width + 'px',
         '--star-color': hoveredStar.colorHex,
       }"
     >
@@ -441,17 +391,26 @@ onBeforeUnmount(() => {
   left: 0;
   top: 0;
   will-change: transform;
-  font-size: 10.5px;
-  font-weight: 560;
-  letter-spacing: 0.03em;
-  color: color-mix(in srgb, var(--lbl-tint) 38%, #eaf5ff);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: 0.045em;
+  text-align: center;
+  color: color-mix(in srgb, var(--lbl-tint) 7%, #deedff);
   text-shadow:
-    0 1px 4px rgba(3, 6, 14, 0.95),
-    0 0 10px rgba(3, 6, 14, 0.9);
+    0 1px 2px #000b25,
+    0 0 4px #001333,
+    0 0 9px #000e2b;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .star-anchor-label.output {
-  color: #ffe8bd;
+  color: #eaf6ff;
+}
+.star-anchor-label.selected {
+  color: #fff;
+  font-weight: 650;
 }
 .star-tooltip {
   position: absolute;
@@ -465,9 +424,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: stretch;
   gap: 9px;
-  min-width: 152px;
-  padding: 8px 11px 8px 9px;
-  border-radius: 7px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 9px;
   background: linear-gradient(180deg, rgba(13, 20, 34, 0.97) 0%, rgba(8, 13, 23, 0.97) 100%);
   border: 1px solid color-mix(in srgb, var(--star-color) 32%, rgba(148, 174, 214, 0.22));
   box-shadow:
@@ -501,6 +459,9 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 .star-tooltip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 620;
   line-height: 1.25;
@@ -527,9 +488,11 @@ onBeforeUnmount(() => {
   color: color-mix(in srgb, var(--star-color) 36%, #ffffff);
 }
 .star-tooltip-sub {
-  font: 10.5px/1.35 var(--canvas-mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 11px/1.35 var(--canvas-mono, monospace);
   letter-spacing: 0.01em;
-  color: #8ca4c2;
+  color: #adc1dc;
 }
 @keyframes star-tip-in {
   from {

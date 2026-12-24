@@ -44,7 +44,7 @@ export function useGpuGraphSync({
   watch(
     [availableAggregates, activeAggregateId, registryTick],
     ([aggs, activeId]) => {
-      gpu.setAggregates(aggs, activeId)
+      gpu.setAggregates(aggs, activeId, resolved.value)
     },
     { immediate: true, deep: true },
   )

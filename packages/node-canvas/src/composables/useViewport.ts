@@ -268,7 +268,8 @@ export function useViewport<TNode extends BaseGraphNode>(
     const endOffsetResidualY = targetOffset.y - (height / 2 - focusWorld.y * clampedZoom)
 
     const step = (now: number) => {
-      const rawT = Math.min(1, (now - startTime) / durationMs)
+      // 同一刷新周期中，rAF 时间戳可能早于事件处理时的 performance.now()。
+      const rawT = Math.max(0, Math.min(1, (now - startTime) / durationMs))
       const t = 1 - Math.pow(1 - rawT, 3)
       const curZoom = rawT >= 1 ? clampedZoom : Math.exp(logStart + (logEnd - logStart) * t)
       const cx = startCenter.x + (focusWorld.x - startCenter.x) * t

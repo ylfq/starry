@@ -52,8 +52,8 @@ flowchart LR
 | **`src/math/`** | 3 | 19 种 WGSL 数学类型编码、维度/通道查询、分量校验与偏好距离 | [src/math/README.md](./src/math/README.md) |
 | **`src/adapters/`** | 5 | WGSL 类型规则适配、画布渲染适配、19 色端口表、端口语义说明与拖放载荷 | [src/adapters/README.md](./src/adapters/README.md) |
 | **`src/graph/`** | 101 | 节点图模型、全图推断、按需单态化、`NodeTaxonomy` 单一真源、材质级定义、自定义聚合子图、多后端编译抽象与 168 个内建节点 | [src/graph/README.md](./src/graph/README.md) |
-| **`src/gpu/`** | 36 | 单设备共享 WebGPU 服务、Three.js BSDF 光学原语移植、GPU 标量读数、案例多卡渲染、硬件单遍 MRT 烘焙、原生 TSL 代码导出与四通道星河引擎 | [src/gpu/README.md](./src/gpu/README.md) |
-| **`src/editor/`** | 33 | 发布版 `'0.1.0'` 文档编解码与严格校验、按业务拆分的命令切片、`editorContextKey` 强类型注入、自适应 SSAA 预览与缩略图调度 | [src/editor/README.md](./src/editor/README.md) |
+| **`src/gpu/`** | 37 | 单设备共享 WebGPU 服务、Three.js BSDF 光学原语移植、GPU 标量读数、案例多卡渲染、硬件单遍 MRT 烘焙、原生 TSL 代码导出与星图渲染 | [src/gpu/README.md](./src/gpu/README.md) |
+| **`src/editor/`** | 38 | 发布版 `'0.1.0'` 文档编解码与严格校验、按业务拆分的命令切片、`editorContextKey` 强类型注入、自适应 SSAA 预览、缩略图调度与星图标签布局 | [src/editor/README.md](./src/editor/README.md) |
 | **`src/components/`** + **`src/styles/`** | 31 + 4 | 7 大业务分组组件（通用控件纯 `props/emits`，业务面板接入 `editorContext`）与 4 层有序全局样式表 | [src/components/README.md](./src/components/README.md) |
 | **`src/showcase/`** | 6 | 15 个涵盖 PBR/MRT/流体/光学/自定义节点模板的实时案例与 `GraphBuilder` 声明式构图器 | [src/showcase/README.md](./src/showcase/README.md) |
 | **`src/utils/`** | 1 | 跨层纯浏览器工具（`download.ts`：文本/二进制文件下载与安全文件名清洗） | — |

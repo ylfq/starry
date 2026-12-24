@@ -3,7 +3,7 @@
  * 繁星（Starry）画布装配组件。
  * 基于通用的 `@starry/node-canvas` `<GraphCanvas>`，载入 `wgslCanvasAdapter` 领域规则，
  * 并通过具名插槽挂接 WebGPU 缩略图预览、WGSL 节点图标、公式/标量实时读数、内联参数控件
- * 以及低缩放无缝过渡的「星河」彩蛋视界。
+ * 以及根据画布缩放或手动切换的星图总览。
  */
 
 import {
@@ -17,7 +17,7 @@ import { computed, ref } from 'vue'
 import { createWgslCanvasAdapter, wgslNodeWidth } from '../../adapters/wgslCanvasAdapter'
 import { useGalaxyTransition } from '../../editor/canvas/useGalaxyTransition'
 import { resolveDrivenParam, type DrivenParamState } from '../../editor/inspector/DrivenValues'
-import { GALAXY_MIN_ZOOM } from '../../gpu/galaxy/galaxyField'
+import { GALAXY_MIN_ZOOM, type GalaxyField } from '../../gpu/galaxy/galaxyField'
 import { useGPUThumbnails } from '../../editor/preview/useGPUThumbnails'
 import type { ConnectOutcome } from '../../editor/state/useGraphEditor'
 import {
@@ -85,8 +85,16 @@ const viewportZoom = ref(1)
 
 // ==================== 星河视图过渡、节点索引与 WGSL 画布适配 ====================
 
-const { isGalaxyMode, galaxyProgress, worldOpacity, isGalaxyInteractive, thumbnailsSuspended } =
-  useGalaxyTransition(viewportZoom)
+const {
+  isGalaxyMode,
+  galaxyReady,
+  galaxyProgress,
+  worldOpacity,
+  isGalaxyInteractive,
+  thumbnailsSuspended,
+  enterOverview,
+  leaveGalaxy,
+} = useGalaxyTransition(viewportZoom)
 
 const nodesById = computed(() => new Map(props.graph.nodes.map(node => [node.id, node])))
 const graphIndex = computed(() => indexResolvedGraph(props.graph))
@@ -152,10 +160,34 @@ const { readouts, portReadouts, readoutNodes, spatialNodes, compilingNodes, bind
   },
 )
 
-function onViewportChange(state: { bounds: { width: number; height: number }; offset: Point; zoom: number }): void {
+type CanvasSize = { width: number; height: number }
+
+function overviewZoom(box: GalaxyField['bounds'], size: CanvasSize): number {
+  // 两端通常带有输入和输出标签。为它们预留空间，宽屏上让星座充分展开。
+  const margin = Math.min(size.width * 0.17, Math.max(116, size.width * 0.115))
+  const fitWidth = (size.width - 2 * margin) / Math.max(1, box.width)
+  const fitHeight = (size.height * 0.68) / Math.max(1, box.height)
+  return Math.max(GALAXY_MIN_ZOOM, Math.min(0.8, fitWidth, fitHeight))
+}
+
+function onViewportChange(state: { bounds: CanvasSize; offset: Point; zoom: number }): void {
+  const previous = viewportBounds.value
   viewportBounds.value = state.bounds
   viewportOffset.value = state.offset
   viewportZoom.value = state.zoom
+
+  // 折叠面板或改变窗口尺寸时，整图继续适应窗口，手动漫游则保留当前观察中心和倍率。
+  if (!isGalaxyMode.value || (state.bounds.width === previous.width && state.bounds.height === previous.height)) return
+  const box = galaxyRef.value?.getFieldBounds()
+  if (!box) return
+  const x = (previous.width / 2 - state.offset.x) / state.zoom
+  const y = (previous.height / 2 - state.offset.y) / state.zoom
+  const centered = Math.hypot(x - box.cx, y - box.cy) * state.zoom < 0.5
+  if (centered && Math.abs(state.zoom - overviewZoom(box, previous)) < 0.0001) {
+    showOverview(box, 0)
+  } else {
+    coreCanvas.value?.focusPoint({ x, y }, state.zoom, 0)
+  }
 }
 
 function drivenStateOf(
@@ -190,8 +222,8 @@ function onHostPointerDown(event: PointerEvent): void {
 
 function onHostPointerMove(event: PointerEvent): void {
   if (!isGalaxyInteractive.value) return
-  // 拖拽平移画布期间抑制恒星悬停命中，避免指针扫过星体时触发外环/缩放瞬闪与浮窗跳动
-  if (event.buttons !== 0) {
+  // 平移或操作画布工具时隐藏星点提示。
+  if (event.buttons !== 0 || (event.target instanceof Element && event.target.closest('.canvas-tools'))) {
     galaxyRef.value?.handleSurfacePointerLeave()
     return
   }
@@ -235,37 +267,31 @@ function onHostDblClick(event: MouseEvent): void {
 }
 
 function focusStar(worldPt: Point): void {
+  leaveGalaxy()
   coreCanvas.value?.focusPoint(worldPt, 0.92, 240)
 }
 
-function exitGalaxy(): void {
-  coreCanvas.value?.fit(true)
+function showOverview(box: GalaxyField['bounds'], duration: number): void {
+  const zoom = overviewZoom(box, viewportBounds.value)
+  enterOverview(zoom)
+  coreCanvas.value?.focusPoint({ x: box.cx, y: box.cy }, zoom, duration)
 }
 
 function toggleGalaxy(): void {
-  if (isGalaxyInteractive.value) {
-    exitGalaxy()
+  if (isGalaxyMode.value) {
+    coreCanvas.value?.fit(true)
     return
   }
-  const nodes = props.graph.nodes
-  let cx = 220
-  let cy = 160
-  if (nodes.length > 0) {
-    let sx = 0
-    let sy = 0
-    for (const n of nodes) {
-      sx += n.x + wgslNodeWidth(n.kind) * 0.5
-      sy += n.y + 70
-    }
-    cx = sx / nodes.length
-    cy = sy / nodes.length
-  }
-  coreCanvas.value?.focusPoint({ x: cx, y: cy }, 0.095, 250)
+  const box = galaxyRef.value?.getFieldBounds()
+  const { width, height } = viewportBounds.value
+  if (!box || !width || !height) return
+  showOverview(box, 300)
 }
 
 defineExpose({
   fit: (animate = false) => coreCanvas.value?.fit(animate),
   centerPoint: () => coreCanvas.value?.centerPoint() ?? { x: 220, y: 160 },
+  isGalaxyMode,
   toggleGalaxy,
 })
 </script>
@@ -301,6 +327,7 @@ defineExpose({
       @add="emit('add')"
       @drop-node="onDropNode"
       @viewport-change="onViewportChange"
+      @fit="leaveGalaxy"
     >
       <template #node-preview="{ node, position, size, moving, beginDrag }">
         <div
@@ -374,6 +401,7 @@ defineExpose({
       <template #overlay="{ bounds, offset, zoom, metaById }">
         <StarryGalaxyOverlay
           ref="galaxyRef"
+          v-model:ready="galaxyReady"
           :graph="graph"
           :meta-by-id="metaById"
           :bounds="bounds"
@@ -386,7 +414,7 @@ defineExpose({
           @select="emit('select', $event)"
           @clear-selection="emit('select-many', [])"
           @focus-star="focusStar"
-          @exit-galaxy="exitGalaxy"
+          @exit-galaxy="coreCanvas?.fit(true)"
         />
       </template>
     </CoreGraphCanvas>
@@ -399,6 +427,9 @@ defineExpose({
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+.studio-canvas-host :deep(.graph-surface:has(.star-tooltip):not(.dragging)) {
+  cursor: pointer;
 }
 .scalar-value {
   font: 10px/1.4 var(--canvas-mono);

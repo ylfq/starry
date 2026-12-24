@@ -48,5 +48,5 @@
 | `inspector/` | `DrivenValues.ts`（解析被上游连线驱动端口的实时 GPU 读数与十六进制色块展示）、`VectorControlModel.ts`（向量/矩阵分量拖拽控件元数据与步长模型）。 |
 | `library/` | `NodeSearchIndex.ts`（启动期一次性构建 168 节点中英文名/签名/运算符符号检索语料，支持精确运算符优先匹配与按着色器/聚合模式过滤）。 |
 | `showcase/` | `useShowcaseCoverModes.ts`（案例库全局与单卡封面几何覆盖状态及 `localStorage` 持久化）、`useShowcaseGrid.ts`（`IntersectionObserver` 可见性裁剪与案例网格渲染尺寸自适应）。 |
-| `canvas/` | `useGalaxyTransition.ts`（根据画布缩放倍率与手动 `G` 键平滑计算星河过渡进度、世界层不透明度及缩略图挂起开关）。 |
+| `canvas/` | `useGalaxyTransition.ts` 管理星图切换、首帧淡入与缩略图挂起，`galaxyLabels.ts` 在屏幕空间为节点名称选择位置，避开星体、其他标签与工具栏。 |
 | `utils/` | `ui.ts`（`axisLabel`、`blurOnEnter`）、`color.ts`（`rgbToHex`、`rgbLanesToHex`）、`imageAssetLoader.ts`（本地图片文件校验、解码尺寸提取与 `TextureAssetRecord` 封装）。 |

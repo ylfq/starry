@@ -281,13 +281,21 @@ export class GPUService {
     return changedNodeIds
   }
 
-  setAggregates(aggregates: readonly AggregateNodeDef[] | undefined, activeAggregateId: string | null): void {
+  setAggregates(
+    aggregates: readonly AggregateNodeDef[] | undefined,
+    activeAggregateId: string | null,
+    nextGraph: Graph = this.graph,
+  ): void {
     this.aggregates = (aggregates ?? []).map(cloneAggregateDef)
     const activeChanged = this.activeAggregateId !== activeAggregateId
     this.activeAggregateId = activeAggregateId
-    let shouldWake = this.markAffectedDirty(this.syncAggregateNodes(), true)
-
     const nextStamp = `${activeAggregateId ?? ''}|${aggregateDefsStructuralStamp(this.aggregates, activeAggregateId)}`
+    // 切换项目时，旧图的自定义节点可能已注销。由紧随其后的 setGraph 用新图同步输入和读数。
+    if (nextGraph !== this.graph) {
+      this.aggregatesStamp = nextStamp
+      return
+    }
+    let shouldWake = this.markAffectedDirty(this.syncAggregateNodes(), true)
     if (nextStamp !== this.aggregatesStamp || activeChanged) {
       this.aggregatesStamp = nextStamp
       this.rebuildReadoutPlan()

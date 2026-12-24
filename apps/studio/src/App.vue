@@ -661,7 +661,10 @@ onMounted(() => {
       <NodeLibrary ref="library" />
 
       <section class="workspace">
-        <WorkspaceHeader />
+        <WorkspaceHeader
+          :galaxy-active="viewport?.isGalaxyMode ?? false"
+          @toggle-galaxy="viewport?.toggleGalaxy()"
+        />
 
         <div class="canvas-wrap">
           <GraphCanvas

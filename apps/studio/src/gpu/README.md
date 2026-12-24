@@ -67,10 +67,11 @@
 | `tsl/TslMaterialEmitters.ts` | 输出原生 `MeshPhysicalNodeMaterial` / `MeshStandardNodeMaterial` 属性赋值、可组合多材质/MRT 节点装配与独立聚合函数导出体。 |
 | `tsl/TslVertexEmitter.ts` | 拼装顶点置换、自定义法线与裁剪空间顶点输出阶段代码。 |
 
-### 8. `galaxy/` —— 四通道 WebGPU 星座星河宏观视界引擎
+### 8. `galaxy/` —— WebGPU 星图渲染
 | 文件 | 职责 |
 | :--- | :--- |
-| `galaxyField.ts` | 将节点图拓扑映射为星体位置、色系、亮度等级、有向星轨连线与空间视差星尘场数据。 |
-| `galaxyShaders.ts` | 四通道原生 WGSL 着色核：Pass 1 动态透视深空星尘与微晶流沙、Pass 2 周期哈希三维微流星、Pass 3 常态星轨与单向流光彗星、Pass 4 光学衍射恒星与锚点微环。 |
-| `galaxyPasses.ts` | 四通道 `InstancedBufferGeometry` 装配、倍增扩容与脏区上传；将恒星静态几何/颜色（`StaticDrawUsage`）与悬停/选中交互状态（`DynamicDrawUsage`）彻底分离，悬停时仅更新 1 条缓冲。 |
-| `GalaxyGpuRenderer.ts` | 挂接共享 `GPUContext` 驱动星河视角变换、点击拾取与平滑过渡帧渲染。 |
+| `galaxyField.ts` | 根据节点卡片中心和连线计算星体位置、色系、亮度等级、有向星轨、主轴方向和整图取景范围。 |
+| `galaxySky.ts` | 首次进入星图时将弥散云气、发光气体、亮丝与暗尘烘焙为一张无星点的 2048 × 1280 RGBA8 纹理（10 MiB）。每帧用三组视差坐标分别采样远、中、近景。平移、缩放、改变窗口大小和重新进入星图都复用缓存。 |
+| `galaxyShaders.ts` | 五组实例着色器分别绘制远景星群、视差星尘、流星、银蓝星轨和节点星。远星按空间分块和实例序号生成，三个深度共用一次绘制。星轨按像素覆盖率抗锯齿，流光沿数据方向移动。节点 ID 决定星芒形态，只有选中状态会触发选中环。 |
+| `galaxyPasses.ts` | 管理实例几何、缓冲扩容和脏区上传。远景星群使用渲染器创建时生成的随机种子，同一视口内布局稳定。节点星的几何与颜色保持静态，选中状态变化时只更新 `aStarState` 缓冲。 |
+| `GalaxyGpuRenderer.ts` | 通过共享 `GPUContext` 管理预编译和设备恢复，在同一场景合成星云与五组实例。GPU 设备恢复后重新生成星云缓存，并向界面报告首帧提交状态。 |
