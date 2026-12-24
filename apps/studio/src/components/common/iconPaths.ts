@@ -128,6 +128,8 @@ export const ICON_PATHS: Readonly<Record<string, string>> = {
   chevron: '<path d="m7 10 5 5 5-5"/>',
   left: '<path d="m15 6-6 6 6 6"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
+  constellation:
+    '<path d="m5 15 4-8 6 9 4-6"/><g fill="currentColor" stroke="none"><circle cx="5" cy="15" r="2"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="16" r="2"/><path d="m19 4 1.1 3.9L24 9l-3.9 1.1L19 14l-1.1-3.9L14 9l3.9-1.1z"/></g>',
   sparkles:
     '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v3m-1.5-1.5h3M5 17v4m-2-2h4"/>',
   'arrow-up-right': '<path d="M7 17 17 7M9 7h8v8"/>',

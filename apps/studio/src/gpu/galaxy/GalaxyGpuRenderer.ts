@@ -5,6 +5,7 @@
 
 import { uniform } from 'three/tsl'
 import {
+  Mesh,
   OrthographicCamera,
   PlaneGeometry,
   Scene,
@@ -14,6 +15,7 @@ import {
 import type { GPUContext } from '../core/GPUContext'
 import { computeStarZoomScale, type GalaxyField } from './galaxyField'
 import { GalaxyRenderPasses } from './galaxyPasses'
+import { createGalaxySky } from './galaxySky'
 
 /** 单帧星河渲染输入参数。 */
 export interface GalaxyDrawParams {
@@ -24,7 +26,6 @@ export interface GalaxyDrawParams {
   readonly offset: { readonly x: number; readonly y: number }
   readonly zoom: number
   readonly timeSec: number
-  readonly hoveredStarId: string | null
   readonly selectedIds: ReadonlySet<string>
 }
 
@@ -43,19 +44,22 @@ export class GalaxyGpuRenderer {
   private readonly baseQuad = new PlaneGeometry(2, 2)
 
   // 全局共享 Uniforms：`uRes = (cssW, cssH, dpr, 1 / dpr)`
-  private readonly uRes = uniform(new Vector4(1, 1, 1, 1))
-  private readonly uTime = uniform(0)
-  private readonly uView = uniform(new Vector4(0, 0, 1, 1))
-  private readonly passes: GalaxyRenderPasses
+  private readonly uniforms = {
+    uRes: uniform(new Vector4(1, 1, 1, 1)),
+    uTime: uniform(0),
+    uView: uniform(new Vector4(0, 0, 1, 1)),
+    uBand: uniform(new Vector4(0, 0, 1, 0)),
+  }
+  private readonly sky = createGalaxySky(this.uniforms)
+  private readonly passes = new GalaxyRenderPasses(this.baseQuad, this.uniforms)
 
   constructor(ctx: GPUContext) {
     this.ctx = ctx
-    this.passes = new GalaxyRenderPasses(this.baseQuad, {
-      uRes: this.uRes,
-      uTime: this.uTime,
-      uView: this.uView,
-    })
+    const sky = new Mesh(this.baseQuad, this.sky.material)
+    sky.frustumCulled = false
     this.scene.add(
+      sky,
+      this.passes.distantMesh,
       this.passes.dustMesh,
       this.passes.meteorMesh,
       this.passes.lineMesh,
@@ -94,15 +98,16 @@ export class GalaxyGpuRenderer {
     }
   }
 
-  /** 按需同步脏缓冲并交由 WebGPU 执行单帧超轻量绘制。 */
-  render(params: GalaxyDrawParams, onCompiled?: () => void): void {
-    if (this.disposed || !this.canvas || this.ctx.status.value !== 'ready') return
+  /** 返回本次是否已提交绘制，预编译期间由调用方保留原有画面。 */
+  render(params: GalaxyDrawParams, onCompiled?: () => void): boolean {
+    if (this.disposed || !this.canvas || this.ctx.status.value !== 'ready') return false
     if (!this.target) {
       this.target = this.ctx.attach(this.canvas)
     }
 
     if (this.compiledEpoch !== this.ctx.epoch) {
       if (!this.compiling) {
+        this.sky.prepare(this.ctx)
         this.compiling = true
         const targetEpoch = this.ctx.epoch
         this.passes.prepareForPrecompile()
@@ -127,7 +132,7 @@ export class GalaxyGpuRenderer {
             }
           })
       }
-      return
+      return false
     }
 
     const w = Math.max(1, params.width)
@@ -144,15 +149,20 @@ export class GalaxyGpuRenderer {
       this.camera.updateProjectionMatrix()
     }
 
-    this.uRes.value.set(w, h, safeDpr, 1 / safeDpr)
-    this.uTime.value = params.timeSec
-    this.uView.value.set(params.offset.x, params.offset.y, params.zoom, computeStarZoomScale(params.zoom))
-    this.passes.syncAll(params.field, params.hoveredStarId, params.selectedIds)
+    this.uniforms.uRes.value.set(w, h, safeDpr, 1 / safeDpr)
+    this.uniforms.uTime.value = params.timeSec
+    this.uniforms.uView.value.set(params.offset.x, params.offset.y, params.zoom, computeStarZoomScale(params.zoom))
+    // 让尘带与图的主轴有一小段夹角，避免整排节点落在最亮的云脊上。
+    const { bounds, bandAngle } = params.field
+    const angle = bandAngle - 0.52
+    this.uniforms.uBand.value.set(bounds.cx, bounds.cy, Math.cos(angle), Math.sin(angle))
+    this.passes.syncAll(params.field, params.selectedIds)
 
     this.ctx.renderCustomScene(this.target, pixelW, pixelH, this.scene, this.camera)
+    return true
   }
 
-  /** 彻底释放 WebGPU `CanvasTarget`、多实例几何缓冲与节点材质。 */
+  /** 彻底释放 WebGPU `CanvasTarget`、星云缓存、多实例几何缓冲与节点材质。 */
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -163,6 +173,7 @@ export class GalaxyGpuRenderer {
       this.target = null
     }
     this.canvas = null
+    this.sky.dispose()
     this.baseQuad.dispose()
     this.passes.dispose()
   }

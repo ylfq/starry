@@ -23,7 +23,7 @@
 | 组件 | 职责 |
 | :--- | :--- |
 | `StudioTopbar.vue` | 顶部主导航栏（工作台/案例库切换、撤销/重做、项目重命名、文件导入导出与帮助入口）。 |
-| `WorkspaceHeader.vue` | 画布顶部工作区上下文栏（管线模式徽章、自定义节点钻取面包屑导航与快速返回上层）。 |
+| `WorkspaceHeader.vue` | 画布顶部工具栏，提供星图开关、管线模式徽章、自定义节点导航与快速返回上层。 |
 | `StudioDialogs.vue` | 统一 `<dialog>` 模态框管理器：项目重命名、新建着色器/MRT/自定义节点、高分辨率 PNG / 单 Pass MRT `.zip` / TSL `.ts` / `.starry.json` 导入导出以及快捷键帮助。 |
 | `GpuRecoveryOverlay.vue` | WebGPU 显卡重置/设备丢失自动恢复期间的状态遮罩层。 |
 | `UnsupportedPage.vue` | 浏览器不支持 WebGPU 或处于非安全 HTTP 上下文时的引导降级页（由 `main.ts` 直接挂载）。 |
@@ -33,7 +33,7 @@
 | :--- | :--- |
 | `GraphCanvas.vue` | 挂载 `@starry/node-canvas` `<GraphCanvas>` 的领域装配外壳：挂接 `createWgslCanvasAdapter`、`useGPUThumbnails`（`#node-preview` 插槽）、GPU 标量读数（`#output-meta`）、内联参数控件（`#param-field`）及 `useGalaxyTransition` 星河过渡交互。 |
 | `NodeParamField.vue` | 节点卡片输入端口行内联控件分发器（颜色拾取、向量/矩阵 `TupleField`、材质定义与聚合输入下拉、已连线 `DrivenValues` 驱动态只读预览）。 |
-| `StarryGalaxyOverlay.vue` | 挂接 `gpu/galaxy/GalaxyGpuRenderer` 的星河宏观叠加画布与悬浮 HUD（星体标签、节点类型筛选与点击聚焦返回）。 |
+| `StarryGalaxyOverlay.vue` | 挂接 `gpu/galaxy/GalaxyGpuRenderer`，管理星图绘制、名称标签、悬停提示、单击选择和双击定位。 |
 
 ### 4. `library/` —— 左侧节点库与全文检索
 | 组件 | 职责 |

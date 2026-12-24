@@ -478,7 +478,7 @@ function onAggregateInputChange(portKey: string): void {
       <ul>
         <li><kbd>/</kbd> 检索节点</li>
         <li><kbd>F</kbd> 适应画布</li>
-        <li><kbd>G</kbd> 星座星河</li>
+        <li><kbd>G</kbd> 切换星图</li>
       </ul>
     </div>
   </section>

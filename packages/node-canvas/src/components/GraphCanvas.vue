@@ -62,6 +62,8 @@ const emit = defineEmits<{
   add: []
   'drop-node': [kind: string, x: number, y: number, meta?: unknown]
   'viewport-change': [state: { bounds: { width: number; height: number }; offset: Point; zoom: number }]
+  /** 显式适应画布前通知宿主，供叠加视图退出。 */
+  fit: []
 }>()
 
 const surface = ref<HTMLElement>()
@@ -180,8 +182,13 @@ watch(
   { flush: 'post' },
 )
 
+function fit(animate = false): void {
+  emit('fit')
+  viewport.fit(animate)
+}
+
 defineExpose({
-  fit: viewport.fit,
+  fit,
   centerPoint: viewport.centerPoint,
   setZoom: viewport.setZoom,
   focusPoint: viewport.focusPoint,
@@ -400,7 +407,7 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
       @zoom-out="viewport.zoomStep(1 / 1.22)"
       @zoom-reset="viewport.setZoom(1, undefined, true)"
       @zoom-in="viewport.zoomStep(1.22)"
-      @fit="viewport.fit(true)"
+      @fit="fit(true)"
       @disconnect="wiring.disconnect"
     />
   </div>
