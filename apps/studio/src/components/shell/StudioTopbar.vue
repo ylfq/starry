@@ -60,6 +60,16 @@ const mcpTooltip = computed(() => {
       <button
         type="button"
         class="view-tab"
+        :class="{ active: shell.view.value === 'scene' }"
+        :aria-current="shell.view.value === 'scene' ? 'page' : undefined"
+        @click="shell.switchView('scene')"
+      >
+        <Icon name="scene" :size="14" />
+        <span>场景</span>
+      </button>
+      <button
+        type="button"
+        class="view-tab"
         :class="{ active: shell.view.value === 'showcase' }"
         :aria-current="shell.view.value === 'showcase' ? 'page' : undefined"
         @click="shell.switchView('showcase')"
@@ -67,6 +77,15 @@ const mcpTooltip = computed(() => {
         <Icon name="sparkles" :size="14" />
         <span>案例库</span>
         <small class="tab-count">{{ showcaseCount }}</small>
+      </button>
+      <button
+        v-tip="{ text: '打开项目浏览器（切换 / 新建 / 管理着色器、自定义节点与场景）', placement: 'bottom' }"
+        type="button"
+        class="view-tab projects-entry-btn"
+        @click="shell.openDialog('projects')"
+      >
+        <Icon name="projects" :size="14" />
+        <span>项目</span>
       </button>
     </nav>
 

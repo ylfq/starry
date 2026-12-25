@@ -18,27 +18,34 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { CanvasAdapter, NodeRenderMeta } from '../adapter/CanvasAdapter'
 import { useCanvasDrag } from '../composables/useCanvasDrag'
 import { useCanvasDrop } from '../composables/useCanvasDrop'
+import { useCanvasFrames } from '../composables/useCanvasFrames'
 import { useCanvasWiring } from '../composables/useCanvasWiring'
 import { useDotGrid } from '../composables/useDotGrid'
 import { useViewport } from '../composables/useViewport'
 import { describeWires, indexConnections } from '../composables/WireConnections'
-import type { BaseGraph, BaseGraphEdge, BaseGraphNode, ConnectOutcome, PortRef } from '../core/GraphModel'
+import type { BaseGraph, BaseGraphEdge, BaseGraphNode, CanvasFrame, ConnectOutcome, PortRef } from '../core/GraphModel'
 import {
   DEFAULT_LAYOUT_METRICS,
   computePortAnchor,
+  nodeDimensions,
   type CanvasLayoutMetrics,
 } from '../core/LayoutEngine'
-import type { Point } from '../core/WirePath'
+import { boundsIntersect, type Point, type WorldBounds } from '../core/WirePath'
 import CanvasIcon from './CanvasIcon.vue'
 import CanvasNodeCard from './CanvasNodeCard.vue'
 import CanvasToolbar from './CanvasToolbar.vue'
 import CanvasWireLayer from './CanvasWireLayer.vue'
+import FrameLayer from './FrameLayer.vue'
 
 const props = defineProps<{
   graph: BaseGraph<TNode, TEdge>
   adapter: CanvasAdapter<TNode>
   selected: string
   selectedIds: ReadonlySet<string>
+  /** 可选画布框架注释列表（永远位于连线与节点下方）。 */
+  frames?: readonly CanvasFrame[]
+  /** 当前选中的框架注释 ID。 */
+  selectedFrameId?: string
   connect: (from: string, to: string, input: string, output?: string) => ConnectOutcome
   compatiblePorts: (pending: PortRef) => Set<string>
   metrics?: CanvasLayoutMetrics
@@ -58,6 +65,14 @@ const emit = defineEmits<{
   move: [id: string, x: number, y: number]
   'move-many': [updates: readonly { id: string; x: number; y: number }[]]
   disconnect: [to: string, input: string]
+  'insert-reroute': [edge: TEdge, worldPoint: Point]
+  'select-frame': [id: string]
+  'rename-frame': [id: string, title: string]
+  'move-frame-with-nodes': [
+    frameUpdates: readonly { id: string; x: number; y: number }[],
+    nodeUpdates: readonly { id: string; x: number; y: number }[],
+  ]
+  'resize-frame': [update: { id: string; x: number; y: number; width: number; height: number }]
   'toggle-preview': [id: string]
   add: []
   'drop-node': [kind: string, x: number, y: number, meta?: unknown]
@@ -111,6 +126,7 @@ const viewport = useViewport(
     ...(props.minZoom !== undefined ? { minZoom: props.minZoom } : {}),
     fitMinZoom: 0.24,
   }),
+  () => props.frames ?? [],
 )
 
 function anchor(port: PortRef): Point {
@@ -172,7 +188,25 @@ const dragCtrl = useCanvasDrag({
     drop.clearPreview()
   },
 })
-positionOfNode = dragCtrl.position
+
+const frameCtrl = useCanvasFrames({
+  surface,
+  zoom: viewport.zoom,
+  frames: () => props.frames ?? [],
+  nodes: () => props.graph.nodes,
+  metaById,
+  metrics: () => layoutMetrics.value,
+  onSelectFrame: id => emit('select-frame', id),
+  onCommitMove: (frameUpdates, nodeUpdates) => emit('move-frame-with-nodes', frameUpdates, nodeUpdates),
+  onCommitResize: update => emit('resize-frame', update),
+})
+
+positionOfNode = node => frameCtrl.draggedNodePosition(node.id) ?? dragCtrl.position(node)
+
+function onInsertReroute(edge: TEdge, clientPoint: Point): void {
+  const worldPt = viewport.world(viewport.local(clientPoint))
+  emit('insert-reroute', edge, worldPt)
+}
 
 watch(
   [viewport.bounds, viewport.offset, viewport.zoom],
@@ -212,8 +246,107 @@ const { layers: dotGridLayers } = useDotGrid({
   opacity: effectiveWorldOpacity,
 })
 
+/** 视口裁剪挂载/卸载滞回边距（世界坐标像素）：卸载边距大于挂载边距，避免平移边界处缩略图 DOM 抖动。 */
+const NODE_MOUNT_MARGIN_WORLD = 300
+const NODE_UNMOUNT_MARGIN_WORLD = 480
+const WIRE_CULL_MARGIN_WORLD = 300
+
+const worldViewportBounds = computed<WorldBounds | undefined>(() => {
+  const { width, height } = viewport.bounds.value
+  const z = viewport.zoom.value
+  if (width <= 0 || height <= 0 || z <= 0) return undefined
+  const off = viewport.offset.value
+  return {
+    minX: -off.x / z,
+    minY: -off.y / z,
+    maxX: (width - off.x) / z,
+    maxY: (height - off.y) / z,
+  }
+})
+
+function expandBounds(b: WorldBounds, margin: number): WorldBounds {
+  return {
+    minX: b.minX - margin,
+    minY: b.minY - margin,
+    maxX: b.maxX + margin,
+    maxY: b.maxY + margin,
+  }
+}
+
+const mountedNodeIds = new Set<string>()
+
+const visibleNodes = computed<readonly TNode[]>(() => {
+  const nodes = props.graph.nodes
+  const vp = worldViewportBounds.value
+  if (!vp) {
+    // 首次尺寸测量前避免大图一次性挂满数千节点 DOM
+    const cap = nodes.length <= 200 ? nodes : nodes.slice(0, 200)
+    mountedNodeIds.clear()
+    for (let i = 0; i < cap.length; i++) mountedNodeIds.add(cap[i]!.id)
+    return cap
+  }
+
+  const mountRect = expandBounds(vp, NODE_MOUNT_MARGIN_WORLD)
+  const unmountRect = expandBounds(vp, NODE_UNMOUNT_MARGIN_WORLD)
+  const metrics = layoutMetrics.value
+  const pendingNodeId = wiring.pending.value?.id
+  const nextMounted = new Set<string>()
+  const result: TNode[] = []
+
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!
+    const meta = metaById.value.get(node.id)
+    if (!meta) continue
+
+    const pinned =
+      node.id === props.selected ||
+      props.selectedIds.has(node.id) ||
+      dragCtrl.isMovingNode(node.id) ||
+      frameCtrl.isMovingNodeWithFrame(node.id) ||
+      node.id === pendingNodeId
+
+    if (pinned) {
+      nextMounted.add(node.id)
+      result.push(node)
+      continue
+    }
+
+    const pos = positionOfNode(node)
+    const { width: cardW, height: cardH } = nodeDimensions(meta, metrics)
+    const topY = meta.previewEnabled ? pos.y - metrics.previewGap - metrics.previewSize : pos.y
+    const nodeRect: WorldBounds = {
+      minX: pos.x,
+      minY: topY,
+      maxX: pos.x + cardW,
+      maxY: pos.y + cardH,
+    }
+    const testRect = mountedNodeIds.has(node.id) ? unmountRect : mountRect
+    if (boundsIntersect(nodeRect, testRect)) {
+      nextMounted.add(node.id)
+      result.push(node)
+    }
+  }
+
+  mountedNodeIds.clear()
+  for (const id of nextMounted) mountedNodeIds.add(id)
+  return result
+})
+
+const wireCullBounds = computed<WorldBounds | undefined>(() => {
+  const vp = worldViewportBounds.value
+  return vp ? expandBounds(vp, WIRE_CULL_MARGIN_WORLD) : undefined
+})
+
 const wires = computed(() =>
-  describeWires(props.graph.edges, metaById.value, props.adapter, anchor, gradientPrefix),
+  describeWires(
+    props.graph.edges,
+    metaById.value,
+    props.adapter,
+    anchor,
+    gradientPrefix,
+    wireCullBounds.value,
+    wiring.selectedWire.value,
+  ),
 )
 const blendedWires = computed(() => wires.value.filter(wire => wire.gradientId))
 
@@ -292,6 +425,18 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
         opacity: effectiveWorldOpacity,
       }"
     >
+      <FrameLayer
+        v-if="frameCtrl.sortedFrames.value.length > 0"
+        :frames="frameCtrl.sortedFrames.value"
+        :selected-frame-id="selectedFrameId ?? ''"
+        :zoom="viewport.zoom.value"
+        :rect-of="frameCtrl.frameRect"
+        :is-dragging="frameCtrl.isDraggingFrame"
+        @begin-move="frameCtrl.beginMoveFrame"
+        @begin-resize="frameCtrl.beginResizeFrame"
+        @select-frame="emit('select-frame', $event)"
+        @rename-frame="(id, title) => emit('rename-frame', id, title)"
+      />
       <CanvasWireLayer
         :wires="wires"
         :blended-wires="blendedWires"
@@ -303,8 +448,9 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
         @select-wire="wiring.selectWire"
         @hover-wire="wiring.hoveredWire.value = $event"
         @disconnect="wiring.disconnect"
+        @insert-reroute="onInsertReroute"
       />
-      <template v-for="node in graph.nodes" :key="node.id">
+      <template v-for="node in visibleNodes" :key="node.id">
         <slot
           v-if="metaById.get(node.id)?.previewEnabled"
           name="node-preview"
@@ -312,7 +458,7 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
           :meta="metaById.get(node.id)!"
           :position="viewport.previewPosition(node)"
           :size="layoutMetrics.previewSize"
-          :moving="dragCtrl.isMovingNode(node.id)"
+          :moving="dragCtrl.isMovingNode(node.id) || frameCtrl.isMovingNodeWithFrame(node.id)"
           :begin-drag="(e: PointerEvent) => dragCtrl.beginDrag(e, node)"
         />
         <CanvasNodeCard
@@ -321,9 +467,9 @@ function nudgeNode(node: TNode, dx: number, dy: number): void {
           :meta="metaById.get(node.id)!"
           :adapter="adapter"
           :metrics="layoutMetrics"
-          :position="dragCtrl.position(node)"
+          :position="positionOfNode(node)"
           :selected="selectedIds.has(node.id)"
-          :moving="dragCtrl.isMovingNode(node.id)"
+          :moving="dragCtrl.isMovingNode(node.id) || frameCtrl.isMovingNodeWithFrame(node.id)"
           :connected-outputs="connectedOutputs.get(node.id)"
           :connected-inputs="inputSources.get(node.id)"
           :pending-port="wiring.pending.value"

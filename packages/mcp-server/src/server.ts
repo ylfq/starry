@@ -17,6 +17,7 @@ const SERVER_VERSION = '0.1.0'
 const PREVIEW_MODE_ENUM = z.enum(['plane', 'sphere', 'crystal', 'box', 'torus', 'cloth'])
 const PREVIEW_CHANNEL_ENUM = z.enum(['target0', 'mrt1', 'mrt2', 'mrt3', 'quad'])
 const CAPTURE_CHANNEL_ENUM = z.enum(['target0', 'mrt1', 'mrt2', 'mrt3', 'quad', 'aggregate'])
+const TONE_MAPPING_ENUM = z.enum(['none', 'linear', 'reinhard', 'cineon', 'aces', 'agx', 'neutral'])
 const DOCUMENT_MODE_ENUM = z.enum(['shader', 'aggregate'])
 
 const sessionIdField = z
@@ -124,7 +125,7 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
     {
       title: '检索节点目录',
       description:
-        '按关键词、领域（io/space/math/surface/shader/aggregate）、子分类或运算符符号（如 +、*、smoothstep、perlin、physical）检索 Starry 的 168 个内建节点及自定义聚合节点。',
+        '按关键词、领域（io/space/math/surface/shader/aggregate）、子分类或运算符符号（如 +、*、smoothstep、perlin、physical、reroute）检索 Starry 的全部内建节点及自定义聚合节点。',
       inputSchema: {
         query: z.string().optional().describe('检索词：中英文名称、kind、WGSL 函数名或运算符符号'),
         domain: z
@@ -410,7 +411,7 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
     {
       title: '严格校验文档与节点图',
       description:
-        '使用 Starry 发布版 0.1.0 独立只读严格校验器（DocumentValidator）检查当前文档或传入的 .starry.json 文本：逐节点校验参数/签名/交叉引用、聚合 DAG 无环性及全图 WGSL 类型求解。',
+        '使用 Starry 发布版 0.2.0 独立只读严格校验器（DocumentValidator）检查当前文档或传入的 .starry.json 文本：逐节点校验参数/签名/交叉引用、注释框、聚合 DAG 无环性及全图 WGSL 类型求解。',
       inputSchema: {
         documentJson: z.string().optional().describe('可选外部 .starry.json 字符串；省略则校验当前打开的文档'),
         sessionId: sessionIdField,
@@ -425,7 +426,7 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
     'export_document_json',
     {
       title: '导出文档 JSON',
-      description: '导出当前项目的发布版 0.1.0 `.starry.json` 序列化文本（默认不含大体积 Base64 贴图，可按需开启 includeAssets）。',
+      description: '导出当前项目的发布版 0.2.0 `.starry.json` 序列化文本（默认不含大体积 Base64 贴图，可按需开启 includeAssets）。',
       inputSchema: {
         includeAssets: z.boolean().optional().describe('是否内嵌本地上传贴图的 Base64 DataURL（默认 false）'),
         sessionId: sessionIdField,
@@ -642,6 +643,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
         outputKind: z.enum(['materialOutput', 'mrtOutput']).optional().describe('当图中同时存在两种输出时切换激活终点'),
         aggregateOutputPort: z.string().optional().describe('自定义节点模式下的当前预览输出端口键'),
         envIntensity: z.number().min(0).max(5).optional().describe('HDR 环境光强度倍率（0 ~ 5）'),
+        toneMapping: TONE_MAPPING_ENUM.optional().describe('全局色调映射算法：none / linear / reinhard / cineon / aces / agx / neutral'),
+        exposure: z.number().min(0.1).max(8).optional().describe('全局预览曝光倍率（0.1 ~ 8，默认 1）'),
         playing: z.boolean().optional().describe('动画播放开关'),
         seconds: z.number().min(0).optional().describe('跳转到指定动画时间（秒）'),
         yaw: z.number().optional().describe('3D 预览相机水平方位角（弧度）'),
@@ -659,6 +662,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
       outputKind,
       aggregateOutputPort,
       envIntensity,
+      toneMapping,
+      exposure,
       playing,
       seconds,
       yaw,
@@ -677,6 +682,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
           outputKind,
           aggregateOutputPort,
           envIntensity,
+          toneMapping,
+          exposure,
           playing,
           seconds,
           yaw,
@@ -705,6 +712,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
         aggregateOutputPort: z.string().optional().describe('聚合模式下要渲染的输出端口键'),
         seconds: z.number().min(0).optional().describe('渲染时刻（秒，默认跟随当前播放时间）'),
         envIntensity: z.number().min(0).max(5).optional().describe('覆盖 HDR 环境光强度'),
+        toneMapping: TONE_MAPPING_ENUM.optional().describe('覆盖色调映射算法（默认跟随全局查看偏好）'),
+        exposure: z.number().min(0.1).max(8).optional().describe('覆盖曝光倍率（默认跟随全局查看偏好）'),
         yaw: z.number().optional().describe('仅 source=3d：相机水平角（弧度）'),
         pitch: z.number().min(-1.45).max(1.45).optional().describe('仅 source=3d：相机俯仰角（弧度）'),
         zoom: z.number().min(0.45).max(2.6).optional().describe('仅 source=3d：相机缩放倍率'),
@@ -722,6 +731,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
       aggregateOutputPort,
       seconds,
       envIntensity,
+      toneMapping,
+      exposure,
       yaw,
       pitch,
       zoom,
@@ -740,6 +751,8 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
             aggregateOutputPort,
             seconds,
             envIntensity,
+            toneMapping,
+            exposure,
             yaw,
             pitch,
             zoom,

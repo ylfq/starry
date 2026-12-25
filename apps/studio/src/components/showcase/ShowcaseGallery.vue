@@ -48,7 +48,13 @@ function getShowcaseGraphStats(): Map<ShowcaseId, ShowcaseGraphStats> {
  */
 
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { gpuServiceKey, ShowcaseRenderer } from '../../gpu'
+import {
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  gpuServiceKey,
+  ShowcaseRenderer,
+  type ToneMappingMode,
+} from '../../gpu'
 import {
   showcaseCategories,
   type ShowcaseCase,
@@ -61,9 +67,17 @@ import Icon from '../common/Icon.vue'
 import ShowcaseCard from './ShowcaseCard.vue'
 import ShowcaseInspectModal from './ShowcaseInspectModal.vue'
 
-defineProps<{
-  activePreset?: ShowcaseId | undefined
-}>()
+const props = withDefaults(
+  defineProps<{
+    activePreset?: ShowcaseId | undefined
+    toneMapping?: ToneMappingMode
+    exposure?: number
+  }>(),
+  {
+    toneMapping: DEFAULT_TONE_MAPPING,
+    exposure: DEFAULT_EXPOSURE,
+  },
+)
 
 const emit = defineEmits<{
   open: [id: ShowcaseId]
@@ -74,6 +88,16 @@ if (!gpu) throw new Error('缺少 GPUService 上下文')
 
 const coverShapeChoices = PBR_SHAPE_CHOICES
 const renderer = new ShowcaseRenderer(gpu.ctx)
+watch(
+  () => props.toneMapping,
+  mode => renderer.setToneMapping(mode),
+  { immediate: true },
+)
+watch(
+  () => props.exposure,
+  val => renderer.setExposure(val),
+  { immediate: true },
+)
 const category = ref<ShowcaseCategoryId>('all')
 const searchQuery = ref('')
 const searchInput = ref<HTMLInputElement>()

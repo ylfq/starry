@@ -7,7 +7,7 @@ import type { NodeRenderMeta } from '../adapter/CanvasAdapter'
 import type { BaseGraphNode } from '../core/GraphModel'
 import {
   DEFAULT_LAYOUT_METRICS,
-  cardHeightFromCounts,
+  nodeDimensions,
   type CanvasLayoutMetrics,
 } from '../core/LayoutEngine'
 import type { Point } from '../core/WirePath'
@@ -162,7 +162,7 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
       return
     }
 
-    if (element.closest('button, input, textarea, select, .param-slot, .wire-hit, .canvas-tools')) return
+    if (element.closest('button, input, textarea, select, .param-slot, .wire-hit, .canvas-tools, .frame-header, .frame-resize-handle')) return
     blurForeignFocus()
     options.onClearWire()
 
@@ -266,11 +266,10 @@ export function useCanvasDrag<TNode extends BaseGraphNode>(options: CanvasDragOp
     const maxY = Math.max(active.startWorld.y, currentWorld.y)
     const next = active.additive ? new Set(active.initialIds) : new Set<string>()
     const list = options.nodes()
+    const metrics = getMetrics()
     for (let i = 0; i < list.length; i++) {
       const node = list[i]!
-      const meta = options.metaById.value.get(node.id)
-      const w = meta?.width ?? 200
-      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, getMetrics())
+      const { width: w, height: h } = nodeDimensions(options.metaById.value.get(node.id), metrics)
       if (node.x + w >= minX && node.x <= maxX && node.y + h >= minY && node.y <= maxY) {
         next.add(node.id)
       }

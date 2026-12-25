@@ -10,7 +10,6 @@ import {
   CanvasTarget,
   Mesh,
   MeshBasicNodeMaterial,
-  NeutralToneMapping,
   NodeMaterial,
   NoToneMapping,
   OrthographicCamera,
@@ -21,9 +20,19 @@ import {
   type Camera,
   type CubeRenderTarget,
 } from 'three/webgpu'
-import { is3DPreviewMode, type GPUStatus, type PreviewMode, type SurfaceDrawOptions } from '../types'
+import {
+  clampExposure,
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  is3DPreviewMode,
+  type GPUStatus,
+  type PreviewMode,
+  type SurfaceDrawOptions,
+  type ToneMappingMode,
+} from '../types'
 import { PreviewGeometrySet } from './PreviewGeometries'
 import { BASE_ENV_BACKGROUND_INTENSITY, StudioEnvironment } from './StudioEnvironment'
+import { toThreeToneMapping } from './ToneMapping'
 
 /** 单例 WebGPU 渲染上下文管理器。 */
 export class GPUContext {
@@ -275,6 +284,16 @@ export class GPUContext {
     target.dispose()
   }
 
+  /** 暴露当前活动 HDR PMREM 纹理（供自定义场景复用环境背景）。 */
+  get envBackgroundTexture() {
+    return this.pbrScene.background
+  }
+
+  /** 设置环境贴图实时强度倍率（供自定义场景渲染期使用）。 */
+  setEnvironmentIntensity(intensity: number): void {
+    this.environment.intensityUniform.value = Number.isFinite(intensity) ? Math.max(0, intensity) : 1.0
+  }
+
   /** 将指定材质渲染到目标画布：支持 2D 平面正交铺满、非受光旋转球体，以及 3D 透视轨道与 HDR 背景照明。 */
   drawSurface(
     target: CanvasTarget,
@@ -294,6 +313,10 @@ export class GPUContext {
     const usePbr3D = is3DPreviewMode(mode) && options?.pbrScene === true
     const rawEnvIntensity = options?.envIntensity ?? 1.0
     const envIntensity = Number.isFinite(rawEnvIntensity) ? Math.max(0, rawEnvIntensity) : 1.0
+    const threeToneMapping = material.toneMapped
+      ? toThreeToneMapping(options?.toneMapping ?? DEFAULT_TONE_MAPPING)
+      : NoToneMapping
+    const exposure = clampExposure(options?.exposure ?? DEFAULT_EXPOSURE)
 
     renderer.setRenderTarget(null)
     renderer.setCanvasTarget(target)
@@ -323,8 +346,8 @@ export class GPUContext {
         this.pbrMesh.rotation.set(mode === 'cloth' ? -0.48 : 0, 0, 0)
         this.pbrMesh.material = material
 
-        renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
-        renderer.toneMappingExposure = options?.exposure ?? 1.0
+        renderer.toneMapping = threeToneMapping
+        renderer.toneMappingExposure = exposure
         this.pbrScene.backgroundIntensity = BASE_ENV_BACKGROUND_INTENSITY * envIntensity
         renderer.render(this.pbrScene, this.perspCamera)
       } else {
@@ -344,8 +367,8 @@ export class GPUContext {
           this.orthoMesh.scale.set(aspect, 1, 1)
           this.orthoMesh.rotation.set(0, 0, 0)
         }
-        renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
-        renderer.toneMappingExposure = options?.exposure ?? 1.0
+        renderer.toneMapping = threeToneMapping
+        renderer.toneMappingExposure = exposure
         renderer.render(this.orthoScene, this.orthoCamera)
       }
     } finally {
@@ -354,6 +377,7 @@ export class GPUContext {
       this.orthoMesh.material = this.starterMaterial
       this.pbrMesh.material = this.starterMaterial
       renderer.toneMapping = NoToneMapping
+      renderer.toneMappingExposure = DEFAULT_EXPOSURE
       renderer.setCanvasTarget(defaultTarget)
     }
   }
@@ -369,7 +393,11 @@ export class GPUContext {
   }
 
   /** 在匹配的离屏编译场景上串行异步预编译材质的 WGSL 渲染管线。 */
-  compileMaterial(material: NodeMaterial, pbrScene = false): Promise<void> {
+  compileMaterial(
+    material: NodeMaterial,
+    pbrScene = false,
+    toneMappingMode: ToneMappingMode = DEFAULT_TONE_MAPPING,
+  ): Promise<void> {
     return this.enqueueCompile(async () => {
       const renderer = this.renderer
       const defaultTarget = this.defaultTarget
@@ -378,7 +406,8 @@ export class GPUContext {
       }
       renderer.setRenderTarget(null)
       renderer.setCanvasTarget(defaultTarget)
-      renderer.toneMapping = material.toneMapped ? NeutralToneMapping : NoToneMapping
+      renderer.toneMapping = material.toneMapped ? toThreeToneMapping(toneMappingMode) : NoToneMapping
+      renderer.toneMappingExposure = DEFAULT_EXPOSURE
 
       const targetMesh = pbrScene ? this.pbrCompileMesh : this.orthoCompileMesh
       const targetScene = pbrScene ? this.pbrCompileScene : this.orthoCompileScene
@@ -506,37 +535,104 @@ export class GPUContext {
     }
   }
 
-  /** 将自定义场景（如 WebGPU 动态星河多实例光学场景）渲染到目标画布，绘制完成后自动切回默认离屏目标。 */
-  renderCustomScene(target: CanvasTarget, width: number, height: number, scene: Scene, camera: Camera): void {
+  /** 将自定义场景（如动态星河或 3D 预览场景）渲染到目标画布，绘制完成后自动切回默认离屏目标。 */
+  renderCustomScene(
+    target: CanvasTarget,
+    width: number,
+    height: number,
+    scene: Scene,
+    camera: Camera,
+    options?: {
+      toneMapping?: ToneMappingMode | undefined
+      exposure?: number | undefined
+      envIntensity?: number | undefined
+    },
+  ): void {
     const renderer = this.renderer
     const defaultTarget = this.defaultTarget
     if (!renderer || !defaultTarget || this.status.value !== 'ready') return
 
     const w = Math.max(1, Math.round(width))
     const h = Math.max(1, Math.round(height))
+    const rawEnvIntensity = options?.envIntensity
     renderer.setRenderTarget(null)
     renderer.setCanvasTarget(target)
     try {
       if (target.domElement.width !== w || target.domElement.height !== h) {
         target.setSize(w, h, false)
       }
-      renderer.toneMapping = NoToneMapping
+      if (rawEnvIntensity !== undefined) {
+        this.environment.intensityUniform.value = Number.isFinite(rawEnvIntensity) ? Math.max(0, rawEnvIntensity) : 1.0
+      }
+      renderer.toneMapping = options?.toneMapping ? toThreeToneMapping(options.toneMapping) : NoToneMapping
+      renderer.toneMappingExposure = clampExposure(options?.exposure ?? DEFAULT_EXPOSURE)
       renderer.render(scene, camera)
     } finally {
+      this.environment.intensityUniform.value = 1.0
+      renderer.toneMapping = NoToneMapping
+      renderer.toneMappingExposure = DEFAULT_EXPOSURE
       renderer.setCanvasTarget(defaultTarget)
     }
   }
 
+  /** 将自定义场景渲染到离屏 `RenderTarget`（供场景截图导出使用）。 */
+  renderCustomSceneToTarget(
+    renderTarget: Parameters<WebGPURenderer['setRenderTarget']>[0],
+    scene: Scene,
+    camera: Camera,
+    options?: {
+      toneMapping?: ToneMappingMode | undefined
+      exposure?: number | undefined
+      envIntensity?: number | undefined
+    },
+  ): void {
+    const renderer = this.renderer
+    const defaultTarget = this.defaultTarget
+    if (!renderer || !defaultTarget || this.status.value !== 'ready') {
+      throw new Error('渲染器尚未就绪')
+    }
+    renderer.setCanvasTarget(defaultTarget)
+    renderer.setRenderTarget(renderTarget)
+    try {
+      if (options?.envIntensity !== undefined) {
+        this.environment.intensityUniform.value = Number.isFinite(options.envIntensity)
+          ? Math.max(0, options.envIntensity)
+          : 1.0
+      }
+      renderer.toneMapping = options?.toneMapping ? toThreeToneMapping(options.toneMapping) : NoToneMapping
+      renderer.toneMappingExposure = clampExposure(options?.exposure ?? DEFAULT_EXPOSURE)
+      renderer.render(scene, camera)
+    } finally {
+      this.environment.intensityUniform.value = 1.0
+      renderer.toneMapping = NoToneMapping
+      renderer.toneMappingExposure = DEFAULT_EXPOSURE
+      renderer.setRenderTarget(null)
+    }
+  }
+
   /** 在默认离屏目标上串行异步预编译自定义场景的所有 WGSL 渲染管线。 */
-  compileCustomScene(scene: Scene, camera: Camera): Promise<void> {
+  compileCustomScene(
+    scene: Scene,
+    camera: Camera,
+    options?: {
+      toneMapping?: ToneMappingMode | undefined
+      exposure?: number | undefined
+    },
+  ): Promise<void> {
     return this.enqueueCompile(async () => {
       const renderer = this.renderer
       const defaultTarget = this.defaultTarget
       if (!renderer || !defaultTarget || this.status.value !== 'ready') return
       renderer.setRenderTarget(null)
       renderer.setCanvasTarget(defaultTarget)
-      renderer.toneMapping = NoToneMapping
-      await renderer.compileAsync(scene, camera)
+      renderer.toneMapping = options?.toneMapping ? toThreeToneMapping(options.toneMapping) : NoToneMapping
+      renderer.toneMappingExposure = clampExposure(options?.exposure ?? DEFAULT_EXPOSURE)
+      try {
+        await renderer.compileAsync(scene, camera)
+      } finally {
+        renderer.toneMapping = NoToneMapping
+        renderer.toneMappingExposure = DEFAULT_EXPOSURE
+      }
     })
   }
 

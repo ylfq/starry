@@ -1,11 +1,17 @@
 /** `@starry/node-canvas/core` Headless 纯逻辑入口（零 Vue、零 DOM 依赖）。 */
 
-export type {
-  BaseGraph,
-  BaseGraphEdge,
-  BaseGraphNode,
-  ConnectOutcome,
-  PortRef,
+export {
+  FRAME_COLOR_PRESETS,
+  FRAME_MIN_HEIGHT,
+  FRAME_MIN_WIDTH,
+  FRAME_TEXT_MAX_LEN,
+  FRAME_TITLE_MAX_LEN,
+  type BaseGraph,
+  type BaseGraphEdge,
+  type BaseGraphNode,
+  type CanvasFrame,
+  type ConnectOutcome,
+  type PortRef,
 } from './GraphModel'
 export {
   collectAffectedDescendants,
@@ -15,7 +21,7 @@ export {
   indexGraphAdjacency,
   type GraphAdjacencyIndex,
 } from './GraphTopology'
-export { wirePath, type Point } from './WirePath'
+export { boundsIntersect, wireBounds, wirePath, type Point, type WorldBounds } from './WirePath'
 export {
   DEFAULT_DOT_GRID_STEP,
   DOT_GRID_COARSEN_PX,
@@ -30,8 +36,10 @@ export {
 } from './DotGrid'
 export {
   DEFAULT_LAYOUT_METRICS,
+  KNOT_DIAMETER,
   cardHeightFromCounts,
   computePortAnchor,
+  nodeDimensions,
   portsStartY,
   previewBoxPosition,
   type CanvasLayoutMetrics,

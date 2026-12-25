@@ -5,6 +5,7 @@
 
 import { sameEdge, touches, type CanvasWire } from '../composables/WireConnections'
 import type { BaseGraphEdge, PortRef } from '../core/GraphModel'
+import type { Point } from '../core/WirePath'
 
 defineProps<{
   wires: readonly CanvasWire<TEdge>[]
@@ -20,11 +21,17 @@ const emit = defineEmits<{
   'select-wire': [edge: TEdge]
   'hover-wire': [edge: TEdge | undefined]
   disconnect: [to: string, input: string]
+  'insert-reroute': [edge: TEdge, clientPoint: Point]
 }>()
 
 function onWireHitPointerDown(event: PointerEvent, edge: TEdge): void {
   if (event.button !== 0) return
   event.stopPropagation()
+  if (event.altKey) {
+    event.preventDefault()
+    emit('insert-reroute', edge, { x: event.clientX, y: event.clientY })
+    return
+  }
   emit('select-wire', edge)
 }
 </script>

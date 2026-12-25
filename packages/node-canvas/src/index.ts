@@ -30,6 +30,7 @@ export {
 
 export { useViewport, type ViewportController, type ViewportZoomBounds } from './composables/useViewport'
 export { useCanvasDrag, type CanvasDrag, type CanvasDragOptions } from './composables/useCanvasDrag'
+export { useCanvasFrames, type CanvasFramesOptions, type FrameResizeHandle } from './composables/useCanvasFrames'
 export { useCanvasWiring, type CanvasWiringOptions, type PortVisualStates } from './composables/useCanvasWiring'
 export { useCanvasDrop } from './composables/useCanvasDrop'
 export { paintAdaptiveDotGrid, useDotGrid } from './composables/useDotGrid'
@@ -47,5 +48,6 @@ export { default as CanvasIcon, type CanvasIconName } from './components/CanvasI
 export { default as CanvasToolbar } from './components/CanvasToolbar.vue'
 export { default as CanvasWireLayer } from './components/CanvasWireLayer.vue'
 export { default as CanvasNodeCard } from './components/CanvasNodeCard.vue'
+export { default as FrameLayer } from './components/FrameLayer.vue'
 export { default as GraphCanvas } from './components/GraphCanvas.vue'
 export { default as ScrubNumberField, type ScrubValueMode } from './components/ScrubNumberField.vue'

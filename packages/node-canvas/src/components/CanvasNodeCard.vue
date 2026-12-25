@@ -18,6 +18,7 @@ import { samePort } from '../composables/WireConnections'
 import type { BaseGraphNode, PortRef } from '../core/GraphModel'
 import {
   DEFAULT_LAYOUT_METRICS,
+  KNOT_DIAMETER,
   cardHeightFromCounts,
   type CanvasLayoutMetrics,
 } from '../core/LayoutEngine'
@@ -52,8 +53,38 @@ const emit = defineEmits<{
   'nudge-node': [dx: number, dy: number]
 }>()
 
+const isKnot = computed(() => props.meta.shape === 'knot')
+const knotInput = computed(() => props.meta.inputs[0])
+const knotOutput = computed(() => props.meta.outputs[0])
+const knotConnected = computed(() =>
+  Boolean(knotInput.value && props.connectedInputs?.has(knotInput.value.key)),
+)
+const knotColor = computed(() => {
+  const typeId = knotOutput.value?.typeId ?? knotInput.value?.typeId
+  return typeId ? portStyle(typeId).color : props.meta.accentColor
+})
+const knotTip = computed<PortTipContent | undefined>(() => {
+  const out = knotOutput.value
+  const inp = knotInput.value
+  const typeId = out?.typeId ?? inp?.typeId
+  if (!typeId) return undefined
+  const style = portStyle(typeId)
+  return {
+    label: knotConnected.value ? '中继点' : '中继点（未连接）',
+    typeId,
+    typeName: style.name,
+    codeLabel: style.codeLabel ?? style.badge,
+    color: style.color,
+    description: knotConnected.value
+      ? '拖动圆点可整理连线走线；右侧可扇出多路下游；Delete 溶解保留数据流，Shift+Delete 彻底删除'
+      : '未连接输入，当前输出该类型的零值',
+  }
+})
+
 const cardHeight = computed(() =>
-  cardHeightFromCounts(props.meta.outputs.length, props.meta.inputs.length, props.metrics ?? DEFAULT_LAYOUT_METRICS),
+  isKnot.value
+    ? KNOT_DIAMETER
+    : cardHeightFromCounts(props.meta.outputs.length, props.meta.inputs.length, props.metrics ?? DEFAULT_LAYOUT_METRICS),
 )
 
 function portStyle(typeId: string) {
@@ -114,7 +145,66 @@ function onNodeKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
+  <!-- 中继点（knot）极简 14px 圆点外观：输入锚点在左缘、输出锚点在右缘、未连接时为空心圆 -->
   <section
+    v-if="isKnot"
+    class="graph-node graph-knot"
+    tabindex="0"
+    :data-node-id="node.id"
+    :class="{ selected, moving, connected: knotConnected }"
+    :aria-label="knotConnected ? '中继点' : '中继点（未连接）'"
+    :style="{
+      transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
+      width: KNOT_DIAMETER + 'px',
+      height: KNOT_DIAMETER + 'px',
+      '--knot-color': knotColor,
+      '--port-color': knotColor,
+    }"
+    v-port-tip="knotTip"
+    @pointerdown.stop="emit('begin-drag', $event)"
+    @focus.self="emit('select-for-edit')"
+    @keydown="onNodeKeydown"
+  >
+    <button
+      v-if="knotInput"
+      type="button"
+      class="port knot-port knot-in"
+      :data-port-node="node.id"
+      :data-input="knotInput.key"
+      :data-port-type="knotInput.typeId"
+      :class="portStates({ id: node.id, input: knotInput.key })"
+      :aria-pressed="samePort(pendingPort, { id: node.id, input: knotInput.key })"
+      :aria-label="'中继点输入'"
+      @pointerenter="emit('hover-port', { id: node.id, input: knotInput.key })"
+      @pointerleave="emit('hover-port', undefined)"
+      @focus="emit('focus-port', { id: node.id, input: knotInput.key })"
+      @blur="emit('focus-port', undefined)"
+      @pointerdown="emit('start-port', $event, { id: node.id, input: knotInput.key })"
+      @click="!$event.detail && emit('activate-port', { id: node.id, input: knotInput.key })"
+      @contextmenu.prevent.stop="emit('disconnect', knotInput.key)"
+    />
+    <span class="knot-dot" :class="{ connected: knotConnected }" aria-hidden="true" />
+    <button
+      v-if="knotOutput"
+      type="button"
+      class="port knot-port knot-out"
+      :data-port-node="node.id"
+      :data-output="knotOutput.key"
+      :data-port-type="knotOutput.typeId"
+      :class="portStates({ id: node.id, output: knotOutput.key })"
+      :aria-pressed="samePort(pendingPort, { id: node.id, output: knotOutput.key })"
+      :aria-label="'中继点输出'"
+      @pointerenter="emit('hover-port', { id: node.id, output: knotOutput.key })"
+      @pointerleave="emit('hover-port', undefined)"
+      @focus="emit('focus-port', { id: node.id, output: knotOutput.key })"
+      @blur="emit('focus-port', undefined)"
+      @pointerdown="emit('start-port', $event, { id: node.id, output: knotOutput.key })"
+      @click="!$event.detail && emit('activate-port', { id: node.id, output: knotOutput.key })"
+    />
+  </section>
+
+  <section
+    v-else
     class="graph-node"
     tabindex="0"
     :data-node-id="node.id"
@@ -477,5 +567,72 @@ function onNodeKeydown(event: KeyboardEvent): void {
   .port {
     min-width: 44px;
   }
+}
+
+/* ── 中继点（knot）14px 圆点样式 ── */
+.graph-knot {
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  display: grid;
+  place-items: center;
+  overflow: visible;
+}
+.graph-knot.selected,
+.graph-knot:focus-visible {
+  box-shadow: none;
+}
+.knot-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 2.5px solid var(--knot-color);
+  background: #0b101b;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    background-color 0.12s ease;
+  pointer-events: none;
+}
+.knot-dot.connected {
+  background: var(--knot-color);
+  box-shadow:
+    0 0 0 2px #0b101b,
+    0 0 8px color-mix(in srgb, var(--knot-color) 65%, transparent);
+}
+.graph-knot:hover .knot-dot {
+  transform: scale(1.16);
+}
+.graph-knot.selected .knot-dot,
+.graph-knot:focus-visible .knot-dot {
+  box-shadow:
+    0 0 0 2px #0b101b,
+    0 0 0 4px rgba(56, 232, 255, 0.72),
+    0 0 12px color-mix(in srgb, var(--knot-color) 72%, transparent);
+}
+.knot-port {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  z-index: 2;
+}
+.knot-port:hover,
+.knot-port:focus-visible,
+.knot-port.port-pending,
+.knot-port.port-related {
+  background: color-mix(in srgb, var(--knot-color) 18%, transparent);
+}
+.knot-in {
+  left: -8px;
+}
+.knot-out {
+  right: -8px;
 }
 </style>

@@ -6,6 +6,7 @@
  * - 仅在版本受支持且全部节点检查无误后才写入 IndexedDB 贴图缓存并产出可加载的 `DocumentState`。
  */
 
+import type { CanvasFrame } from '@starry/node-canvas'
 import {
   cloneAggregateDef,
   collectTransitiveAggregateIds,
@@ -38,6 +39,7 @@ export interface DocumentState {
   name: string
   preset?: ShowcaseId | undefined
   graph: Graph
+  frames?: CanvasFrame[] | undefined
   assets?: Record<string, TextureAssetRecord> | undefined
   uniforms?: MaterialUniformDef[] | undefined
   attributes?: MaterialAttributeDef[] | undefined
@@ -191,6 +193,7 @@ export function parseDocumentDetailed(text: string): ParseDocumentResult {
       name: doc.name,
       ...(doc.preset ? { preset: doc.preset } : {}),
       graph: doc.graph,
+      ...(doc.frames && doc.frames.length > 0 ? { frames: doc.frames } : {}),
       ...(cleanAssets ? { assets: cleanAssets } : {}),
       ...(doc.uniforms && doc.uniforms.length > 0 ? { uniforms: doc.uniforms } : {}),
       ...(doc.attributes && doc.attributes.length > 0 ? { attributes: doc.attributes } : {}),

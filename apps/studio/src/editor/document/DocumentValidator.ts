@@ -7,6 +7,12 @@
  */
 
 import {
+  FRAME_MIN_HEIGHT,
+  FRAME_MIN_WIDTH,
+  FRAME_TEXT_MAX_LEN,
+  FRAME_TITLE_MAX_LEN,
+} from '@starry/node-canvas'
+import {
   AGGREGATE_INPUT_KIND,
   AGGREGATE_OUTPUT_KIND,
   definitionOf,
@@ -45,8 +51,6 @@ import {
   MAX_AGGREGATE_PORTS,
   MAX_AGGREGATES,
   MAX_DOCUMENT_ASSETS,
-  MAX_GRAPH_EDGES,
-  MAX_GRAPH_NODES,
   MAX_IMAGE_DATA_URL_CHARS,
   MAX_MATERIAL_DEFS,
 } from './DocumentLimits'
@@ -296,6 +300,54 @@ export function validateNodeStrict(value: unknown, ctx: NodeValidationContext): 
   return { ok: true }
 }
 
+/** 严格校验可选的画布框架注释数组（字段合法性、唯一 ID、最小尺寸与字符长度上限）。 */
+export function validateFramesStrict(value: unknown, scopeLabel = ''): ValidationResult {
+  if (!Array.isArray(value)) {
+    return { ok: false, reason: `${scopeLabel}框架注释列表格式无效` }
+  }
+  const seenIds = new Set<string>()
+  for (const item of value) {
+    if (!isRecord(item)) {
+      return { ok: false, reason: `${scopeLabel}存在格式损坏的框架注释对象` }
+    }
+    if (
+      typeof item.id !== 'string' ||
+      !item.id ||
+      item.id.length > 128 ||
+      FORBIDDEN_IDENT_KEYS.has(item.id) ||
+      seenIds.has(item.id)
+    ) {
+      return { ok: false, reason: `${scopeLabel}框架注释标识「${String(item.id)}」无效或重复` }
+    }
+    seenIds.add(item.id)
+    if (
+      typeof item.x !== 'number' ||
+      typeof item.y !== 'number' ||
+      typeof item.width !== 'number' ||
+      typeof item.height !== 'number' ||
+      !Number.isFinite(item.x + item.y + item.width + item.height)
+    ) {
+      return { ok: false, reason: `${scopeLabel}框架注释「${item.id}」几何坐标或尺寸无效` }
+    }
+    if (item.width < FRAME_MIN_WIDTH || item.height < FRAME_MIN_HEIGHT) {
+      return {
+        ok: false,
+        reason: `${scopeLabel}框架注释「${item.id}」尺寸小于最小限制（${FRAME_MIN_WIDTH} × ${FRAME_MIN_HEIGHT}）`,
+      }
+    }
+    if (typeof item.title !== 'string' || item.title.length > FRAME_TITLE_MAX_LEN) {
+      return { ok: false, reason: `${scopeLabel}框架注释「${item.id}」标题无效或超过 ${FRAME_TITLE_MAX_LEN} 字符` }
+    }
+    if (typeof item.text !== 'string' || item.text.length > FRAME_TEXT_MAX_LEN) {
+      return { ok: false, reason: `${scopeLabel}框架注释「${item.id}」正文无效或超过 ${FRAME_TEXT_MAX_LEN} 字符` }
+    }
+    if (typeof item.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(item.color)) {
+      return { ok: false, reason: `${scopeLabel}框架注释「${item.id}」颜色格式无效` }
+    }
+  }
+  return { ok: true }
+}
+
 /** 校验单条连线对象的端口引用字段类型。 */
 export function isValidEdge(value: unknown): value is Edge {
   return (
@@ -415,8 +467,9 @@ export function validateAggregateDefsStrict(value: unknown): ValidationResult {
     if (!isRecord(item.graph) || !Array.isArray(item.graph.nodes) || !Array.isArray(item.graph.edges)) {
       return { ok: false, reason: `自定义节点「${item.name}」缺少合法子图结构` }
     }
-    if (item.graph.nodes.length > MAX_GRAPH_NODES || item.graph.edges.length > MAX_GRAPH_EDGES) {
-      return { ok: false, reason: `自定义节点「${item.name}」子图规模超过上限` }
+    if (item.frames !== undefined) {
+      const fCheck = validateFramesStrict(item.frames, `自定义节点「${item.name}」`)
+      if (!fCheck.ok) return fCheck
     }
     ids.add(item.id)
   }
@@ -532,6 +585,10 @@ export function validateDocumentStrict(value: unknown): ValidationResult {
     const aggCheck = validateAggregateDefsStrict(value.aggregates)
     if (!aggCheck.ok) return aggCheck
   }
+  if (value.frames !== undefined) {
+    const frameCheck = validateFramesStrict(value.frames)
+    if (!frameCheck.ok) return frameCheck
+  }
 
   const aggregates = (value.aggregates as AggregateNodeDef[] | undefined) ?? []
   const uniforms = value.uniforms as MaterialUniformDef[] | undefined
@@ -549,10 +606,10 @@ export function validateDocumentStrict(value: unknown): ValidationResult {
     return { ok: false, reason: '文档缺少有效的节点图结构' }
   }
   const { nodes, edges } = value.graph
-  if (!Array.isArray(nodes) || nodes.length > MAX_GRAPH_NODES || !Array.isArray(edges) || edges.length > MAX_GRAPH_EDGES) {
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) {
     return {
       ok: false,
-      reason: `节点或连线数量格式无效或超过上限（${MAX_GRAPH_NODES} 节点 / ${MAX_GRAPH_EDGES} 连线）`,
+      reason: '节点或连线列表格式无效',
     }
   }
 

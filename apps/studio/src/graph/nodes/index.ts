@@ -12,6 +12,7 @@ import {
 } from './materials'
 import { mathNodes } from './math'
 import { noiseNodes } from './noise'
+import { organizeNodes } from './organize'
 import { outputNodes } from './outputs'
 import { spaceNodes } from './space'
 import { textureNodes } from './texture'
@@ -22,6 +23,7 @@ export { visiblePhysicalInputKeys, visiblePhysicalSections }
 /** 全部内置节点按领域分组汇总的全局唯一注册清单（共 168 个节点）。 */
 export const allNodes: readonly NodeDefinition[] = [
   ...inputNodes,
+  ...organizeNodes,
   ...geometryNodes,
   ...spaceNodes,
   ...transformNodes,

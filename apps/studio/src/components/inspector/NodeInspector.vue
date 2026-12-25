@@ -30,6 +30,7 @@ import { portTypes } from '../../adapters/PortTypes'
 import { useEditorContext } from '../../editor/state/editorContext'
 import Icon from '../common/Icon.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
+import FrameInspector from './FrameInspector.vue'
 import InspectorParamItem from './InspectorParamItem.vue'
 import InspectorSignatureControls from './InspectorSignatureControls.vue'
 import MaterialDefSelect from './MaterialDefSelect.vue'
@@ -218,7 +219,14 @@ function onAggregateInputChange(portKey: string): void {
 
 <template>
   <section class="properties">
-    <template v-if="current">
+    <FrameInspector
+      v-if="editor.selectedFrame.value"
+      :frame="editor.selectedFrame.value"
+      @update="(patch, txKey) => editor.updateFrameMeta(editor.selectedFrame.value!.id, patch, txKey)"
+      @finish="editor.endTransaction()"
+      @remove="actions.remove()"
+    />
+    <template v-else-if="current">
       <div v-if="editor.selectedIds.value.size > 1" class="multi-select-banner">
         <span>已框选 {{ editor.selectedIds.value.size }} 个节点</span>
         <button type="button" @click="actions.remove()">删除所选</button>

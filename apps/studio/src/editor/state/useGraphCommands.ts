@@ -35,6 +35,7 @@ import {
   tryConnectEdges,
   wouldAggregateCreateCycle,
   type AggregateNodeDef,
+  type Edge,
   type GNode,
   type Graph,
   type Kind,
@@ -46,12 +47,7 @@ import {
 import { putAssetBlob, putAssetDataUrl } from '../../gpu/assets/AssetBlobStore'
 import type { TextureAssetRecord } from '../../gpu/types'
 import type { DocumentMode, DocumentState } from '../document/DocumentCodec'
-import {
-  MAX_AGGREGATES,
-  MAX_DOCUMENT_ASSETS,
-  MAX_GRAPH_EDGES,
-  MAX_GRAPH_NODES,
-} from '../document/DocumentLimits'
+import { MAX_AGGREGATES, MAX_DOCUMENT_ASSETS } from '../document/DocumentLimits'
 import {
   applyLockedNodeSignature,
   collectReferencedAssetIds,
@@ -214,9 +210,6 @@ export function useGraphCommands({
     }
 
     const nodes = graph.value.nodes
-    if (nodes.length >= MAX_GRAPH_NODES) {
-      return { ok: false, reason: `当前画布节点数量已达上限（${MAX_GRAPH_NODES} 个）` }
-    }
     if (isOutputAnchorKind(kind)) {
       const existing = nodes.find(n => n.kind === kind)
       if (existing) {
@@ -331,10 +324,17 @@ export function useGraphCommands({
     moveMany([{ id, x, y }])
   }
 
-  /** 删除当前选中节点：着色器模式保护最后一个材质输出，自定义节点模式保护专属自定义输出节点。 */
-  function removeNode(): { removed: number; keptOutput: boolean; keptAggregateAnchor: boolean } {
+  /** 删除当前选中节点：中继点默认执行「溶解」重连上下游以保留数据流；传 `hardDelete: true`（Shift+Delete）则彻底删除。 */
+  function removeNode(options?: { hardDelete?: boolean }): {
+    removed: number
+    dissolvedReroutes: number
+    keptOutput: boolean
+    keptAggregateAnchor: boolean
+  } {
     const targets = selectedIds.value.size > 0 ? selectedIds.value : new Set(selected.value ? [selected.value] : [])
-    if (targets.size === 0) return { removed: 0, keptOutput: false, keptAggregateAnchor: false }
+    if (targets.size === 0) {
+      return { removed: 0, dissolvedReroutes: 0, keptOutput: false, keptAggregateAnchor: false }
+    }
 
     const totalOutputs = graph.value.nodes.filter(n => isOutputKind(n.kind)).length
     let outputsDeleted = 0
@@ -358,17 +358,115 @@ export function useGraphCommands({
       }
     }
 
-    if (removable.size === 0) return { removed: 0, keptOutput, keptAggregateAnchor }
+    if (removable.size === 0) {
+      return { removed: 0, dissolvedReroutes: 0, keptOutput, keptAggregateAnchor }
+    }
+
+    const dissolveIds = new Set<string>()
+    if (!options?.hardDelete) {
+      for (const node of graph.value.nodes) {
+        if (removable.has(node.id) && node.kind === 'reroute') {
+          dissolveIds.add(node.id)
+        }
+      }
+    }
+
     remember()
+    const currentEdges = graph.value.edges
     const remainingNodes = graph.value.nodes.filter(n => !removable.has(n.id))
-    const remainingEdges = graph.value.edges.filter(e => !removable.has(e.from) && !removable.has(e.to))
+    let nextEdges = currentEdges.filter(e => !removable.has(e.from) && !removable.has(e.to))
+
+    // 溶解中继点：把每个待溶解中继点的上游来源直接重连到所有保留的下游输入端口
+    if (dissolveIds.size > 0) {
+      const incomingByReroute = new Map<string, Edge>()
+      for (const e of currentEdges) {
+        if (dissolveIds.has(e.to) && e.input === 'in') {
+          incomingByReroute.set(e.to, e)
+        }
+      }
+      const resolveUpstream = (
+        startRerouteId: string,
+      ): { from: string; output?: string | undefined } | null => {
+        let curId = startRerouteId
+        const visited = new Set<string>()
+        while (dissolveIds.has(curId)) {
+          if (visited.has(curId)) return null
+          visited.add(curId)
+          const inEdge = incomingByReroute.get(curId)
+          if (!inEdge) return null
+          if (!dissolveIds.has(inEdge.from)) {
+            if (removable.has(inEdge.from)) return null
+            return { from: inEdge.from, output: inEdge.output }
+          }
+          curId = inEdge.from
+        }
+        return null
+      }
+
+      const reconnected: Edge[] = []
+      for (const e of currentEdges) {
+        if (!dissolveIds.has(e.from) || removable.has(e.to)) continue
+        const upstream = resolveUpstream(e.from)
+        if (!upstream) continue
+        if (upstream.from === e.to) continue
+        const already = nextEdges.some(ex => ex.to === e.to && ex.input === e.input)
+        if (!already) {
+          reconnected.push({
+            from: upstream.from,
+            ...(upstream.output !== undefined ? { output: upstream.output } : {}),
+            to: e.to,
+            input: e.input,
+          })
+        }
+      }
+      if (reconnected.length > 0) {
+        nextEdges = [...nextEdges, ...reconnected]
+      }
+    }
+
     graph.value.nodes = remainingNodes
-    graph.value.edges = pruneInvalidEdges({ nodes: remainingNodes, edges: remainingEdges })
+    graph.value.edges = pruneInvalidEdges({ nodes: remainingNodes, edges: nextEdges })
     pruneUnusedAssetsInDoc(doc.value)
     const next = remainingNodes[0]?.id ?? ''
     selected.value = next
     selectedIds.value = next ? new Set([next]) : new Set()
-    return { removed: removable.size, keptOutput, keptAggregateAnchor }
+    return {
+      removed: removable.size,
+      dissolvedReroutes: dissolveIds.size,
+      keptOutput,
+      keptAggregateAnchor,
+    }
+  }
+
+  /** 在指定连线上点击位置插入一个中继点（将 `A -> B` 拆成 `A -> R -> B`，记为单条撤销记录）。 */
+  function insertRerouteOnEdge(edge: Edge, worldPoint: { x: number; y: number }): string | null {
+    const idx = graph.value.edges.findIndex(
+      e => e.from === edge.from && e.output === edge.output && e.to === edge.to && e.input === edge.input,
+    )
+    if (idx < 0) return null
+    remember()
+    const reroute = makeNode('reroute', Math.round(worldPoint.x - 7), Math.round(worldPoint.y - 7))
+    graph.value.nodes.push(reroute)
+    const nextEdges = [...graph.value.edges]
+    nextEdges.splice(
+      idx,
+      1,
+      {
+        from: edge.from,
+        ...(edge.output !== undefined ? { output: edge.output } : {}),
+        to: reroute.id,
+        input: 'in',
+      },
+      {
+        from: reroute.id,
+        to: edge.to,
+        input: edge.input,
+      },
+    )
+    graph.value.edges = nextEdges
+    selected.value = reroute.id
+    selectedIds.value = new Set([reroute.id])
+    return reroute.id
   }
 
   /** 先验证替换后的整张图，再一次性提交新连线；失败时返回精确的结构化类型错误说明。 */
@@ -379,9 +477,6 @@ export function useGraphCommands({
     }
     const result = tryConnectEdges(graph.value, from, to, input, output)
     if (!result.ok) return { ok: false, message: result.diagnostic.message }
-    if (result.edges.length > MAX_GRAPH_EDGES) {
-      return { ok: false, message: `当前画布连线数量已达上限（${MAX_GRAPH_EDGES} 条）` }
-    }
     remember()
     graph.value.edges = result.edges
     return { ok: true }
@@ -554,6 +649,7 @@ export function useGraphCommands({
     move,
     moveMany,
     removeNode,
+    insertRerouteOnEdge,
     connect,
     disconnect,
     compatiblePorts,

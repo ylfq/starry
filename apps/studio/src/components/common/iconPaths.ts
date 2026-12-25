@@ -155,4 +155,12 @@ export const ICON_PATHS: Readonly<Record<string, string>> = {
   'arrow-down': '<path d="M12 6v12m-5-5 5 5 5-5"/>',
   import: '<path d="M12 3v12m-4-4 4 4 4-4M4 14v5a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-5"/>',
   mcp: '<circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="6.5" r="2.2"/><circle cx="18.5" cy="17.5" r="2.2"/><path d="M8 11.2 16.4 7.4M8 12.8l8.4 3.8M18.5 8.7v6.6"/>',
+  reroute: '<path d="M3 12h5.5M15.5 12H21"/><circle cx="12" cy="12" r="3.5"/>',
+  frame: '<rect x="3" y="4" width="18" height="16" rx="2.5" stroke-dasharray="3.2 2"/><path d="M3 9h18M7 6.5h5"/>',
+  scene: '<path d="m12 3 8.5 4.8v8.4L12 21l-8.5-4.8V7.8z"/><path d="M3.5 7.8 12 12.5l8.5-4.7M12 12.5V21"/>',
+  projects: '<rect x="3" y="4" width="7.5" height="7" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="7" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="6.5" rx="1.5"/>',
+  warning: '<path d="m12 3.5 9 16H3zM12 10v4"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/>',
+  eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
+  'eye-off': '<path d="M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a16.8 16.8 0 0 1-3.3 4.1M6.3 7.7A16.5 16.5 0 0 0 2.5 12s3.5 6 9.5 6a9.6 9.6 0 0 0 4.3-1"/>',
+  upload: '<path d="M12 15V4m-4 4 4-4 4 4M4 15v4a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4"/>',
 }

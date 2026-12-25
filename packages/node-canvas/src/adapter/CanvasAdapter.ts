@@ -38,6 +38,8 @@ export interface RenderOutputPort {
 
 /** 单个节点在当前帧的渲染元数据。 */
 export interface NodeRenderMeta {
+  /** 节点外观形态：`'card'` 为常规多端口卡片，`'knot'` 为 14px 圆形中继点。 */
+  readonly shape?: 'card' | 'knot' | undefined
   readonly title: string
   readonly subtitle?: string
   readonly accentColor: string

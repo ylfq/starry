@@ -10,6 +10,7 @@ import {
   DEFAULT_LAYOUT_METRICS,
   GraphCanvas as CoreGraphCanvas,
   previewBoxPosition,
+  type CanvasFrame,
   type Point,
   type PortRef,
 } from '@starry/node-canvas'
@@ -45,6 +46,8 @@ import StarryGalaxyOverlay from './StarryGalaxyOverlay.vue'
 
 const props = defineProps<{
   graph: Graph
+  frames?: readonly CanvasFrame[] | undefined
+  selectedFrameId?: string | undefined
   selected: string
   selectedIds: ReadonlySet<string>
   connect: (from: string, to: string, input: string, output?: string) => ConnectOutcome
@@ -61,6 +64,14 @@ const emit = defineEmits<{
   move: [id: string, x: number, y: number]
   'move-many': [updates: readonly { id: string; x: number; y: number }[]]
   disconnect: [to: string, input: string]
+  'insert-reroute': [edge: Edge, worldPoint: Point]
+  'select-frame': [id: string]
+  'rename-frame': [id: string, title: string]
+  'move-frame-with-nodes': [
+    frameUpdates: readonly { id: string; x: number; y: number }[],
+    nodeUpdates: readonly { id: string; x: number; y: number }[],
+  ]
+  'resize-frame': [update: { id: string; x: number; y: number; width: number; height: number }]
   'toggle-preview': [id: string]
   'toggle-preview-shape': [id: string]
   'edit-param': [id: string, key: string, value: ParamValue]
@@ -309,6 +320,8 @@ defineExpose({
     <CoreGraphCanvas
       ref="coreCanvas"
       :graph="graph as { nodes: readonly GNode[]; edges: readonly Edge[] }"
+      :frames="frames ?? []"
+      :selected-frame-id="selectedFrameId ?? ''"
       :adapter="canvasAdapter"
       :selected="selected"
       :selected-ids="selectedIds"
@@ -323,6 +336,11 @@ defineExpose({
       @move="(id, x, y) => emit('move', id, x, y)"
       @move-many="emit('move-many', $event)"
       @disconnect="(to, input) => emit('disconnect', to, input)"
+      @insert-reroute="(edge, pt) => emit('insert-reroute', edge, pt)"
+      @select-frame="emit('select-frame', $event)"
+      @rename-frame="(id, title) => emit('rename-frame', id, title)"
+      @move-frame-with-nodes="(f, n) => emit('move-frame-with-nodes', f, n)"
+      @resize-frame="emit('resize-frame', $event)"
       @toggle-preview="emit('toggle-preview', $event)"
       @add="emit('add')"
       @drop-node="onDropNode"
@@ -403,6 +421,7 @@ defineExpose({
           ref="galaxyRef"
           v-model:ready="galaxyReady"
           :graph="graph"
+          :frames="frames"
           :meta-by-id="metaById"
           :bounds="bounds"
           :offset="offset"

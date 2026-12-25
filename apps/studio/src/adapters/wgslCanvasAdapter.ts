@@ -6,6 +6,7 @@
 
 import {
   DEFAULT_LAYOUT_METRICS,
+  KNOT_DIAMETER,
   cardHeightFromCounts,
   type CanvasAdapter,
   type CanvasDragDropAdapter,
@@ -70,6 +71,7 @@ const FALLBACK_PORT_STYLE: PortVisualStyle = Object.freeze({
 
 /** 按 WGSL 业务节点分组与类型决定节点卡片宽度（px）。 */
 export function wgslNodeWidth(kind: Kind): number {
+  if (kind === 'reroute') return KNOT_DIAMETER
   if (isAggregateKind(kind) || isAggregateOutputKind(kind)) return 216
   if (isOutputKind(kind) || isVertexOutputKind(kind) || isMaterialShaderKind(kind)) return 224
   return isWideCardKind(kind) ? 212 : 200
@@ -105,7 +107,10 @@ function resolveWgslNodeMetaWithEdges(
   const sig = nodeSignature(node)
   const previewEnabled = isPreviewEnabled(node)
   const isNoPreviewKind =
-    isOutputKind(node.kind) || isVertexOutputKind(node.kind) || isAggregateOutputKind(node.kind)
+    node.kind === 'reroute' ||
+    isOutputKind(node.kind) ||
+    isVertexOutputKind(node.kind) ||
+    isAggregateOutputKind(node.kind)
   const visibleKeys =
     node.kind === 'physicalMaterial' ? visiblePhysicalInputKeys(node, connectedInputs) : null
   const visTag = visibleKeys ? [...visibleKeys].join(',') : ''
@@ -166,10 +171,15 @@ function resolveWgslNodeMetaWithEdges(
     })
   }
 
+  const isKnot = node.kind === 'reroute'
+  const knotPortType = sig.output ?? sig.inputs[0]?.type ?? 'scalar'
+  const knotAccent = (FROZEN_PORT_STYLES[knotPortType] ?? FALLBACK_PORT_STYLE).color
+
   const meta: NodeRenderMeta = Object.freeze({
+    ...(isKnot ? { shape: 'knot' as const } : {}),
     title: nodeLabel(node),
     subtitle,
-    accentColor: def.color,
+    accentColor: isKnot ? knotAccent : def.color,
     icon: def.icon ?? node.kind,
     width: wgslNodeWidth(node.kind),
     inputs: mappedInputs,

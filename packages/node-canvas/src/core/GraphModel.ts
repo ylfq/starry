@@ -34,3 +34,33 @@ export type PortRef =
 
 /** 建立连线的结果契约。 */
 export type ConnectOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
+
+/** 画布框架注释最小尺寸与字段长度约束（不进入计算图）。 */
+export const FRAME_MIN_WIDTH = 120
+export const FRAME_MIN_HEIGHT = 60
+export const FRAME_TITLE_MAX_LEN = 120
+export const FRAME_TEXT_MAX_LEN = 4000
+
+/** 与节点强调色风格一致的 8 色框架预设色板。 */
+export const FRAME_COLOR_PRESETS: readonly { readonly hex: string; readonly label: string }[] = [
+  { hex: '#64748b', label: '岩灰' },
+  { hex: '#38e8ff', label: '天青' },
+  { hex: '#60a5fa', label: '蔚蓝' },
+  { hex: '#818cf8', label: '靛蓝' },
+  { hex: '#a78bfa', label: '紫罗兰' },
+  { hex: '#34d399', label: '翠绿' },
+  { hex: '#f59e0b', label: '琥珀' },
+  { hex: '#f472b6', label: '玫瑰' },
+] as const
+
+/** 画布框架注释数据模型（独立于计算图节点，按几何包含关系联动移动）。 */
+export interface CanvasFrame {
+  id: string
+  x: number
+  y: number
+  width: number
+  height: number
+  title: string
+  text: string
+  color: string
+}

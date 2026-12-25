@@ -7,7 +7,15 @@ import { ref, watch, type Ref, type WatchStopHandle } from 'vue'
 import type { CanvasTarget } from 'three/webgpu'
 import type { ShowcaseId } from '../../showcase'
 import type { GPUContext } from '../core/GPUContext'
-import { is3DPreviewMode, isRotatablePreviewMode, type PreviewMode } from '../types'
+import {
+  clampExposure,
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  is3DPreviewMode,
+  isRotatablePreviewMode,
+  type PreviewMode,
+  type ToneMappingMode,
+} from '../types'
 import { ShowcaseProgramPool, type CompiledShowcaseProgram } from './ShowcaseProgramPool'
 
 interface ShowcaseSurface {
@@ -67,6 +75,8 @@ export class ShowcaseRenderer {
   private lastTick = 0
   private lastDraw = 0
   private pausedForModal = false
+  private toneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING
+  private exposure = DEFAULT_EXPOSURE
   private disposed = false
 
   private readonly reduceMotion: boolean
@@ -148,6 +158,24 @@ export class ShowcaseRenderer {
       if (program?.animated) {
         surface.dirty = true
       }
+    }
+    this.schedule()
+  }
+
+  /** 切换全局色调映射算法：在后台重新预热各案例材质，完成后无缝刷新。 */
+  setToneMapping(mode: ToneMappingMode): void {
+    if (this.toneMapping === mode) return
+    this.toneMapping = mode
+    this.pool.setToneMapping(mode)
+  }
+
+  /** 更新全局曝光倍率并标记全部可见案例表面重绘。 */
+  setExposure(nextExposure: number): void {
+    const clamped = clampExposure(nextExposure)
+    if (Object.is(this.exposure, clamped)) return
+    this.exposure = clamped
+    for (const surface of this.surfaces.values()) {
+      surface.dirty = true
     }
     this.schedule()
   }
@@ -435,6 +463,8 @@ export class ShowcaseRenderer {
         pitch: surface.pitch,
         zoom: surface.zoom,
         envIntensity: surface.envIntensity,
+        toneMapping: program.toneMapping,
+        exposure: this.exposure,
         pbrScene: program.pbrScene,
       })
       surface.dirty = false

@@ -12,12 +12,19 @@ import {
   serializeDocumentWithAssets,
 } from '../../editor/document/DocumentCodec'
 import { MAX_IMPORT_FILE_BYTES } from '../../editor/document/DocumentLimits'
+import {
+  DEFAULT_TONE_MAPPING,
+  isToneMappingMode,
+  TONE_MAPPING_MODES,
+  type ToneMappingMode,
+} from '../../gpu/types'
 import { isFixedPreviewResolution, PREVIEW_RESOLUTIONS } from '../../editor/preview/PreviewShapes'
 import { useEditorContext, type DialogKind } from '../../editor/state/editorContext'
 import { downloadTextFile } from '../../utils/download'
 import Icon from '../common/Icon.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
 import McpDialogContent from './McpDialogContent.vue'
+import ProjectBrowserContent from './ProjectBrowserContent.vue'
 
 export type { DialogKind }
 
@@ -27,6 +34,7 @@ const dialog = ref<HTMLDialogElement>()
 const upload = ref<HTMLInputElement>()
 const modal = ref<DialogKind | ''>('')
 const rename = ref('')
+const exportToneMapping = ref<ToneMappingMode>(DEFAULT_TONE_MAPPING)
 const busyTask = ref<'png' | 'zip' | ''>('')
 const dialogError = ref('')
 
@@ -35,12 +43,14 @@ const tips: readonly [string, string][] = [
   ['平移画布', '中键拖动 / 空格 + 拖动'],
   ['框选节点', '左键拖动（Shift 加选）'],
   ['全选节点', 'Ctrl + A'],
+  ['用框架注释包住选中节点', 'Ctrl + G'],
+  ['在连线上插入中继点', 'Alt + 单击连线'],
   ['缩放画布 / 3D 视窗', '滚轮'],
   ['适应画布视图', 'F'],
   ['切换星图', 'G'],
   ['从星图定位节点', '双击星点'],
   ['折叠左 / 右侧边栏', '[ / ]'],
-  ['删除选中节点或连线', 'Delete'],
+  ['删除节点 / 溶解中继点 / 删框架', 'Delete（Shift+Delete 彻底删中继）'],
   ['撤销 / 重做', 'Ctrl + Z / Ctrl + Shift + Z'],
 ]
 
@@ -48,6 +58,7 @@ const tips: readonly [string, string][] = [
 
 async function open(type: DialogKind): Promise<void> {
   if (type === 'document') rename.value = editor.doc.value.name
+  if (type === 'export') exportToneMapping.value = preview.toneMapping.value
   dialogError.value = ''
   modal.value = type
   await nextTick()
@@ -92,10 +103,22 @@ const exportResolutionOptions: readonly StudioSelectOption[] = PREVIEW_RESOLUTIO
   badge: 'px',
 }))
 
+const exportToneMappingOptions: readonly StudioSelectOption[] = TONE_MAPPING_MODES.map(item => ({
+  value: item.id,
+  label: item.label,
+  description: item.description,
+}))
+
 function onResolutionChange(nextValue: string): void {
   const parsed = Number(nextValue)
   if (isFixedPreviewResolution(parsed)) {
     preview.exportResolution.value = parsed
+  }
+}
+
+function onExportToneMappingChange(nextValue: string): void {
+  if (isToneMappingMode(nextValue)) {
+    exportToneMapping.value = nextValue
   }
 }
 
@@ -106,7 +129,7 @@ async function handleExportPNG(): Promise<void> {
   dialogError.value = ''
   busyTask.value = 'png'
   try {
-    await actions.exportPng(preview.exportResolution.value)
+    await actions.exportPng(preview.exportResolution.value, exportToneMapping.value)
     close()
     shell.notify('PNG 图像已导出')
   } catch {
@@ -121,7 +144,7 @@ async function handleExportMrtZip(): Promise<void> {
   dialogError.value = ''
   busyTask.value = 'zip'
   try {
-    await actions.exportMrtZip(preview.exportResolution.value)
+    await actions.exportMrtZip(preview.exportResolution.value, exportToneMapping.value)
     close()
     shell.notify('MRT 多目标贴图包 (.zip) 已单遍烘焙导出')
   } catch {
@@ -198,7 +221,7 @@ defineExpose({ open, isOpen })
   <dialog
     ref="dialog"
     class="studio-dialog dialog"
-    :class="{ 'dialog-wide': modal === 'mcp' }"
+    :class="{ 'dialog-wide': modal === 'mcp', 'dialog-projects': modal === 'projects' }"
     @cancel="
       dialogError = '';
       modal = ''
@@ -217,11 +240,13 @@ defineExpose({ open, isOpen })
               ? '操作与快捷键'
               : modal === 'mcp'
                 ? 'MCP 本地桥接与接入配置'
-                : modal === 'export'
-                  ? editor.activeMode.value === 'aggregate'
-                    ? '导出自定义节点与 TSL 函数'
-                    : '导出着色器、图像与代码'
-                  : '项目设置'
+                : modal === 'projects'
+                  ? '项目浏览器'
+                  : modal === 'export'
+                    ? editor.activeMode.value === 'aggregate'
+                      ? '导出自定义节点与 TSL 函数'
+                      : '导出着色器、图像与代码'
+                    : '项目设置'
           }}
         </h2>
         <button class="icon-button" aria-label="关闭" @click="close">
@@ -243,6 +268,8 @@ defineExpose({ open, isOpen })
 
       <McpDialogContent v-else-if="modal === 'mcp'" />
 
+      <ProjectBrowserContent v-else-if="modal === 'projects'" @close="close" />
+
       <template v-else-if="modal === 'export'">
         <p>
           {{
@@ -262,6 +289,19 @@ defineExpose({ open, isOpen })
             :menu-min-width="136"
             mono
             @change="onResolutionChange"
+          />
+        </div>
+
+        <div v-if="editor.activeMode.value === 'shader'" class="dialog-resolution">
+          <span>色调映射（sRGB 通道）</span>
+          <StudioSelect
+            class="dialog-resolution-select"
+            :model-value="exportToneMapping"
+            :options="exportToneMappingOptions"
+            aria-label="导出色调映射"
+            align="right"
+            :menu-min-width="236"
+            @change="onExportToneMappingChange"
           />
         </div>
 
@@ -326,7 +366,7 @@ defineExpose({ open, isOpen })
           <button class="primary" :disabled="!rename.trim()" @click="saveName">保存名称</button>
         </div>
 
-        <div class="template-divider">新建工作台模板（支持 Ctrl+Z 撤销恢复）</div>
+        <div class="template-divider">新建独立项目（保留原项目，支持 Ctrl+Z 撤销返回）</div>
         <div class="template-list">
           <button type="button" class="dialog-choice compact" @click="createNewMaterial">
             <Icon name="materialOutput" />
@@ -359,6 +399,9 @@ defineExpose({ open, isOpen })
 <style scoped>
 .dialog-wide {
   width: min(540px, calc(100vw - 28px));
+}
+.dialog-projects {
+  width: min(680px, calc(100vw - 28px));
 }
 .template-divider {
   margin-top: 16px;

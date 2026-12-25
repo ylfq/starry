@@ -11,7 +11,7 @@ import Icon from '../common/Icon.vue'
 defineProps<{ galaxyActive: boolean }>()
 const emit = defineEmits<{ 'toggle-galaxy': [] }>()
 
-const { editor, shell, actions } = useEditorContext()
+const { editor, scene, shell, actions } = useEditorContext()
 </script>
 
 <template>
@@ -38,6 +38,29 @@ const { editor, shell, actions } = useEditorContext()
         <Icon name="search" :size="12" />
         <span>节点</span>
       </button>
+
+      <!-- 从场景跳转编辑着色器时的面包屑与快捷返回按钮 -->
+      <nav
+        v-if="scene.sceneContext.value && editor.activeMode.value === 'shader'"
+        class="scene-ctx-breadcrumb"
+        aria-label="场景编辑联动路径"
+      >
+        <button
+          v-tip="'返回场景视图（当前着色器已自动保存）'"
+          type="button"
+          class="scene-back-btn"
+          @click="actions.returnToScene()"
+        >
+          <Icon name="arrow-left" :size="12" />
+          <span>返回场景</span>
+        </button>
+        <span class="scene-crumb-label">
+          <Icon name="scene" :size="12" />
+          {{ scene.sceneContext.value.sceneName }}
+        </span>
+        <span class="crumb-sep">›</span>
+        <span class="scene-crumb-shader">{{ editor.doc.value.name }}</span>
+      </nav>
 
       <!-- 自定义节点纯运算子图编辑面包屑导航 -->
       <nav v-if="editor.activeMode.value === 'aggregate'" class="agg-breadcrumb" aria-label="自定义节点编辑路径">
@@ -94,6 +117,16 @@ const { editor, shell, actions } = useEditorContext()
     </div>
 
     <div class="workspace-tools">
+      <button
+        v-tip="{ text: '在画布中心创建框架注释 / 便签（框选节点后按 Ctrl+G 可直接打组）', placement: 'bottom' }"
+        type="button"
+        class="hud-action-btn"
+        aria-label="创建注释框架"
+        @click="actions.addCommentFrame()"
+      >
+        <Icon name="frame" :size="13" />
+        <span>注释</span>
+      </button>
       <button
         v-tip="{ text: galaxyActive ? '返回节点画布' : '查看星图', shortcut: 'G', placement: 'bottom' }"
         type="button"
@@ -205,5 +238,50 @@ const { editor, shell, actions } = useEditorContext()
   background: rgba(56, 189, 248, 0.16);
   color: #7ee3ff;
   font: 600 9.5px/16px var(--mono);
+}
+.scene-ctx-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 5px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  font-size: 11px;
+  min-width: 0;
+}
+.scene-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: rgba(52, 211, 153, 0.2);
+  color: #dcffef;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.scene-back-btn:hover {
+  background: rgba(52, 211, 153, 0.34);
+  color: #ffffff;
+}
+.scene-crumb-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #9bf6cf;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-crumb-shader {
+  color: #eef8ff;
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
