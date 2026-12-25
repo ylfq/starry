@@ -5,7 +5,7 @@
  */
 
 import { watch, type ComputedRef, type Ref } from 'vue'
-import type { GPUService, PreviewChannel } from '../../gpu'
+import type { GPUService, PreviewChannel, ToneMappingMode } from '../../gpu'
 import type { AggregateNodeDef, Graph } from '../../graph'
 import type { DocumentState } from '../document/DocumentCodec'
 
@@ -22,6 +22,8 @@ export interface GpuGraphSyncDeps {
   readonly previewChannel: Ref<PreviewChannel>
   readonly aggregateOutputPort: Ref<string>
   readonly envIntensity: Ref<number>
+  readonly toneMapping: Ref<ToneMappingMode>
+  readonly exposure: Ref<number>
   readonly seconds: Ref<number>
 }
 
@@ -38,6 +40,8 @@ export function useGpuGraphSync({
   previewChannel,
   aggregateOutputPort,
   envIntensity,
+  toneMapping,
+  exposure,
   seconds,
 }: GpuGraphSyncDeps): void {
   // 同步自定义聚合节点上下文（必须在 setGraph 之前，确保 GPU 编译读取到最新的聚合子图与活动接口）
@@ -100,5 +104,7 @@ export function useGpuGraphSync({
   watch(selected, id => gpu.setSelected(id), { immediate: true })
   watch(previewChannel, ch => gpu.setPreviewChannel(ch), { immediate: true })
   watch(envIntensity, val => gpu.setEnvIntensity(val), { immediate: true })
+  watch(toneMapping, mode => gpu.setToneMapping(mode), { immediate: true })
+  watch(exposure, val => gpu.setExposure(val), { immediate: true })
   watch(seconds, t => gpu.setSeconds(t), { immediate: true })
 }

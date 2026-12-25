@@ -56,11 +56,56 @@ export interface MainFrameMetrics {
   readonly programSwitched: boolean
 }
 
+/** 材质预览色调映射算法标识（与 Three.js r187 原生 ToneMapping 常量一一对应）。 */
+export type ToneMappingMode = 'none' | 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral'
+
+/** 默认色调映射算法（Khronos PBR Neutral，与历史实时预览行为一致）。 */
+export const DEFAULT_TONE_MAPPING: ToneMappingMode = 'neutral'
+
+/** 全局曝光最小值、最大值与默认值。 */
+export const EXPOSURE_MIN = 0.1
+export const EXPOSURE_MAX = 8
+export const DEFAULT_EXPOSURE = 1
+
+/** 7 种可选色调映射算法元数据清单。 */
+export const TONE_MAPPING_MODES: readonly {
+  readonly id: ToneMappingMode
+  readonly label: string
+  readonly description: string
+}[] = [
+  { id: 'none', label: '无 (None)', description: '不做色调映射，线性颜色直接截断到 [0, 1]' },
+  { id: 'linear', label: 'Linear', description: '仅按曝光倍率线性缩放，保留原始亮度比例' },
+  { id: 'reinhard', label: 'Reinhard', description: '经典柔和压缩 x/(1+x)（与旧版导出逐像素一致）' },
+  { id: 'cineon', label: 'Cineon', description: '经典电影胶片曲线，较高暗部对比度' },
+  { id: 'aces', label: 'ACES Filmic', description: '行业标准电影感高光回卷与饱和度收敛' },
+  { id: 'agx', label: 'AgX', description: '现代宽色域高光去饱和，强光下层次更自然' },
+  { id: 'neutral', label: 'Neutral', description: 'Khronos PBR 中性映射，最大程度保真基础色相' },
+] as const
+
+const TONE_MAPPING_SET = new Set<string>(TONE_MAPPING_MODES.map(m => m.id))
+
+/** 校验给定值是否为受支持的色调映射算法标识。 */
+export function isToneMappingMode(value: unknown): value is ToneMappingMode {
+  return typeof value === 'string' && TONE_MAPPING_SET.has(value)
+}
+
+/** 返回指定色调映射算法的可读名称。 */
+export function toneMappingLabel(mode: ToneMappingMode): string {
+  return TONE_MAPPING_MODES.find(m => m.id === mode)?.label ?? 'Neutral'
+}
+
+/** 将曝光值规整到合法区间 [0.1, 8]。 */
+export function clampExposure(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_EXPOSURE
+  return Math.max(EXPOSURE_MIN, Math.min(EXPOSURE_MAX, value))
+}
+
 /** 主预览相机与照明视图选项。 */
 export interface MainViewConfig {
   pitch?: number
   zoom?: number
   exposure?: number
+  toneMapping?: ToneMappingMode
   envIntensity?: number
   /** 为真时标记本次配置变更来自用户主动交互（如三维拖拽、滚轮缩放），用于自适应分辨率性能采样分类。 */
   interactive?: boolean
@@ -71,6 +116,7 @@ export interface SurfaceDrawOptions {
   pitch?: number
   zoom?: number
   exposure?: number
+  toneMapping?: ToneMappingMode
   /** 场景环境贴图强度倍率（默认 1.0，同时作用于 PMREM IBL 采样与 3D 视窗 HDR 背景亮度）。 */
   envIntensity?: number
   /** 为真时启用 3D PBR 透视场景与 HDR IBL 环境贴图；否则沿用正交场景。 */

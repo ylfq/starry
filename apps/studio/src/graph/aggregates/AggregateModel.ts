@@ -2,6 +2,7 @@
  * 自定义聚合节点（Custom Aggregation Node）数据模型、端口命名规整、深拷贝与起步模板。
  */
 
+import type { CanvasFrame } from '@starry/node-canvas/core'
 import type { MathType } from '../../math'
 import type { Graph, Kind } from '../GraphTypes'
 import { isUniformMathType, type MaterialUniformValue } from '../MaterialDefs'
@@ -53,6 +54,8 @@ export interface AggregateNodeDef {
   outputs: AggregatePortDef[]
   /** 内部纯运算子图（含 1 个 `aggregateOutput` 与 0..N 个 `aggregateInput`）。 */
   graph: Graph
+  /** 子图画布上的框架注释列表（不进入计算图）。 */
+  frames?: CanvasFrame[] | undefined
 }
 
 /** 签名解析器与 WGSL 保留关键字集合，避免端口键与类型 DSL 冲突。 */
@@ -228,6 +231,7 @@ export function cloneAggregateDef(def: AggregateNodeDef): AggregateNodeDef {
     inputs: def.inputs.map(cloneAggregatePortDef),
     outputs: def.outputs.map(cloneAggregatePortDef),
     graph: cloneGraph(def.graph),
+    ...(def.frames && def.frames.length > 0 ? { frames: def.frames.map(f => ({ ...f })) } : {}),
   }
 }
 

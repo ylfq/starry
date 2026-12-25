@@ -3,11 +3,10 @@
  * 复用全局共享 `GPUContext` 在多附件离屏 `RenderTarget({ count })` 中单次 Pass 写出全部活跃 MRT 通道并回读打包。
  */
 
-import { screenUV, sRGBTransferOETF, texture, toneMapping } from 'three/tsl'
+import { screenUV, sRGBTransferOETF, texture } from 'three/tsl'
 import {
   HalfFloatType,
   MeshBasicNodeMaterial,
-  NeutralToneMapping,
   RenderTarget,
   RGBAFormat,
   UnsignedByteType,
@@ -30,6 +29,7 @@ import {
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
 import type { TextureAssetStore } from '../assets/TextureAssetStore'
 import type { GPUContext } from '../core/GPUContext'
+import { applyToneMappingTsl } from '../core/ToneMapping'
 import type { UniformStore } from '../core/UniformStore'
 import {
   makeExportMaterial,
@@ -37,15 +37,25 @@ import {
   makeSurfaceMaterial,
   type MrtBakeTargetSpec,
 } from '../shading/MaterialFactory'
-import type { BakeChannel, PreviewChannel, PreviewMode } from '../types'
+import {
+  clampExposure,
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  type BakeChannel,
+  type PreviewChannel,
+  type PreviewMode,
+  type ToneMappingMode,
+} from '../types'
 import { buildStoreZip } from './zipStore'
 
-/** 离屏纹理烘焙与导出配置项（目标节点、烘焙通道、纹理资产库、环境光强度与聚合上下文）。 */
+/** 离屏纹理烘焙与导出配置项（目标节点、烘焙通道、色调映射与曝光、纹理资产库、环境光强度与聚合上下文）。 */
 export interface ExportGraphOptions {
   targetId?: string | undefined
   channel?: BakeChannel | undefined
   assets?: TextureAssetStore | undefined
   envIntensity?: number | undefined
+  toneMapping?: ToneMappingMode | undefined
+  exposure?: number | undefined
   materialDefs?: MaterialDefinitions | undefined
   aggregates?: readonly AggregateNodeDef[] | undefined
   activeAggregate?: AggregateNodeDef | null | undefined
@@ -102,6 +112,7 @@ export interface CapturePreviewOptions {
   readonly yaw?: number | undefined
   readonly pitch?: number | undefined
   readonly zoom?: number | undefined
+  readonly toneMapping?: ToneMappingMode | undefined
   readonly exposure?: number | undefined
   readonly assets?: TextureAssetStore | undefined
   readonly materialDefs?: MaterialDefinitions | undefined
@@ -140,6 +151,8 @@ export async function captureGraphPreviewPng(
       channel: bakeChannel,
       assets: options.assets,
       envIntensity: options.envIntensity,
+      toneMapping: options.toneMapping,
+      exposure: options.exposure,
       materialDefs: options.materialDefs,
       aggregates: options.aggregates,
       activeAggregate: options.activeAggregate,
@@ -192,6 +205,8 @@ export async function captureGraphPreviewPng(
       materialDefs: options.materialDefs,
       activeAggregate: options.activeAggregate,
       aggregateOutputPort: options.aggregateOutputPort,
+      toneMapping: options.toneMapping,
+      exposure: options.exposure,
     })
     return { index: idx, surface }
   })
@@ -214,9 +229,10 @@ export async function captureGraphPreviewPng(
   const blitMat = new MeshBasicNodeMaterial()
   blitMat.toneMapped = false
   const sampledRgb = texture(rtHdr.texture, screenUV).rgb as Node<'vec3'>
-  const exposure = options.exposure ?? 1.0
+  const tmMode = options.toneMapping ?? DEFAULT_TONE_MAPPING
+  const exposure = clampExposure(options.exposure ?? DEFAULT_EXPOSURE)
   const displayLinear = built.surface.material.toneMapped
-    ? (toneMapping(NeutralToneMapping, exposure, sampledRgb) as Node<'vec3'>)
+    ? applyToneMappingTsl(sampledRgb, tmMode, exposure)
     : sampledRgb
   blitMat.colorNode = (sRGBTransferOETF(displayLinear.max(0)) as Node<'vec3'>).clamp(0, 1)
 
@@ -311,6 +327,8 @@ export async function renderGraphPixels(
       materialDefs: options?.materialDefs,
       activeAggregate: options?.activeAggregate,
       aggregateOutputPort: options?.aggregateOutputPort,
+      toneMapping: options?.toneMapping,
+      exposure: options?.exposure,
     })
     return { index: idx, material: mat }
   })
@@ -378,7 +396,10 @@ export async function exportMrtArchiveZip(
   size: number,
   seconds: number,
   projectName: string,
-  options?: Pick<ExportGraphOptions, 'targetId' | 'assets' | 'envIntensity' | 'materialDefs' | 'aggregates'>,
+  options?: Pick<
+    ExportGraphOptions,
+    'targetId' | 'assets' | 'envIntensity' | 'toneMapping' | 'exposure' | 'materialDefs' | 'aggregates'
+  >,
 ): Promise<void> {
   const renderer = ctx.renderer
   if (!renderer || ctx.status.value !== 'ready') {
@@ -434,6 +455,8 @@ export async function exportMrtArchiveZip(
       assets: options?.assets,
       envSampler: ctx.samplePmrem,
       materialDefs: options?.materialDefs,
+      toneMapping: options?.toneMapping,
+      exposure: options?.exposure,
     })
     return { index: idx, material: mat }
   })
@@ -513,6 +536,8 @@ export async function exportMrtArchiveZip(
     alphaMode: mrtNode.params.alphaMode ?? 'opaque',
     side: mrtNode.params.side ?? 'front',
     toneMapped,
+    toneMapping: options?.toneMapping ?? DEFAULT_TONE_MAPPING,
+    exposure: clampExposure(options?.exposure ?? DEFAULT_EXPOSURE),
     targets: targetManifest,
     parameters: mrtNode.params,
   }

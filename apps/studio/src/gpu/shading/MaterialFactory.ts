@@ -47,8 +47,16 @@ import {
 } from '../../graph'
 import { laneCount, laneType, matrixSize, type MathType } from '../../math'
 import type { TextureAssetStore } from '../assets/TextureAssetStore'
+import { applyToneMappingTsl } from '../core/ToneMapping'
 import type { UniformStore } from '../core/UniformStore'
-import type { BakeChannel, EvalStage, PreviewChannel } from '../types'
+import {
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  type BakeChannel,
+  type EvalStage,
+  type PreviewChannel,
+  type ToneMappingMode,
+} from '../types'
 import { buildAnalyticThumbSphere, compositeAnalyticSphereThumb } from './AnalyticThumbSphere'
 import { buildExpression, createTslSession } from './ExpressionBuilder'
 import type { EnvPmremSampler } from './MaterialLighting'
@@ -137,21 +145,29 @@ function applyAlphaSettings(mat: NodeMaterial, alphaMode: string, inputs: NodeIn
   }
 }
 
-/** 按 MRT 通道色彩空间配置执行预览展示编码（线性空间直出，sRGB 空间施加标准色域伽马）。 */
-function encodeMrtForDisplay(raw: Node<'vec3'>, space: 'linear' | 'srgb'): Node<'vec3'> {
+/** 按 MRT 通道色彩空间配置执行预览展示编码（线性空间直出，sRGB 空间施加所选色调映射；未传曝光时自动绑定渲染器动态曝光）。 */
+function encodeMrtForDisplay(
+  raw: Node<'vec3'>,
+  space: 'linear' | 'srgb',
+  toneMappingMode: ToneMappingMode = DEFAULT_TONE_MAPPING,
+  exposure?: number,
+): Node<'vec3'> {
   if (space === 'srgb') {
-    const pos = raw.max(0)
-    return pos.div(pos.add(vec3(1)))
+    return applyToneMappingTsl(raw, toneMappingMode, exposure)
   }
   return sRGBTransferEOTF(raw.clamp(0, 1)) as Node<'vec3'>
 }
 
-/** 按 MRT 通道色彩空间配置执行离屏 PNG 烘焙编码（与预览色域规则保持一致）。 */
-function encodeMrtForBake(raw: Node<'vec3'>, space: 'linear' | 'srgb'): Node<'vec3'> {
+/** 按 MRT 通道色彩空间配置执行离屏 PNG 烘焙编码（与预览色调映射规则统一，Reinhard 与旧版逐像素一致）。 */
+function encodeMrtForBake(
+  raw: Node<'vec3'>,
+  space: 'linear' | 'srgb',
+  toneMappingMode: ToneMappingMode = DEFAULT_TONE_MAPPING,
+  exposure = DEFAULT_EXPOSURE,
+): Node<'vec3'> {
   if (space === 'srgb') {
-    const pos = raw.max(0)
-    const compressed = pos.div(pos.add(vec3(1)))
-    return (sRGBTransferOETF(compressed) as Node<'vec3'>).clamp(0, 1)
+    const mapped = applyToneMappingTsl(raw, toneMappingMode, exposure)
+    return (sRGBTransferOETF(mapped.max(0)) as Node<'vec3'>).clamp(0, 1)
   }
   return raw.clamp(0, 1)
 }
@@ -166,6 +182,8 @@ function buildMrtSurfaceMaterial(
   assets?: TextureAssetStore,
   envSampler?: EnvPmremSampler,
   materialDefs?: MaterialDefinitions,
+  toneMappingMode: ToneMappingMode = DEFAULT_TONE_MAPPING,
+  exposure?: number,
 ): SurfaceMaterialHandle {
   const fragSession = createTslSession(
     source,
@@ -224,7 +242,7 @@ function buildMrtSurfaceMaterial(
     mat.toneMapped = false
     const space = channel === 'mrt1' ? mrt1Space : channel === 'mrt2' ? mrt2Space : mrt3Space
     const raw = inputs.connected(channel) ? (inputs.color(channel, vec3(0)) as Node<'vec3'>) : vec3(0)
-    mat.colorNode = encodeMrtForDisplay(raw, space)
+    mat.colorNode = encodeMrtForDisplay(raw, space, toneMappingMode, exposure)
     return { material: mat, sphere: null, pbrScene: true }
   }
 
@@ -233,16 +251,16 @@ function buildMrtSurfaceMaterial(
   const disp0 = !hasColor
     ? vec3(0)
     : toneMapped
-      ? encodeMrtForDisplay(raw0, 'srgb')
-      : encodeMrtForDisplay(raw0, 'linear')
+      ? encodeMrtForDisplay(raw0, 'srgb', toneMappingMode, exposure)
+      : encodeMrtForDisplay(raw0, 'linear', toneMappingMode, exposure)
   const disp1 = inputs.connected('mrt1')
-    ? encodeMrtForDisplay(inputs.color('mrt1', vec3(0)) as Node<'vec3'>, mrt1Space)
+    ? encodeMrtForDisplay(inputs.color('mrt1', vec3(0)) as Node<'vec3'>, mrt1Space, toneMappingMode, exposure)
     : vec3(0.012, 0.015, 0.014)
   const disp2 = inputs.connected('mrt2')
-    ? encodeMrtForDisplay(inputs.color('mrt2', vec3(0)) as Node<'vec3'>, mrt2Space)
+    ? encodeMrtForDisplay(inputs.color('mrt2', vec3(0)) as Node<'vec3'>, mrt2Space, toneMappingMode, exposure)
     : vec3(0.012, 0.015, 0.014)
   const disp3 = inputs.connected('mrt3')
-    ? encodeMrtForDisplay(inputs.color('mrt3', vec3(0)) as Node<'vec3'>, mrt3Space)
+    ? encodeMrtForDisplay(inputs.color('mrt3', vec3(0)) as Node<'vec3'>, mrt3Space, toneMappingMode, exposure)
     : vec3(0.012, 0.015, 0.014)
 
   const isRight = screenUV.x.greaterThanEqual(0.5)
@@ -276,6 +294,8 @@ export function makeSurfaceMaterial(
     materialDefs?: MaterialDefinitions | undefined
     activeAggregate?: AggregateNodeDef | null | undefined
     aggregateOutputPort?: string | undefined
+    toneMapping?: ToneMappingMode | undefined
+    exposure?: number | undefined
   },
 ): SurfaceMaterialHandle {
   const isThumb = options?.thumbnail === true
@@ -291,6 +311,8 @@ export function makeSurfaceMaterial(
       options?.assets,
       options?.envSampler,
       options?.materialDefs,
+      options?.toneMapping,
+      options?.exposure,
     )
   }
 
@@ -358,6 +380,8 @@ export function makeExportMaterial(
     materialDefs?: MaterialDefinitions | undefined
     activeAggregate?: AggregateNodeDef | null | undefined
     aggregateOutputPort?: string | undefined
+    toneMapping?: ToneMappingMode | undefined
+    exposure?: number | undefined
   },
 ): MeshBasicNodeMaterial {
   const coord = coordOverride ? vec2(coordOverride.x, coordOverride.y) : uv()
@@ -419,7 +443,12 @@ export function makeExportMaterial(
     } else {
       const toneMapped = target.params.toneMapped !== false
       const raw0 = inputs.color('color', vec3(0)) as Node<'vec3'>
-      material.colorNode = encodeMrtForBake(raw0, toneMapped ? 'srgb' : 'linear')
+      material.colorNode = encodeMrtForBake(
+        raw0,
+        toneMapped ? 'srgb' : 'linear',
+        options?.toneMapping,
+        options?.exposure,
+      )
     }
     const alphaMode = String(target.params.alphaMode ?? 'opaque')
     if (alphaMode !== 'opaque' || inputs.connected('opacity')) {
@@ -432,7 +461,7 @@ export function makeExportMaterial(
   const spaceKey = `${channel}Space` as const
   const space: 'linear' | 'srgb' = target.params[spaceKey] === 'srgb' ? 'srgb' : 'linear'
   const raw = inputs.connected(channel) ? (inputs.color(channel, vec3(0)) as Node<'vec3'>) : vec3(0)
-  material.colorNode = encodeMrtForBake(raw, space)
+  material.colorNode = encodeMrtForBake(raw, space, options?.toneMapping, options?.exposure)
   return material
 }
 
@@ -447,6 +476,8 @@ export function makeHardwareMrtBakeMaterial(
     assets?: TextureAssetStore | undefined
     envSampler?: EnvPmremSampler | undefined
     materialDefs?: MaterialDefinitions | undefined
+    toneMapping?: ToneMappingMode | undefined
+    exposure?: number | undefined
   },
 ): MeshBasicNodeMaterial {
   const material = new MeshBasicNodeMaterial()
@@ -479,7 +510,7 @@ export function makeHardwareMrtBakeMaterial(
   for (const spec of targets) {
     const connected = inputs.connected(spec.portKey)
     const raw = connected ? (inputs.color(spec.portKey, vec3(0)) as Node<'vec3'>) : vec3(0)
-    const encoded = connected ? encodeMrtForBake(raw, spec.space) : vec3(0)
+    const encoded = connected ? encodeMrtForBake(raw, spec.space, options?.toneMapping, options?.exposure) : vec3(0)
     const alpha = spec.portKey === 'color' ? alphaNode : float(1)
     mrtOutputs[spec.mrtName] = vec4(encoded, alpha)
   }

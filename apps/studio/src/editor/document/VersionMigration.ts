@@ -27,12 +27,13 @@ import {
 import { isShowcaseId } from '../../showcase'
 
 /** 当前文档与节点结构发布版本号（与工作区发布版本严格对齐）。 */
-export const DOCUMENT_SCHEMA_VERSION = '0.1.0' as const
+export const DOCUMENT_SCHEMA_VERSION = '0.2.0' as const
 
 /** 当前支持的文档发布版本号字面量类型。 */
 export type DocumentSchemaVersion = typeof DOCUMENT_SCHEMA_VERSION
 
-/** `0.1.0` 初版发布时使用的旧整数 schema 版本号（视作 `0.1.0` 兼容别名）。 */
+/** 已发布的历史兼容版本号（0.1.0 与其初版整数标记 3 均无损向上升级至 0.2.0）。 */
+const LEGACY_010_VERSION = '0.1.0'
 const INITIAL_RELEASE_LEGACY_INT_VERSION = 3
 
 /** 原始文档声明的版本号类型（发布版字符串、初版整数或缺失）。 */
@@ -66,9 +67,15 @@ export function formatVersionLabel(version: RawDocumentVersion): string {
   return '未知/未标记'
 }
 
-/** 判断原始版本号是否属于当前受支持的已发布版本（`'0.1.0'` 或 `0.1.0` 初版整数标记 `3`）。 */
-export function isSupportedReleaseVersion(rawVersion: unknown): rawVersion is DocumentSchemaVersion | 3 {
-  return rawVersion === DOCUMENT_SCHEMA_VERSION || rawVersion === INITIAL_RELEASE_LEGACY_INT_VERSION
+/** 判断原始版本号是否属于当前受支持的已发布版本（`'0.2.0'`、`'0.1.0'` 或初版整数标记 `3`）。 */
+export function isSupportedReleaseVersion(
+  rawVersion: unknown,
+): rawVersion is DocumentSchemaVersion | '0.1.0' | 3 {
+  return (
+    rawVersion === DOCUMENT_SCHEMA_VERSION ||
+    rawVersion === LEGACY_010_VERSION ||
+    rawVersion === INITIAL_RELEASE_LEGACY_INT_VERSION
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -245,10 +252,14 @@ export function migrateRawDocument(value: unknown): DocumentConversionInfo {
   }
 
   let converted = false
-  if (rawVersion === INITIAL_RELEASE_LEGACY_INT_VERSION) {
+  if (rawVersion === LEGACY_010_VERSION) {
     value.version = DOCUMENT_SCHEMA_VERSION
     converted = true
-    notes.push(`已将发布版 v0.1.0 早期数字版本号（v3）更新为 v${DOCUMENT_SCHEMA_VERSION}`)
+    notes.push(`已自动更新文档版本（v${LEGACY_010_VERSION} → v${DOCUMENT_SCHEMA_VERSION}）`)
+  } else if (rawVersion === INITIAL_RELEASE_LEGACY_INT_VERSION) {
+    value.version = DOCUMENT_SCHEMA_VERSION
+    converted = true
+    notes.push(`已自动更新早期数字版本（v3 → v${DOCUMENT_SCHEMA_VERSION}）`)
   }
 
   // 清理已下线或未知的内置案例 preset 引用，避免仅因案例目录调整导致存档无法打开

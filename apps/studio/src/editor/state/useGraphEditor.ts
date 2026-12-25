@@ -7,6 +7,7 @@ import type { Graph } from '../../graph'
 import { useDocument } from '../document/useDocument'
 import { useAggregateCommands } from './useAggregateCommands'
 import { useAggregateNavigation } from './useAggregateNavigation'
+import { useFrameCommands } from './useFrameCommands'
 import { useGraphCommands } from './useGraphCommands'
 import { useMaterialDefsCommands } from './useMaterialDefsCommands'
 
@@ -14,7 +15,26 @@ export type { AddNodeOutcome, ConnectOutcome, EditBreadcrumbItem } from './helpe
 
 /** 组合全部编辑器业务切片并返回统一的响应式状态与命令集合。 */
 export function useGraphEditor() {
-  const { doc, saveStatus, consumeStartupNotice, canUndo, canRedo, remember, endTransaction, undo, redo } = useDocument()
+  let onDocSwitchedImpl: (nextDoc: import('../document/DocumentCodec').DocumentState) => void = () => {}
+
+  const {
+    currentProjectId,
+    workspaceReady,
+    doc,
+    saveStatus,
+    consumeStartupNotice,
+    canUndo,
+    canRedo,
+    remember,
+    endTransaction,
+    undo,
+    redo,
+    openProject,
+    createProject,
+    persistNow,
+  } = useDocument({
+    onDocumentSwitched: nextDoc => onDocSwitchedImpl(nextDoc),
+  })
 
   let onGraphSwitchedImpl: (nextGraph: Graph) => void = () => {}
 
@@ -64,11 +84,48 @@ export function useGraphEditor() {
     bindNodeAggregateInput: aggregates.bindNodeAggregateInput,
   })
 
+  const frameCommands = useFrameCommands({
+    doc,
+    graph: navigation.graph,
+    activeAggregate: navigation.activeAggregate,
+    remember,
+    endTransaction,
+    clearNodeSelection: () => {
+      graphCommands.selected.value = ''
+      graphCommands.selectedIds.value = new Set()
+    },
+  })
+
   onGraphSwitchedImpl = nextGraph => {
+    frameCommands.clearFrameSelection()
     graphCommands.resetSelectionForGraph(nextGraph)
   }
 
+  onDocSwitchedImpl = nextDoc => {
+    navigation.editStack.value =
+      nextDoc.mode === 'aggregate' && nextDoc.rootAggregateId ? [nextDoc.rootAggregateId] : []
+    navigation.syncRuntimeRegistry()
+    frameCommands.clearFrameSelection()
+    const targetGraph =
+      nextDoc.mode === 'aggregate' && nextDoc.rootAggregateId
+        ? (nextDoc.aggregates?.find(a => a.id === nextDoc.rootAggregateId)?.graph ?? nextDoc.graph)
+        : nextDoc.graph
+    graphCommands.resetSelectionForGraph(targetGraph)
+  }
+
+  function selectNode(id: string): void {
+    if (id) frameCommands.clearFrameSelection()
+    graphCommands.select(id)
+  }
+
+  function selectManyNodes(ids: readonly string[], primary?: string): void {
+    if (ids.length > 0) frameCommands.clearFrameSelection()
+    graphCommands.selectMany(ids, primary)
+  }
+
   return {
+    currentProjectId,
+    workspaceReady,
     doc,
     docMode: navigation.docMode,
     activeMode: navigation.activeMode,
@@ -84,6 +141,9 @@ export function useGraphEditor() {
     materialUniforms: materialDefs.materialUniforms,
     materialAttributes: materialDefs.materialAttributes,
     resolved: graphCommands.resolved,
+    frames: frameCommands.frames,
+    selectedFrameId: frameCommands.selectedFrameId,
+    selectedFrame: frameCommands.selectedFrame,
     selected: graphCommands.selected,
     selectedIds: graphCommands.selectedIds,
     current: graphCommands.current,
@@ -97,17 +157,29 @@ export function useGraphEditor() {
     undo,
     redo,
     endTransaction,
+    openProject,
+    createProject,
+    persistNow,
     replaceDocument: graphCommands.replaceDocument,
     replaceActiveGraph: graphCommands.replaceActiveGraph,
     renameDocument: graphCommands.renameDocument,
     enterAggregate: navigation.enterAggregate,
     exitAggregate: navigation.exitAggregate,
-    select: graphCommands.select,
-    selectMany: graphCommands.selectMany,
+    select: selectNode,
+    selectMany: selectManyNodes,
+    selectFrame: frameCommands.selectFrame,
+    clearFrameSelection: frameCommands.clearFrameSelection,
+    createEmptyFrame: frameCommands.createEmptyFrame,
+    createFrameAroundSelection: frameCommands.createFrameAroundSelection,
+    updateFrameMeta: frameCommands.updateFrameMeta,
+    moveFramesAndNodes: frameCommands.moveFramesAndNodes,
+    resizeFrame: frameCommands.resizeFrame,
+    removeFrame: frameCommands.removeFrame,
     addNode: graphCommands.addNode,
     move: graphCommands.move,
     moveMany: graphCommands.moveMany,
     removeNode: graphCommands.removeNode,
+    insertRerouteOnEdge: graphCommands.insertRerouteOnEdge,
     connect: graphCommands.connect,
     disconnect: graphCommands.disconnect,
     compatiblePorts: graphCommands.compatiblePorts,

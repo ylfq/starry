@@ -10,12 +10,19 @@
  */
 
 import { inject, type ComputedRef, type InjectionKey, type Ref } from 'vue'
-import type { GPUStatus, PreviewChannel, PreviewMode, TextureAssetRecord } from '../../gpu/types'
+import type {
+  GPUStatus,
+  PreviewChannel,
+  PreviewMode,
+  TextureAssetRecord,
+  ToneMappingMode,
+} from '../../gpu/types'
 import type { Kind, OutputKind } from '../../graph'
 import type { DocumentState } from '../document/DocumentCodec'
 import type { DrivenParamState } from '../inspector/DrivenValues'
 import type { McpBridgeState } from '../mcp/useMcpBridge'
 import type { FixedPreviewResolution, PreviewResolutionSetting } from '../preview/PreviewShapes'
+import type { SceneEditorState } from '../scene/useSceneEditor'
 import type { GraphEditorState } from './useGraphEditor'
 import type { StudioView } from './useStudioView'
 
@@ -26,12 +33,14 @@ export type MobileTab = 'library' | 'graph' | 'inspector'
 export type InspectorTab = 'node' | 'material' | 'aggregate'
 
 /** 工作室顶层弹窗模式类型。 */
-export type DialogKind = 'help' | 'export' | 'document' | 'mcp'
+export type DialogKind = 'help' | 'export' | 'document' | 'mcp' | 'projects'
 
 /** 注入给工作室业务面板的统一上下文接口。 */
 export interface StudioEditorContext {
   /** 核心节点图、材质定义与自定义聚合节点编辑器状态切片。 */
   readonly editor: GraphEditorState
+  /** 3D 预览场景编辑器状态、多运行时渲染器与工作台往返上下文。 */
+  readonly scene: SceneEditorState
 
   /** 工作台外壳视图、侧栏折叠与弹窗控制状态。 */
   readonly shell: {
@@ -54,11 +63,14 @@ export interface StudioEditorContext {
   /** 主预览视窗、动画时钟与渲染输出控制状态。 */
   readonly preview: {
     readonly mode: Ref<PreviewMode>
+    readonly scenePreviewActive: Ref<boolean>
     readonly previewResolution: Ref<PreviewResolutionSetting>
     readonly exportResolution: Ref<FixedPreviewResolution>
     readonly expanded: Ref<boolean>
     readonly previewChannel: Ref<PreviewChannel>
     readonly envIntensity: Ref<number>
+    readonly toneMapping: Ref<ToneMappingMode>
+    readonly exposure: Ref<number>
     readonly aggregateOutputPort: Ref<string>
     readonly hasTimeNode: ComputedRef<boolean>
     readonly playing: Ref<boolean>
@@ -77,9 +89,11 @@ export interface StudioEditorContext {
     readonly drivenStates: ComputedRef<Map<string, DrivenParamState>>
     readonly currentIsSpatial: ComputedRef<boolean>
     readonly add: (kind: Kind, signature?: string) => void
+    readonly addCommentFrame: () => void
+    readonly groupSelectionWithFrame: () => void
     readonly spawnMaterialDefNode: (kind: 'uniform' | 'attribute', refId: string) => void
     readonly spawnAggregateInputNode: (portKey: string) => void
-    readonly remove: () => void
+    readonly remove: (hardDelete?: boolean) => void
     readonly resetCurrent: () => void
     readonly uploadAsset: (nodeId: string, paramKey: string, record: TextureAssetRecord) => void
     readonly createAggregate: () => void
@@ -94,11 +108,15 @@ export interface StudioEditorContext {
     readonly exportAggregateJson: (aggId: string) => void
     readonly importAggregateJson: (file: File) => Promise<void>
     readonly importDocument: (next: DocumentState) => void
+    readonly openProjectById: (id: string, kind?: 'shader' | 'aggregate' | 'scene') => Promise<void>
+    readonly createNewSceneProject: () => Promise<void>
+    readonly editShaderFromScene: (refId: string) => Promise<void>
+    readonly returnToScene: () => Promise<void>
     readonly createNewAggregateDoc: () => void
     readonly createNewMaterialDoc: () => void
     readonly createNewMrtMaterialDoc: () => void
-    readonly exportPng: (size: number) => Promise<void>
-    readonly exportMrtZip: (size: number) => Promise<void>
+    readonly exportPng: (size: number, toneMapping?: ToneMappingMode) => Promise<void>
+    readonly exportMrtZip: (size: number, toneMapping?: ToneMappingMode) => Promise<void>
     readonly exportTsl: () => void
   }
 

@@ -27,9 +27,11 @@ import EnvIntensityControl from '../common/EnvIntensityControl.vue'
 import Icon from '../common/Icon.vue'
 import PlaybackTransportBar from '../common/PlaybackTransportBar.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
+import ToneMappingControl from '../common/ToneMappingControl.vue'
+import SceneViewportCanvas from '../scene/SceneViewportCanvas.vue'
 import TexturePreview from './TexturePreview.vue'
 
-const { editor, preview } = useEditorContext()
+const { editor, scene, preview } = useEditorContext()
 
 const collapsed = ref(false)
 const texturePreviewRef = ref<InstanceType<typeof TexturePreview>>()
@@ -42,10 +44,13 @@ const activeOutputKind = computed<OutputKind | 'aggregateOutput'>(
 const aggregateOutputs = computed(() => editor.activeAggregate.value?.outputs)
 const is3DMaterialOutput = computed(() => isOutputKind(activeOutputKind.value))
 const isAggregatePreview = computed(() => activeOutputKind.value === 'aggregateOutput')
+const hasScenePreviewOption = computed(() => is3DMaterialOutput.value && Boolean(scene.sceneContext.value))
+const isScenePreviewShown = computed(() => hasScenePreviewOption.value && preview.scenePreviewActive.value)
 const isAutoResolution = computed(() => preview.previewResolution.value === ADAPTIVE_RESOLUTION_VALUE)
-const is3DModeActive = computed(() => is3DPreviewMode(preview.mode.value))
+const is3DModeActive = computed(() => isScenePreviewShown.value || is3DPreviewMode(preview.mode.value))
 const showEmptyHint = computed(
   () =>
+    !isScenePreviewShown.value &&
     is3DMaterialOutput.value &&
     !preview.materialColorConnected.value &&
     (activeOutputKind.value === 'materialOutput' || preview.previewChannel.value === 'target0'),
@@ -235,7 +240,20 @@ function onAggregatePortChange(nextKey: string): void {
 }
 
 function resetCamera(): void {
+  if (isScenePreviewShown.value) {
+    scene.resetCamera('preview')
+    return
+  }
   texturePreviewRef.value?.resetView()
+}
+
+function selectStandardShape(shapeId: typeof preview.mode.value): void {
+  preview.scenePreviewActive.value = false
+  preview.mode.value = shapeId
+}
+
+function selectScenePreviewShape(): void {
+  preview.scenePreviewActive.value = true
 }
 
 function setCamera(pose: {
@@ -363,17 +381,34 @@ defineExpose({ resetCamera, setCamera })
 
     <template v-if="!collapsed || preview.expanded.value">
       <div class="preview-frame" :style="quadFrameStyle">
+        <SceneViewportCanvas
+          v-if="isScenePreviewShown"
+          :renderer="scene.renderer"
+          surface-slot="preview"
+          :interactive-pick="false"
+          @dblclick-pick="scene.resetCamera('preview')"
+        />
         <TexturePreview
+          v-else
           ref="texturePreviewRef"
           :resolution="preview.previewResolution.value"
           :mode="preview.mode.value"
           :playing="preview.playing.value"
           :env-intensity="preview.envIntensity.value"
+          :tone-mapping="preview.toneMapping.value"
+          :exposure="preview.exposure.value"
           @update:metrics="liveMetrics = $event"
         />
 
         <span
-          v-if="resolutionBadgeText"
+          v-if="isScenePreviewShown && scene.renderer.isCompiling.value"
+          class="preview-res-badge is-auto"
+        >
+          <i class="res-dot" aria-hidden="true" />
+          <span>场景编译中 {{ scene.renderer.compilingDone.value }}/{{ scene.renderer.compilingTotal.value }}</span>
+        </span>
+        <span
+          v-else-if="!isScenePreviewShown && resolutionBadgeText"
           v-tip="resolutionBadgeTip"
           class="preview-res-badge"
           :class="{
@@ -433,12 +468,23 @@ defineExpose({ resetCamera, setCamera })
               :key="shape.id"
               v-tip="{ text: shape.title, placement: 'top' }"
               type="button"
-              :class="{ active: preview.mode.value === shape.id }"
-              :aria-pressed="preview.mode.value === shape.id"
-              @click="preview.mode.value = shape.id"
+              :class="{ active: !isScenePreviewShown && preview.mode.value === shape.id }"
+              :aria-pressed="!isScenePreviewShown && preview.mode.value === shape.id"
+              @click="selectStandardShape(shape.id)"
             >
               <Icon :name="shape.icon" :size="13" />
               <span>{{ shape.label }}</span>
+            </button>
+            <button
+              v-if="hasScenePreviewOption"
+              v-tip="{ text: `在场景「${scene.sceneContext.value?.sceneName ?? ''}」中整体预览多着色器配合效果`, placement: 'top' }"
+              type="button"
+              :class="{ active: isScenePreviewShown }"
+              :aria-pressed="isScenePreviewShown"
+              @click="selectScenePreviewShape"
+            >
+              <Icon name="scene" :size="13" />
+              <span>场景</span>
             </button>
           </div>
 
@@ -448,6 +494,17 @@ defineExpose({ resetCamera, setCamera })
                 :model-value="preview.envIntensity.value"
                 compact
                 @update:model-value="preview.envIntensity.value = $event"
+              />
+            </div>
+
+            <div v-if="is3DMaterialOutput" class="expanded-tm-wrap">
+              <ToneMappingControl
+                :tone-mapping="preview.toneMapping.value"
+                :exposure="preview.exposure.value"
+                compact
+                align="right"
+                @update:tone-mapping="preview.toneMapping.value = $event"
+                @update:exposure="preview.exposure.value = $event"
               />
             </div>
 
@@ -486,7 +543,7 @@ defineExpose({ resetCamera, setCamera })
         <div class="preview-controls" :class="{ 'is-3d': is3DMaterialOutput }">
           <div
             class="segmented"
-            :class="{ 'compact-shapes': is3DMaterialOutput }"
+            :class="{ 'compact-shapes': is3DMaterialOutput, 'has-scene-shape': hasScenePreviewOption }"
             :aria-label="is3DMaterialOutput ? '三维预览模型' : '预览形状'"
           >
             <button
@@ -494,12 +551,23 @@ defineExpose({ resetCamera, setCamera })
               :key="shape.id"
               v-tip="shape.title"
               type="button"
-              :class="{ active: preview.mode.value === shape.id }"
-              :aria-pressed="preview.mode.value === shape.id"
-              @click="preview.mode.value = shape.id"
+              :class="{ active: !isScenePreviewShown && preview.mode.value === shape.id }"
+              :aria-pressed="!isScenePreviewShown && preview.mode.value === shape.id"
+              @click="selectStandardShape(shape.id)"
             >
               <Icon :name="shape.icon" :size="12" />
               {{ shape.shortLabel }}
+            </button>
+            <button
+              v-if="hasScenePreviewOption"
+              v-tip="`在场景「${scene.sceneContext.value?.sceneName ?? ''}」中实时预览`"
+              type="button"
+              :class="{ active: isScenePreviewShown }"
+              :aria-pressed="isScenePreviewShown"
+              @click="selectScenePreviewShape"
+            >
+              <Icon name="scene" :size="12" />
+              场景
             </button>
           </div>
 
@@ -567,6 +635,14 @@ defineExpose({ resetCamera, setCamera })
               />
             </div>
           </div>
+
+          <ToneMappingControl
+            :tone-mapping="preview.toneMapping.value"
+            :exposure="preview.exposure.value"
+            compact
+            @update:tone-mapping="preview.toneMapping.value = $event"
+            @update:exposure="preview.exposure.value = $event"
+          />
         </div>
 
         <PlaybackTransportBar
@@ -653,6 +729,9 @@ defineExpose({ resetCamera, setCamera })
   width: 100%;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.preview-controls.is-3d .segmented.has-scene-shape {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .compact-shapes button {
   justify-content: center;
@@ -946,8 +1025,12 @@ defineExpose({ resetCamera, setCamera })
   min-width: 0;
 }
 .expanded-env-wrap {
-  width: 218px;
-  min-width: 168px;
+  width: 192px;
+  min-width: 152px;
+}
+.expanded-tm-wrap {
+  width: 242px;
+  min-width: 204px;
 }
 .dock-sep {
   width: 1px;

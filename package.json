@@ -11,6 +11,7 @@
     "mcp": "node packages/mcp-server/dist/index.js",
     "typecheck": "vue-tsc -b",
     "check:boundaries": "node scripts/check-boundaries.mjs",
+    "bench:large-graph": "node scripts/bench-large-graph.mjs",
     "build": "pnpm typecheck && pnpm --filter @starry/mcp-server build && pnpm --filter @starry/studio build",
     "preview": "pnpm --filter @starry/studio preview"
   },

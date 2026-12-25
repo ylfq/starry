@@ -135,13 +135,57 @@ function portTypeToPalette(type: PortType | undefined, kind: string): number {
   }
 }
 
-/** 仅依据真实节点位置与连线拓扑构建纯净星座星河模型（O(N + E)）。 */
+/** 仅依据真实节点位置与连线拓扑构建纯净星座星河模型（O(N + E)，自动将中继点链折叠为单条星轨）。 */
 export function buildGalaxyField(
   graph: Graph,
   metaById: ReadonlyMap<string, NodeRenderMeta>,
 ): GalaxyField {
-  const nodes = graph.nodes
-  const edges = graph.edges
+  // 过滤中继点（reroute），把 A -> R1 -> ... -> B 的中继链折叠为直接星轨 A -> B
+  const rerouteIds = new Set<string>()
+  for (const node of graph.nodes) {
+    if (node.kind === 'reroute') rerouteIds.add(node.id)
+  }
+  const nodes = rerouteIds.size > 0 ? graph.nodes.filter(n => !rerouteIds.has(n.id)) : graph.nodes
+
+  let edges = graph.edges
+  if (rerouteIds.size > 0) {
+    const incomingToReroute = new Map<string, { from: string; output?: string | undefined }>()
+    for (const e of graph.edges) {
+      if (rerouteIds.has(e.to)) {
+        incomingToReroute.set(e.to, { from: e.from, output: e.output })
+      }
+    }
+    const resolveNonRerouteSource = (
+      fromId: string,
+      output?: string,
+    ): { from: string; output?: string | undefined } | null => {
+      let curId = fromId
+      let curOut = output
+      const visited = new Set<string>()
+      while (rerouteIds.has(curId)) {
+        if (visited.has(curId)) return null
+        visited.add(curId)
+        const up = incomingToReroute.get(curId)
+        if (!up) return null
+        curId = up.from
+        curOut = up.output
+      }
+      return { from: curId, output: curOut }
+    }
+    const collapsed: typeof graph.edges = []
+    for (const e of graph.edges) {
+      if (rerouteIds.has(e.to)) continue
+      const src = resolveNonRerouteSource(e.from, e.output)
+      if (!src) continue
+      collapsed.push({
+        from: src.from,
+        ...(src.output !== undefined ? { output: src.output } : {}),
+        to: e.to,
+        input: e.input,
+      })
+    }
+    edges = collapsed
+  }
   const n = nodes.length
 
   const degreeById = new Map<string, number>()

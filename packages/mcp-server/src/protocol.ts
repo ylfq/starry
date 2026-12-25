@@ -58,6 +58,8 @@ export interface WorkspaceStateResult {
     readonly mode: string
     readonly channel: string
     readonly envIntensity: number
+    readonly toneMapping: string
+    readonly exposure: number
     readonly aggregateOutputPort: string
     readonly hasTimeNode: boolean
     readonly playing: boolean
@@ -552,6 +554,8 @@ export interface BridgeMethodMap {
       outputKind?: 'materialOutput' | 'mrtOutput' | undefined
       aggregateOutputPort?: string | undefined
       envIntensity?: number | undefined
+      toneMapping?: 'none' | 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | undefined
+      exposure?: number | undefined
       playing?: boolean | undefined
       seconds?: number | undefined
       yaw?: number | undefined
@@ -576,6 +580,8 @@ export interface BridgeMethodMap {
       aggregateOutputPort?: string | undefined
       seconds?: number | undefined
       envIntensity?: number | undefined
+      toneMapping?: 'none' | 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | undefined
+      exposure?: number | undefined
       yaw?: number | undefined
       pitch?: number | undefined
       zoom?: number | undefined

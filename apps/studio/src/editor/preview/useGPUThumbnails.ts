@@ -43,23 +43,37 @@ export function useGPUThumbnails(
   if (!gpu) throw new Error('缺少 GPUService 上下文')
 
   const canvases = new Map<string, HTMLCanvasElement>()
+  const activeVisible = new Set<string>()
   const settledPixelSize = ref(computePixelSize(viewport.zoom.value))
   let zoomTimer = 0
   let stopWatchDpr: (() => void) | null = null
 
   function isVisible(nodeId: string): boolean {
-    if (viewport.suspended?.value) return false
+    if (viewport.suspended?.value) {
+      activeVisible.delete(nodeId)
+      return false
+    }
     const node = nodesById.value.get(nodeId)
-    if (!node) return false
+    if (!node) {
+      activeVisible.delete(nodeId)
+      return false
+    }
     const { width, height } = viewport.bounds.value
-    if (width <= 0 || height <= 0) return true
+    if (width <= 0 || height <= 0) {
+      activeVisible.add(nodeId)
+      return true
+    }
     const pos = viewport.previewPosition(node)
     const scale = viewport.zoom.value
     const size = previewSize * scale
     const left = pos.x * scale + viewport.offset.value.x
     const top = pos.y * scale + viewport.offset.value.y
-    const margin = 32
-    return left + size >= -margin && top + size >= -margin && left <= width + margin && top <= height + margin
+    // 滞回边距：进入视口阈值 32px，移出视口阈值 128px，防止平移边界时反复启停缩略图
+    const margin = activeVisible.has(nodeId) ? 128 : 32
+    const vis = left + size >= -margin && top + size >= -margin && left <= width + margin && top <= height + margin
+    if (vis) activeVisible.add(nodeId)
+    else activeVisible.delete(nodeId)
+    return vis
   }
 
   function syncAllThumbnails(): void {

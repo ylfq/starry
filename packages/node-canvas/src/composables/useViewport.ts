@@ -4,10 +4,10 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, type ComputedRef, type Ref } from 'vue'
 import type { NodeRenderMeta } from '../adapter/CanvasAdapter'
-import type { BaseGraphNode } from '../core/GraphModel'
+import type { BaseGraphNode, CanvasFrame } from '../core/GraphModel'
 import {
   DEFAULT_LAYOUT_METRICS,
-  cardHeightFromCounts,
+  nodeDimensions,
   previewBoxPosition,
   type CanvasLayoutMetrics,
 } from '../core/LayoutEngine'
@@ -38,6 +38,7 @@ export function useViewport<TNode extends BaseGraphNode>(
   position: (node: TNode) => Point,
   metricsInput: CanvasLayoutMetrics | (() => CanvasLayoutMetrics) = DEFAULT_LAYOUT_METRICS,
   zoomBoundsInput: ViewportZoomBounds | (() => ViewportZoomBounds) = {},
+  framesInput?: () => readonly CanvasFrame[],
 ) {
   const getMetrics = typeof metricsInput === 'function' ? metricsInput : () => metricsInput
   const getZoomBounds = typeof zoomBoundsInput === 'function' ? zoomBoundsInput : () => zoomBoundsInput
@@ -303,28 +304,36 @@ export function useViewport<TNode extends BaseGraphNode>(
     animateCameraTo(clampedZoom, targetOffset, worldPt, durationMs)
   }
 
-  /** 计算所有节点卡片及其已展开预览框的联合世界包围盒。 */
+  /** 计算所有节点卡片、已展开预览框与框架注释的联合世界包围盒。 */
   const extent = computed(() => {
     const cards = nodes()
-    if (!cards.length) return { x: 0, y: 0, width: 480, height: 300 }
+    const frames = framesInput?.() ?? []
+    if (!cards.length && !frames.length) return { x: 0, y: 0, width: 480, height: 300 }
     let minX = Number.POSITIVE_INFINITY
     let minY = Number.POSITIVE_INFINITY
     let maxX = Number.NEGATIVE_INFINITY
     let maxY = Number.NEGATIVE_INFINITY
 
+    const metrics = getMetrics()
     for (let i = 0; i < cards.length; i++) {
       const n = cards[i]!
       const pos = position(n)
       const meta = metaById.value.get(n.id)
-      const w = meta?.width ?? 200
-      const h = cardHeightFromCounts(meta?.outputs.length ?? 0, meta?.inputs.length ?? 0, getMetrics())
+      const { width: w, height: h } = nodeDimensions(meta, metrics)
       const topY = meta?.previewEnabled ? previewPosition(n).y : pos.y
       if (pos.x < minX) minX = pos.x
       if (topY < minY) minY = topY
       if (pos.x + w > maxX) maxX = pos.x + w
       if (pos.y + h > maxY) maxY = pos.y + h
     }
-    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i]!
+      if (f.x < minX) minX = f.x
+      if (f.y < minY) minY = f.y
+      if (f.x + f.width > maxX) maxX = f.x + f.width
+      if (f.y + f.height > maxY) maxY = f.y + f.height
+    }
+    return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) }
   })
 
   /** 自适应缩放并居中显示整张节点图（同时计入实际 SVG `.wire-visible` 曲线边界；支持短时平滑过渡）。 */

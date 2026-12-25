@@ -18,6 +18,7 @@ import {
   type MaterialDefinitions,
 } from '../../../graph'
 import { downloadTextFile, sanitizeFileStem } from '../../../utils/download'
+import { DEFAULT_TONE_MAPPING, toneMappingLabel, type ToneMappingMode } from '../../types'
 import { createTslPrintContext, formatFloat, sanitizeCommentLine } from './TslCodePrinter'
 import {
   emitComposableMaterialAssignments,
@@ -40,6 +41,7 @@ export function generateTslModuleCode(
   materialDefs?: MaterialDefinitions,
   aggregates?: readonly AggregateNodeDef[],
   activeAggregate?: AggregateNodeDef | null,
+  previewToneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING,
 ): string {
   return withScopedAggregates(aggregates, () => {
     const run = () =>
@@ -50,6 +52,7 @@ export function generateTslModuleCode(
         defaultEnvIntensity,
         materialDefs,
         activeAggregate,
+        previewToneMapping,
       )
     return activeAggregate ? withAggregateInterface(activeAggregate, run) : run()
   })
@@ -62,6 +65,7 @@ function generateTslModuleCodeInner(
   defaultEnvIntensity = 1,
   materialDefs?: MaterialDefinitions,
   activeAggregate?: AggregateNodeDef | null,
+  previewToneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING,
 ): string {
   const index = indexResolvedGraph(resolvedGraph)
   const requestedTarget = targetId ? index.nodes.get(targetId) : undefined
@@ -172,6 +176,7 @@ function generateTslModuleCodeInner(
     `/**`,
     ` * 由繁星（Starry Studio）自动导出的原生 Three.js WebGPU TSL / MRT 材质模块`,
     ` * 项目名称：${sanitizeCommentLine(projectName)}`,
+    ` * 预览时使用的色调映射为 ${toneMappingLabel(previewToneMapping)}（色调映射由外部渲染器控制，本模块不包含它）`,
     ` */`,
     ``,
     `import { ${sortedTsl.join(', ')} } from 'three/tsl'`,
@@ -229,6 +234,7 @@ export function downloadTslModuleFile(
   materialDefs?: MaterialDefinitions,
   aggregates?: readonly AggregateNodeDef[],
   activeAggregate?: AggregateNodeDef | null,
+  previewToneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING,
 ): void {
   const code = generateTslModuleCode(
     resolvedGraph,
@@ -238,6 +244,7 @@ export function downloadTslModuleFile(
     materialDefs,
     aggregates,
     activeAggregate,
+    previewToneMapping,
   )
   const stem = sanitizeFileStem(projectName)
   const filename = activeAggregate ? `${stem}.custom-node.ts` : `${stem}.material.ts`

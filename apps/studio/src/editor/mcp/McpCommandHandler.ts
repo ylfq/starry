@@ -10,7 +10,15 @@ import type {
   BridgeMethodMap,
   WorkspaceStateResult,
 } from '@starry/mcp-server/protocol'
-import { generateTslModuleCode, type GPUService, type PreviewChannel, type PreviewMode } from '../../gpu'
+import {
+  clampExposure,
+  generateTslModuleCode,
+  isToneMappingMode,
+  type GPUService,
+  type PreviewChannel,
+  type PreviewMode,
+  type ToneMappingMode,
+} from '../../gpu'
 import {
   AGGREGATE_INPUT_KIND,
   AGGREGATE_OUTPUT_KIND,
@@ -57,7 +65,7 @@ import {
   serializeDocumentWithAssets,
   type DocumentState,
 } from '../document/DocumentCodec'
-import { MAX_AGGREGATES, MAX_GRAPH_EDGES, MAX_GRAPH_NODES } from '../document/DocumentLimits'
+import { MAX_AGGREGATES } from '../document/DocumentLimits'
 import { applyLockedNodeSignature } from '../state/helpers'
 import type { GraphEditorState } from '../state/useGraphEditor'
 import { computeGraphAutoLayout } from './GraphAutoLayout'
@@ -78,6 +86,8 @@ export interface McpCommandHandlerDeps {
   readonly mode: Ref<PreviewMode>
   readonly previewChannel: Ref<PreviewChannel>
   readonly envIntensity: Ref<number>
+  readonly toneMapping: Ref<ToneMappingMode>
+  readonly exposure: Ref<number>
   readonly aggregateOutputPort: Ref<string>
   readonly hasMrtOutput: ComputedRef<boolean>
   readonly hasVertexOutput: ComputedRef<boolean>
@@ -169,12 +179,14 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
       canUndo: editor.canUndo.value,
       canRedo: editor.canRedo.value,
       gpuStatus: gpu.ctx.status.value,
-      compilingCount: gpu.compilingNodes.value.size,
+      compilingCount: gpu.compilingNodes.value.size + (gpu.mainCompiling.value ? 1 : 0),
       lastError: gpu.ctx.lastError.value,
       preview: {
         mode: deps.mode.value,
         channel: deps.previewChannel.value,
         envIntensity: deps.envIntensity.value,
+        toneMapping: deps.toneMapping.value,
+        exposure: deps.exposure.value,
         aggregateOutputPort: deps.aggregateOutputPort.value,
         hasTimeNode: deps.hasTimeNode.value,
         playing: deps.playing.value,
@@ -629,6 +641,7 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
           { uniforms: editor.doc.value.uniforms, attributes: editor.doc.value.attributes },
           editor.availableAggregates.value,
           editor.activeAggregate.value,
+          deps.toneMapping.value,
         )
         const stem = sanitizeFileStem(exportName)
         const filename = editor.activeAggregate.value ? `${stem}.custom-node.ts` : `${stem}.material.ts`
@@ -874,6 +887,10 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
         if (p.outputKind !== undefined) deps.selectOutputTarget(p.outputKind)
         if (p.aggregateOutputPort !== undefined) deps.aggregateOutputPort.value = p.aggregateOutputPort
         if (p.envIntensity !== undefined) deps.envIntensity.value = Math.max(0, Math.min(5, p.envIntensity))
+        if (p.toneMapping !== undefined && isToneMappingMode(p.toneMapping)) {
+          deps.toneMapping.value = p.toneMapping
+        }
+        if (p.exposure !== undefined) deps.exposure.value = clampExposure(p.exposure)
         if (p.playing !== undefined) deps.play(p.playing)
         if (p.seconds !== undefined) deps.seek(Math.max(0, p.seconds))
         if (p.resetCamera || p.yaw !== undefined || p.pitch !== undefined || p.zoom !== undefined) {
@@ -913,6 +930,11 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
           channel: renderChannel,
           nodeId: p.nodeId,
           envIntensity: p.envIntensity ?? deps.envIntensity.value,
+          toneMapping:
+            p.toneMapping !== undefined && isToneMappingMode(p.toneMapping)
+              ? p.toneMapping
+              : deps.toneMapping.value,
+          exposure: p.exposure !== undefined ? clampExposure(p.exposure) : deps.exposure.value,
           yaw: p.yaw,
           pitch: p.pitch,
           zoom: p.zoom,
@@ -965,10 +987,6 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
           }))
         : []
     const baseEdges: Edge[] = p.mode === 'append' ? editor.graph.value.edges.map(e => ({ ...e })) : []
-
-    if (baseNodes.length + p.nodes.length > MAX_GRAPH_NODES) {
-      throw new Error(`批量构图后节点数（${baseNodes.length + p.nodes.length}）超出上限（${MAX_GRAPH_NODES}）`)
-    }
 
     const refMap: Record<string, string> = {}
     const createdNodes: GNode[] = []
@@ -1101,10 +1119,6 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
           ? { from: fromId, output: rawEdge.output, to: toId, input: rawEdge.input }
           : { from: fromId, to: toId, input: rawEdge.input },
       )
-    }
-
-    if (edgeList.length > MAX_GRAPH_EDGES) {
-      throw new Error(`批量构图后连线数（${edgeList.length}）超出上限（${MAX_GRAPH_EDGES}）`)
     }
 
     // 第一轮 WGSL 类型求解：推断全部多态节点的具体签名

@@ -44,13 +44,17 @@ import {
 import { ReadoutKernel } from '../readout/ReadoutKernel'
 import { emptyReadoutPlan, planGraphReadouts, type GraphReadoutPlan } from '../readout/ReadoutPlanner'
 import { makeSurfaceMaterial } from '../shading/MaterialFactory'
-import type {
-  BakeChannel,
-  MainFrameMetrics,
-  MainViewConfig,
-  PreviewChannel,
-  PreviewMode,
-  TextureAssetRecord,
+import {
+  clampExposure,
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  type BakeChannel,
+  type MainFrameMetrics,
+  type MainViewConfig,
+  type PreviewChannel,
+  type PreviewMode,
+  type TextureAssetRecord,
+  type ToneMappingMode,
 } from '../types'
 import { FrameTelemetry } from './FrameTelemetry'
 import { ProgramCache, type CompiledProgram } from './ProgramCache'
@@ -75,6 +79,8 @@ export class GPUService {
   readonly spatialNodes: Ref<ReadonlySet<string>> = shallowRef(new Set())
   /** 首次编译尚未产出首帧的缩略图节点 ID 集合（透传自表面注册表）。 */
   readonly compilingNodes: Ref<ReadonlySet<string>>
+  /** 主预览材质是否处于后台预热编译中（透传自表面注册表）。 */
+  readonly mainCompiling: Ref<boolean>
   /** 当前主预览正在呈现的终点类型。 */
   readonly activeOutputKind: Ref<OutputKind | typeof AGGREGATE_OUTPUT_KIND> = ref('materialOutput')
 
@@ -96,6 +102,8 @@ export class GPUService {
   private preferredOutput: OutputKind = 'materialOutput'
   private previewChannel: PreviewChannel = 'target0'
   private envIntensity = 1
+  private toneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING
+  private exposure = DEFAULT_EXPOSURE
   private selectedId = ''
   private seconds = 0
   private storeNeedsSync = false
@@ -111,6 +119,7 @@ export class GPUService {
     this.surfaces = new SurfaceRegistry(this.ctx)
     this.telemetry = new FrameTelemetry(this.ctx)
     this.compilingNodes = this.surfaces.compilingNodes
+    this.mainCompiling = this.surfaces.mainCompiling
     this.assets = new TextureAssetStore(() => {
       if (this.surfaces.markAllDirty()) this.wake()
     })
@@ -197,6 +206,34 @@ export class GPUService {
     if (this.previewChannel === channel) return
     this.previewChannel = channel
     if (this.refreshProgramKeys()) {
+      this.surfaces.syncCompilingSet(this.programs)
+      this.wake()
+    }
+  }
+
+  setToneMapping(mode: ToneMappingMode): void {
+    if (this.toneMapping === mode) return
+    this.toneMapping = mode
+    if (this.surfaces.main) {
+      this.surfaces.main.toneMapping = mode
+    }
+    if (this.refreshProgramKeys()) {
+      this.surfaces.syncCompilingSet(this.programs)
+      this.wake()
+    } else if (this.surfaces.main) {
+      this.surfaces.main.dirty = true
+      this.wake()
+    }
+  }
+
+  setExposure(exposure: number): void {
+    const clamped = clampExposure(exposure)
+    if (Object.is(this.exposure, clamped)) return
+    this.exposure = clamped
+    if (this.surfaces.main) {
+      this.surfaces.main.exposure = clamped
+      this.surfaces.main.dirty = true
+      this.telemetry.markInteraction()
       this.wake()
     }
   }
@@ -355,7 +392,8 @@ export class GPUService {
     const vertKey = vert ? `:vert(${subgraphKey(this.index, vert.id)})` : ''
     const defsKey = this.materialDefsStamp ? `:defs(${this.materialDefsStamp})` : ''
     const aggKey = this.aggregatesStamp ? `:aggs(${this.aggregatesStamp})` : ''
-    return `main:${out.kind}:${ch}:${subgraphKey(this.index, out.id)}${vertKey}${defsKey}${aggKey}`
+    const tmKey = isOutputKind(out.kind) ? `:tm(${this.toneMapping})` : ''
+    return `main:${out.kind}:${ch}:${subgraphKey(this.index, out.id)}${vertKey}${defsKey}${aggKey}${tmKey}`
   }
 
   private thumbProgramKey(nodeId: string): string {
@@ -509,10 +547,26 @@ export class GPUService {
     yaw: number,
     view?: MainViewConfig,
   ): void {
+    const mergedView: MainViewConfig = {
+      ...view,
+      exposure: view?.exposure ?? this.exposure,
+      toneMapping: view?.toneMapping ?? this.toneMapping,
+      envIntensity: view?.envIntensity ?? this.envIntensity,
+    }
     if (
-      this.surfaces.attachMain(canvas, width, height, mode, yaw, this.mainProgramKey(), this.isMainAnimated(), view)
+      this.surfaces.attachMain(
+        canvas,
+        width,
+        height,
+        mode,
+        yaw,
+        this.mainProgramKey(),
+        this.isMainAnimated(),
+        mergedView,
+      )
     ) {
       if (view?.interactive) this.telemetry.markInteraction()
+      this.surfaces.syncCompilingSet(this.programs)
       this.wake()
     }
   }
@@ -592,7 +646,8 @@ export class GPUService {
       yaw: options.yaw ?? cam.yaw,
       pitch: options.pitch ?? cam.pitch,
       zoom: options.zoom ?? cam.zoom,
-      exposure: options.exposure ?? this.surfaces.main?.exposure ?? 1,
+      toneMapping: options.toneMapping ?? this.toneMapping,
+      exposure: options.exposure ?? this.exposure,
       assets: this.assets,
       materialDefs: options.materialDefsOverride ?? this.materialDefs,
       aggregates: options.aggregatesOverride ?? this.aggregates,
@@ -605,13 +660,22 @@ export class GPUService {
   }
 
   /** 导出当前激活输出节点的结果为单张 PNG 文件下载。 */
-  async exportPNG(size: number, seconds: number, filename: string, channel?: BakeChannel): Promise<void> {
+  async exportPNG(
+    size: number,
+    seconds: number,
+    filename: string,
+    channel?: BakeChannel,
+    toneMapping?: ToneMappingMode,
+    exposure?: number,
+  ): Promise<void> {
     const out = this.outputNode()
     await exportGraphPNG(this.ctx, this.store, this.graph, size, seconds, filename, {
       targetId: out?.id,
       channel,
       assets: this.assets,
       envIntensity: this.envIntensity,
+      toneMapping: toneMapping ?? this.toneMapping,
+      exposure: exposure ?? this.exposure,
       materialDefs: this.materialDefs,
       aggregates: this.aggregates,
       activeAggregate: this.currentActiveAggregate(),
@@ -620,12 +684,20 @@ export class GPUService {
   }
 
   /** 单遍硬件 MRT 烘焙当前 `mrtOutput` 的全部已连接渲染目标并下载为 `.zip` 归档。 */
-  async exportMrtZip(size: number, seconds: number, projectName: string): Promise<void> {
+  async exportMrtZip(
+    size: number,
+    seconds: number,
+    projectName: string,
+    toneMapping?: ToneMappingMode,
+    exposure?: number,
+  ): Promise<void> {
     const out = this.outputNode()
     await exportMrtArchiveZip(this.ctx, this.store, this.graph, size, seconds, projectName, {
       targetId: out?.id,
       assets: this.assets,
       envIntensity: this.envIntensity,
+      toneMapping: toneMapping ?? this.toneMapping,
+      exposure: exposure ?? this.exposure,
       materialDefs: this.materialDefs,
       aggregates: this.aggregates,
     })
@@ -642,6 +714,7 @@ export class GPUService {
     index: GraphIndex,
     outId: string | undefined,
     channel: PreviewChannel,
+    toneMapping: ToneMappingMode,
     fullKey: string,
   ): CompiledProgram {
     const out = outId ? index.nodes.get(outId) : undefined
@@ -654,8 +727,9 @@ export class GPUService {
       materialDefs: this.materialDefs,
       activeAggregate: this.currentActiveAggregate(),
       aggregateOutputPort: this.aggregateOutputPort || undefined,
+      toneMapping,
     })
-    return { fullKey, material, sphere, pbrScene, uniforms }
+    return { fullKey, material, sphere, pbrScene, toneMapping, uniforms }
   }
 
   private buildThumbProgram(index: GraphIndex, nodeId: string, fullKey: string): CompiledProgram {
@@ -710,8 +784,9 @@ export class GPUService {
     const main = this.surfaces.main
     if (main && (main.dirty || main.activeProgramKey !== main.programKey)) {
       const mainKey = main.programKey
+      const mainToneMapping = this.toneMapping
       const ready = this.programs.request(mainKey, 0, () =>
-        this.buildMainProgram(snapshotIndex, outId, channel, mainKey),
+        this.buildMainProgram(snapshotIndex, outId, channel, mainToneMapping, mainKey),
       )
       if (ready) {
         const reason = this.telemetry.consumeDrawReason()
@@ -722,13 +797,17 @@ export class GPUService {
           pitch: main.pitch,
           zoom: main.zoom,
           exposure: main.exposure,
+          toneMapping: ready.toneMapping ?? main.toneMapping,
           envIntensity: main.envIntensity,
           pbrScene: ready.pbrScene,
         })
         const drawEnd = performance.now()
         main.activeProgramKey = mainKey
         main.dirty = false
+        if (programSwitched) compilingChanged = true
         this.telemetry.recordMainDraw(drawStart, drawEnd, rafDelayMs, reason, main.width, main.height, programSwitched)
+      } else if (main.activeProgramKey !== mainKey) {
+        compilingChanged = true
       }
     }
 

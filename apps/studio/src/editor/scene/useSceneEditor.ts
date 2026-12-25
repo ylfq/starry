@@ -1,0 +1,674 @@
+/**
+ * 3D 预览场景编辑器状态、场景专属撤销栈、模型导入、着色器引用管理与工作台实时联动组合式函数。
+ */
+
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import {
+  createDefaultSceneCamera,
+  createEmptySceneDocument,
+  meshOverrideKey,
+  parseModelBlob,
+  SCENE_REF_COLOR_PRESETS,
+  SceneRenderer,
+  slotAssignmentKey,
+  type GPUService,
+  type SceneCameraState,
+  type SceneDocument,
+  type SceneModelEntry,
+  type SceneSelection,
+  type SceneShaderOutputTarget,
+  type SceneShaderRef,
+  type SceneTransform,
+  type ToneMappingMode,
+} from '../../gpu'
+import { putModelBlob } from '../../gpu/assets/ModelBlobStore'
+import {
+  DOCUMENT_SCHEMA_VERSION,
+  parseDocumentDetailed,
+  serializeDocumentCompact,
+  type DocumentState,
+} from '../document/DocumentCodec'
+import {
+  generateProjectId,
+  getProjectRecord,
+  listProjectSummaries,
+  putProjectRecord,
+  readCurrentSceneId,
+  subscribeProjectChanges,
+  writeCurrentSceneId,
+  type ProjectSummary,
+} from '../document/ProjectStore'
+import { makeShortUid } from '../state/helpers'
+import { exportSceneArchiveZip, importSceneArchiveZip } from './SceneArchive'
+import { parseSceneDocument, serializeSceneCompact } from './SceneValidator'
+
+const SCENE_HISTORY_LIMIT = 60
+
+interface SceneHistoryBucket {
+  history: string[]
+  future: string[]
+}
+
+/** 当用户从场景 S 跳转编辑着色器项目 P 时记录的上下文（用于面包屑与工作台「场景」预览形态）。 */
+export interface ActiveSceneContext {
+  readonly sceneId: string
+  readonly sceneName: string
+  readonly refId: string
+  readonly projectId: string
+}
+
+export interface UseSceneEditorDeps {
+  readonly gpu: GPUService
+  readonly envIntensity: Ref<number>
+  readonly toneMapping: Ref<ToneMappingMode>
+  readonly exposure: Ref<number>
+  readonly notify: (message: string) => void
+}
+
+/** 封装完整的场景编辑状态、多运行时 `SceneRenderer` 编排与工作台往返联动。 */
+export function useSceneEditor({
+  gpu,
+  envIntensity,
+  toneMapping,
+  exposure,
+  notify,
+}: UseSceneEditorDeps) {
+  const renderer = new SceneRenderer(gpu.ctx, gpu.assets)
+
+  const currentSceneId = ref<string | null>(null)
+  const currentCreatedAt = ref<number>(Date.now())
+  const sceneDoc = ref<SceneDocument>(createEmptySceneDocument())
+  const selection = ref<SceneSelection>(null)
+  const sceneContext = ref<ActiveSceneContext | null>(null)
+  const saveStatus = ref('已保存到本地')
+  const importingModel = ref(false)
+  const importingStatusText = ref('')
+
+  /** 项目摘要映射（用于展示引用着色器项目的名称、判断项目是否缺失以及筛选可添加的着色器项目）。 */
+  const shaderProjects = ref<ProjectSummary[]>([])
+  const sceneProjects = ref<ProjectSummary[]>([])
+
+  /** 按场景 ID 独立保存的内存撤销栈。 */
+  const historyBuckets = new Map<string, SceneHistoryBucket>()
+  const historyTick = ref(0)
+  let transactionKey = ''
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let suppressAutoSave = false
+  let unsubProjects: (() => void) | null = null
+
+  function bucketOf(id: string): SceneHistoryBucket {
+    let b = historyBuckets.get(id)
+    if (!b) {
+      b = { history: [], future: [] }
+      historyBuckets.set(id, b)
+    }
+    return b
+  }
+
+  const canUndo = computed(() => {
+    void historyTick.value
+    return currentSceneId.value ? bucketOf(currentSceneId.value).history.length > 0 : false
+  })
+  const canRedo = computed(() => {
+    void historyTick.value
+    return currentSceneId.value ? bucketOf(currentSceneId.value).future.length > 0 : false
+  })
+
+  const shaderProjectById = computed(() => {
+    const map = new Map<string, ProjectSummary>()
+    for (const p of shaderProjects.value) map.set(p.id, p)
+    return map
+  })
+
+  async function refreshProjectLists(): Promise<void> {
+    const [shaders, scenes] = await Promise.all([
+      listProjectSummaries('shader'),
+      listProjectSummaries('scene'),
+    ])
+    shaderProjects.value = shaders
+    sceneProjects.value = scenes
+  }
+
+  // 注册着色器加载器（过滤掉非 shader 项目并做严格校验）
+  renderer.setShaderLoader(async projectId => {
+    const rec = await getProjectRecord(projectId)
+    if (!rec) return { ok: false, reason: '引用的着色器项目已删除' }
+    if (rec.kind !== 'shader') return { ok: false, reason: '不支持在场景中引用自定义节点项目' }
+    const parsed = parseDocumentDetailed(rec.payload)
+    if (!parsed.ok) return { ok: false, reason: `着色器校验失败：${parsed.error}` }
+    return {
+      ok: true,
+      payload: {
+        graph: parsed.document.graph,
+        uniforms: parsed.document.uniforms,
+        attributes: parsed.document.attributes,
+        aggregates: parsed.document.aggregates,
+      },
+      assets: parsed.document.assets,
+    }
+  })
+
+  watch(envIntensity, val => renderer.setEnvIntensity(val), { immediate: true })
+  watch(toneMapping, mode => renderer.setToneMapping(mode), { immediate: true })
+  watch(exposure, val => renderer.setExposure(val), { immediate: true })
+
+  function endTransaction(): void {
+    transactionKey = ''
+  }
+
+  function remember(key = ''): void {
+    const id = currentSceneId.value
+    if (!id) return
+    if (key && key === transactionKey) return
+    const bucket = bucketOf(id)
+    const snap = JSON.stringify(sceneDoc.value)
+    if (bucket.history.at(-1) !== snap) {
+      bucket.history.push(snap)
+      if (bucket.history.length > SCENE_HISTORY_LIMIT) bucket.history.shift()
+    }
+    bucket.future = []
+    transactionKey = key
+    historyTick.value++
+  }
+
+  function undo(): void {
+    const id = currentSceneId.value
+    if (!id) return
+    const bucket = bucketOf(id)
+    const snap = bucket.history.pop()
+    if (!snap) return
+    endTransaction()
+    bucket.future.push(JSON.stringify(sceneDoc.value))
+    sceneDoc.value = JSON.parse(snap) as SceneDocument
+    renderer.syncSceneDocument(sceneDoc.value)
+    historyTick.value++
+  }
+
+  function redo(): void {
+    const id = currentSceneId.value
+    if (!id) return
+    const bucket = bucketOf(id)
+    const snap = bucket.future.pop()
+    if (!snap) return
+    endTransaction()
+    bucket.history.push(JSON.stringify(sceneDoc.value))
+    sceneDoc.value = JSON.parse(snap) as SceneDocument
+    renderer.syncSceneDocument(sceneDoc.value)
+    historyTick.value++
+  }
+
+  async function persistSceneNow(): Promise<void> {
+    clearTimeout(saveTimer)
+    const id = currentSceneId.value
+    if (!id) return
+    const doc = sceneDoc.value
+    const now = Date.now()
+    writeCurrentSceneId(id)
+    saveStatus.value = '已保存到本地'
+    await putProjectRecord({
+      id,
+      kind: 'scene',
+      name: doc.name,
+      createdAt: currentCreatedAt.value,
+      updatedAt: now,
+      schemaVersion: DOCUMENT_SCHEMA_VERSION,
+      payload: serializeSceneCompact(doc),
+    })
+  }
+
+  function schedulePersist(): void {
+    saveStatus.value = '保存中…'
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      void persistSceneNow()
+    }, 320)
+  }
+
+  watch(
+    sceneDoc,
+    () => {
+      if (suppressAutoSave) {
+        suppressAutoSave = false
+        return
+      }
+      if (!currentSceneId.value) return
+      renderer.syncSceneDocument(sceneDoc.value)
+      if (sceneContext.value && sceneContext.value.sceneId === currentSceneId.value) {
+        sceneContext.value = { ...sceneContext.value, sceneName: sceneDoc.value.name }
+      }
+      schedulePersist()
+    },
+    { deep: true },
+  )
+
+  watch(selection, sel => {
+    renderer.setSelection(sel)
+  })
+
+  /** 打开指定场景项目 ID；若不存在则自动加载最近场景或新建一份空白场景。 */
+  async function openSceneById(sceneId: string): Promise<boolean> {
+    if (currentSceneId.value && currentSceneId.value !== sceneId) {
+      await persistSceneNow()
+    }
+    const rec = await getProjectRecord(sceneId)
+    if (!rec || rec.kind !== 'scene') return false
+    const parsed = parseSceneDocument(rec.payload)
+    if (!parsed.ok) {
+      notify(`场景「${rec.name}」校验未通过：${parsed.error}`)
+      return false
+    }
+    suppressAutoSave = true
+    currentSceneId.value = rec.id
+    currentCreatedAt.value = rec.createdAt
+    sceneDoc.value = parsed.scene
+    selection.value = null
+    endTransaction()
+    writeCurrentSceneId(rec.id)
+    renderer.syncSceneDocument(parsed.scene, { syncCamera: true })
+    historyTick.value++
+    await refreshProjectLists()
+    return true
+  }
+
+  /** 新建一份空白场景项目并打开。 */
+  async function createNewScene(name = '新建预览场景'): Promise<string> {
+    if (currentSceneId.value) {
+      await persistSceneNow()
+    }
+    const now = Date.now()
+    const newId = generateProjectId('scene')
+    const fresh = createEmptySceneDocument(name)
+    await putProjectRecord({
+      id: newId,
+      kind: 'scene',
+      name: fresh.name,
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: DOCUMENT_SCHEMA_VERSION,
+      payload: serializeSceneCompact(fresh),
+    })
+    suppressAutoSave = true
+    currentSceneId.value = newId
+    currentCreatedAt.value = now
+    sceneDoc.value = fresh
+    selection.value = null
+    endTransaction()
+    writeCurrentSceneId(newId)
+    renderer.syncSceneDocument(fresh, { syncCamera: true })
+    historyTick.value++
+    await refreshProjectLists()
+    return newId
+  }
+
+  /** 确保进入 `#scene` 视图时已打开一个有效场景（优先恢复上次场景，否则打开最新场景，若无则新建）。 */
+  async function ensureActiveScene(): Promise<void> {
+    await refreshProjectLists()
+    if (currentSceneId.value) {
+      const stillExists = await getProjectRecord(currentSceneId.value)
+      if (stillExists && stillExists.kind === 'scene') return
+    }
+    const preferred = readCurrentSceneId()
+    if (preferred && (await openSceneById(preferred))) return
+    const first = sceneProjects.value[0]
+    if (first && (await openSceneById(first.id))) return
+    await createNewScene('预览场景 1')
+  }
+
+  function renameScene(nextName: string): void {
+    const clean = nextName.trim().slice(0, 60)
+    if (!clean || clean === sceneDoc.value.name) return
+    remember()
+    sceneDoc.value.name = clean
+  }
+
+  /** 导入 `.glb` 或自包含 `.gltf` 模型文件，执行预处理并写入 `ModelBlobStore` 与场景文档。 */
+  async function importModelFile(file: File): Promise<SceneModelEntry | null> {
+    importingModel.value = true
+    importingStatusText.value = `正在解析模型「${file.name}」并生成 MikkTSpace 切线…`
+    try {
+      const parsed = await parseModelBlob(file, file.name)
+      importingStatusText.value = '正在保存模型到本地工作区…'
+      const stored = await putModelBlob(file.name, file)
+
+      const displayName = file.name.replace(/\.(glb|gltf)$/i, '').slice(0, 60) || '未命名模型'
+      const entry: SceneModelEntry = {
+        id: makeShortUid('model'),
+        modelBlobId: stored.id,
+        name: displayName,
+        transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
+        normalize: true,
+        slots: parsed.slots,
+        meshes: parsed.meshes,
+        visible: true,
+      }
+
+      remember()
+      sceneDoc.value.models.push(entry)
+      renderer.registerParsedModel(entry, parsed)
+      selection.value = { kind: 'model', modelId: entry.id }
+
+      const warnCount = parsed.diagnostics.length
+      notify(
+        warnCount > 0
+          ? `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${warnCount} 条诊断提示）`
+          : `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${parsed.meshes.length} 个网格）`,
+      )
+      return entry
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '导入模型失败，请检查文件格式')
+      return null
+    } finally {
+      importingModel.value = false
+      importingStatusText.value = ''
+    }
+  }
+
+  function removeModel(modelId: string): void {
+    const idx = sceneDoc.value.models.findIndex(m => m.id === modelId)
+    if (idx < 0) return
+    remember()
+    sceneDoc.value.models.splice(idx, 1)
+    const prefix = `${modelId}::`
+    for (const key of Object.keys(sceneDoc.value.slotAssignments)) {
+      if (key.startsWith(prefix)) delete sceneDoc.value.slotAssignments[key]
+    }
+    for (const key of Object.keys(sceneDoc.value.meshOverrides)) {
+      if (key.startsWith(prefix)) delete sceneDoc.value.meshOverrides[key]
+    }
+    if (selection.value?.modelId === modelId) selection.value = null
+  }
+
+  function toggleModelVisible(modelId: string): void {
+    const model = sceneDoc.value.models.find(m => m.id === modelId)
+    if (!model) return
+    remember()
+    model.visible = !model.visible
+  }
+
+  function updateModelTransform(
+    modelId: string,
+    patch: Partial<SceneTransform>,
+    txKey?: string,
+  ): void {
+    const model = sceneDoc.value.models.find(m => m.id === modelId)
+    if (!model) return
+    remember(txKey)
+    if (patch.position) model.transform.position = [...patch.position] as [number, number, number]
+    if (patch.rotation) model.transform.rotation = [...patch.rotation] as [number, number, number]
+    if (patch.scale !== undefined && Number.isFinite(patch.scale) && patch.scale > 0.001) {
+      model.transform.scale = patch.scale
+    }
+  }
+
+  function setModelNormalize(modelId: string, normalize: boolean): void {
+    const model = sceneDoc.value.models.find(m => m.id === modelId)
+    if (!model || model.normalize === normalize) return
+    remember()
+    model.normalize = normalize
+  }
+
+  /** 添加已有着色器项目到场景引用列表（自动过滤非着色器项目并避免重复引用）。 */
+  async function addShaderRef(projectId: string): Promise<SceneShaderRef | null> {
+    const rec = await getProjectRecord(projectId)
+    if (!rec || rec.kind !== 'shader') {
+      notify('仅支持在场景中引用着色器项目（不支持自定义节点项目）')
+      return null
+    }
+    const existing = sceneDoc.value.shaderRefs.find(r => r.projectId === projectId)
+    if (existing) {
+      notify(`着色器「${rec.name}」已在当前场景引用列表中`)
+      return existing
+    }
+    remember()
+    const color =
+      SCENE_REF_COLOR_PRESETS[sceneDoc.value.shaderRefs.length % SCENE_REF_COLOR_PRESETS.length]!
+    const refEntry: SceneShaderRef = {
+      refId: makeShortUid('sref'),
+      projectId,
+      output: 'auto',
+      labelColor: color,
+    }
+    sceneDoc.value.shaderRefs.push(refEntry)
+    await refreshProjectLists()
+    notify(`已引用着色器「${rec.name}」`)
+    return refEntry
+  }
+
+  /** 从 `.starry.json` 导入着色器（先创建为独立着色器项目，再自动加入当前场景引用列表）。 */
+  async function importShaderFileIntoScene(file: File): Promise<SceneShaderRef | null> {
+    try {
+      const res = parseDocumentDetailed(await file.text())
+      if (!res.ok) {
+        notify(res.error)
+        return null
+      }
+      if (res.document.mode === 'aggregate') {
+        notify('自定义节点文件不能直接作为场景材质引用，请导入着色器项目')
+        return null
+      }
+      const now = Date.now()
+      const projectId = generateProjectId('shader')
+      const doc: DocumentState = { ...res.document, name: res.document.name.slice(0, 60) }
+      await putProjectRecord({
+        id: projectId,
+        kind: 'shader',
+        name: doc.name,
+        createdAt: now,
+        updatedAt: now,
+        schemaVersion: DOCUMENT_SCHEMA_VERSION,
+        payload: serializeDocumentCompact(doc),
+      })
+      return await addShaderRef(projectId)
+    } catch {
+      notify('读取着色器文件失败，请选择有效的 .starry.json')
+      return null
+    }
+  }
+
+  function removeShaderRef(refId: string): void {
+    const idx = sceneDoc.value.shaderRefs.findIndex(r => r.refId === refId)
+    if (idx < 0) return
+    remember()
+    sceneDoc.value.shaderRefs.splice(idx, 1)
+    for (const [k, v] of Object.entries(sceneDoc.value.slotAssignments)) {
+      if (v === refId) delete sceneDoc.value.slotAssignments[k]
+    }
+    for (const [k, v] of Object.entries(sceneDoc.value.meshOverrides)) {
+      if (v === refId) delete sceneDoc.value.meshOverrides[k]
+    }
+  }
+
+  function relinkShaderRef(refId: string, nextProjectId: string): void {
+    const target = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!target || target.projectId === nextProjectId) return
+    remember()
+    target.projectId = nextProjectId
+  }
+
+  function setShaderRefOutput(refId: string, output: SceneShaderOutputTarget): void {
+    const target = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!target || target.output === output) return
+    remember()
+    target.output = output
+  }
+
+  /** 为指定模型的某个材质槽分配着色器（传 `''` 或 `'clay'` 清除分配回退灰模）。 */
+  function assignSlotShader(modelId: string, slotKey: string, refId: string): void {
+    const key = slotAssignmentKey(modelId, slotKey)
+    const clean = !refId || refId === 'clay' ? '' : refId
+    if ((sceneDoc.value.slotAssignments[key] ?? '') === clean) return
+    remember()
+    if (clean) sceneDoc.value.slotAssignments[key] = clean
+    else delete sceneDoc.value.slotAssignments[key]
+  }
+
+  /** 为单个网格设置覆盖策略：`''`（跟随材质槽）、`'clay'`（强制灰模）或某个 `refId`。 */
+  function setMeshOverride(modelId: string, meshPath: string, value: string): void {
+    const key = meshOverrideKey(modelId, meshPath)
+    if ((sceneDoc.value.meshOverrides[key] ?? '') === value) return
+    remember()
+    if (value) sceneDoc.value.meshOverrides[key] = value
+    else delete sceneDoc.value.meshOverrides[key]
+  }
+
+  function updateCameraState(next: SceneCameraState): void {
+    sceneDoc.value.camera = {
+      target: [...next.target] as [number, number, number],
+      yaw: next.yaw,
+      pitch: next.pitch,
+      distance: next.distance,
+    }
+  }
+
+  function resetCamera(slot: 'viewport' | 'preview' = 'viewport'): void {
+    const def = createDefaultSceneCamera()
+    renderer.setCamera(slot, def)
+    if (slot === 'viewport') updateCameraState(def)
+  }
+
+  function frameSelection(slot: 'viewport' | 'preview' = 'viewport'): void {
+    const focus = renderer.computeFocusTarget(selection.value)
+    renderer.setCamera(slot, focus)
+    if (slot === 'viewport') updateCameraState(renderer.getCamera('viewport'))
+  }
+
+  /** 记录进入工作台编辑某个着色器项目的场景上下文（`sceneContext`）。 */
+  async function enterEditShaderContext(refId: string): Promise<string | null> {
+    const sceneId = currentSceneId.value
+    if (!sceneId) return null
+    const refEntry = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!refEntry) return null
+    await persistSceneNow()
+    sceneContext.value = {
+      sceneId,
+      sceneName: sceneDoc.value.name,
+      refId,
+      projectId: refEntry.projectId,
+    }
+    return refEntry.projectId
+  }
+
+  function clearSceneContext(): void {
+    sceneContext.value = null
+  }
+
+  /** 打包导出当前场景为 `.starry-scene.zip`。 */
+  async function exportSceneZip(): Promise<void> {
+    await persistSceneNow()
+    const stats = await exportSceneArchiveZip(sceneDoc.value)
+    const missingNote =
+      stats.missingModels > 0 || stats.missingShaders > 0
+        ? `（跳过 ${stats.missingModels} 个缺失模型、${stats.missingShaders} 个缺失着色器）`
+        : ''
+    notify(
+      `已打包导出「${sceneDoc.value.name}.starry-scene.zip」（${stats.exportedModels} 模型 · ${stats.exportedShaders} 着色器）${missingNote}`,
+    )
+  }
+
+  /** 导入 `.starry-scene.zip` 并在场景视图中直接打开。 */
+  async function importSceneZip(file: File): Promise<boolean> {
+    importingModel.value = true
+    importingStatusText.value = `正在解压并导入场景归档「${file.name}」…`
+    try {
+      const res = await importSceneArchiveZip(file)
+      await refreshProjectLists()
+      await openSceneById(res.sceneProjectId)
+      notify(
+        `已导入场景「${res.sceneName}」（${res.importedModels} 模型 · ${res.importedShaders} 个独立着色器项目）`,
+      )
+      return true
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '导入场景归档失败')
+      return false
+    } finally {
+      importingModel.value = false
+      importingStatusText.value = ''
+    }
+  }
+
+  /** 导出当前场景视窗的高清 PNG 截图。 */
+  async function exportScreenshot(width = 1600, height = 1000): Promise<void> {
+    await renderer.exportScreenshotPng(width, height, sceneDoc.value.name, 'viewport')
+    notify(`场景截图（${width}×${height}）已导出`)
+  }
+
+  onMounted(() => {
+    void refreshProjectLists()
+    unsubProjects = subscribeProjectChanges(evt => {
+      void refreshProjectLists()
+      if (evt.projectId === currentSceneId.value) {
+        if (evt.type === 'delete') {
+          currentSceneId.value = null
+          if (sceneContext.value?.sceneId === evt.projectId) {
+            sceneContext.value = null
+          }
+        } else if (evt.type === 'put') {
+          void getProjectRecord(evt.projectId).then(rec => {
+            if (rec && rec.id === currentSceneId.value && rec.name !== sceneDoc.value.name) {
+              suppressAutoSave = true
+              sceneDoc.value.name = rec.name
+            }
+          })
+        }
+        return
+      }
+      // 任何被场景引用的着色器项目发生变化时自动刷新对应 ShaderRuntime
+      if (sceneDoc.value.shaderRefs.some(r => r.projectId === evt.projectId)) {
+        void renderer.refreshReferencedProject(evt.projectId)
+      }
+    })
+  })
+
+  onBeforeUnmount(() => {
+    clearTimeout(saveTimer)
+    unsubProjects?.()
+    unsubProjects = null
+    renderer.dispose()
+  })
+
+  return {
+    renderer,
+    currentSceneId,
+    sceneDoc,
+    selection,
+    sceneContext,
+    saveStatus,
+    importingModel,
+    importingStatusText,
+    shaderProjects,
+    shaderProjectById,
+    sceneProjects,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    endTransaction,
+    persistSceneNow,
+    openSceneById,
+    createNewScene,
+    ensureActiveScene,
+    renameScene,
+    importModelFile,
+    removeModel,
+    toggleModelVisible,
+    updateModelTransform,
+    setModelNormalize,
+    addShaderRef,
+    importShaderFileIntoScene,
+    removeShaderRef,
+    relinkShaderRef,
+    setShaderRefOutput,
+    assignSlotShader,
+    setMeshOverride,
+    updateCameraState,
+    resetCamera,
+    frameSelection,
+    enterEditShaderContext,
+    clearSceneContext,
+    exportSceneZip,
+    importSceneZip,
+    exportScreenshot,
+  }
+}
+
+export type SceneEditorState = ReturnType<typeof useSceneEditor>

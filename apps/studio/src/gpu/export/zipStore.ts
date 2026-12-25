@@ -92,3 +92,69 @@ export function buildStoreZip(entries: readonly { name: string; data: Uint8Array
 
   return new Blob([...localParts, ...centralParts, eocd] as BlobPart[], { type: 'application/zip' })
 }
+
+/** 从标准 PKZIP 归档读取全部文件条目（原生支持 STORE=0 与浏览器 `DecompressionStream` DEFLATE=8）。 */
+export async function readZipEntries(buffer: ArrayBuffer): Promise<Map<string, Uint8Array>> {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+
+  // 从末尾向前查找 End of Central Directory 签名 (0x06054b50)
+  let eocdOffset = -1
+  const minPos = Math.max(0, bytes.byteLength - 65557)
+  for (let i = bytes.byteLength - 22; i >= minPos; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('无效的 .zip 归档文件（缺少目录尾签名）')
+  }
+
+  const entryCount = view.getUint16(eocdOffset + 10, true)
+  const centralOffset = view.getUint32(eocdOffset + 16, true)
+  const decoder = new TextDecoder()
+  const result = new Map<string, Uint8Array>()
+
+  let ptr = centralOffset
+  for (let i = 0; i < entryCount; i++) {
+    if (ptr + 46 > bytes.byteLength || view.getUint32(ptr, true) !== 0x02014b50) {
+      throw new Error('无效的 .zip 中央目录项')
+    }
+    const method = view.getUint16(ptr + 10, true)
+    const compSize = view.getUint32(ptr + 20, true)
+    const nameLen = view.getUint16(ptr + 28, true)
+    const extraLen = view.getUint16(ptr + 30, true)
+    const commentLen = view.getUint16(ptr + 32, true)
+    const localHeaderOffset = view.getUint32(ptr + 42, true)
+    const rawName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen))
+    ptr += 46 + nameLen + extraLen + commentLen
+
+    // 跳过目录项与路径穿越
+    if (rawName.endsWith('/') || rawName.includes('..') || rawName.startsWith('/')) continue
+    if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+      throw new Error(`文件「${rawName}」本地头损坏`)
+    }
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true)
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true)
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    const dataEnd = dataStart + compSize
+    if (dataEnd > bytes.byteLength) {
+      throw new Error(`文件「${rawName}」数据长度越界`)
+    }
+    const slice = bytes.subarray(dataStart, dataEnd)
+
+    if (method === 0) {
+      result.set(rawName, slice.slice())
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw')
+      const stream = new Blob([slice]).stream().pipeThrough(ds)
+      const ab = await new Response(stream).arrayBuffer()
+      result.set(rawName, new Uint8Array(ab))
+    } else {
+      throw new Error(`文件「${rawName}」使用了暂不支持的 ZIP 压缩算法（method=${method}）`)
+    }
+  }
+
+  return result
+}

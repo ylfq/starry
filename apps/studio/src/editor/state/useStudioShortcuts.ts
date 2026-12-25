@@ -12,8 +12,9 @@ export interface StudioShortcutOptions {
   onUndo: () => void
   onRedo: () => void
   onSelectAll: () => void
+  onGroupFrame?: () => void
   onFocusLibrary: () => void
-  onRemove: () => void
+  onRemove: (shiftKey?: boolean) => void
   onFit: () => void
   onOpenHelp: () => void
   onToggleLibrary?: () => void
@@ -41,6 +42,9 @@ export function useStudioShortcuts(options: StudioShortcutOptions): void {
       } else if (key === 'a') {
         event.preventDefault()
         options.onSelectAll()
+      } else if (key === 'g') {
+        event.preventDefault()
+        options.onGroupFrame?.()
       }
       return
     }
@@ -50,7 +54,7 @@ export function useStudioShortcuts(options: StudioShortcutOptions): void {
       options.onFocusLibrary()
     } else if (key === 'delete' || key === 'backspace') {
       event.preventDefault()
-      options.onRemove()
+      options.onRemove(event.shiftKey)
     } else if (key === 'f') {
       options.onFit()
     } else if (key === 'g') {

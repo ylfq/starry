@@ -18,6 +18,7 @@ import {
   nodeLabel,
   resolveAttributeDef,
   resolveUniformDef,
+  type Edge,
   type Kind,
   type OutputKind,
 } from './graph'
@@ -28,6 +29,7 @@ import {
   type PreviewChannel,
   type PreviewMode,
   type TextureAssetRecord,
+  type ToneMappingMode,
 } from './gpu'
 import { showcaseDocument, showcaseInfo, type ShowcaseId } from './showcase'
 import {
@@ -39,6 +41,7 @@ import { MAX_IMPORT_FILE_BYTES } from './editor/document/DocumentLimits'
 import { resolveNodeDrivenStates } from './editor/inspector/DrivenValues'
 import { useMcpBridge } from './editor/mcp/useMcpBridge'
 import { usePlayback } from './editor/preview/usePlayback'
+import { useSceneEditor } from './editor/scene/useSceneEditor'
 import {
   editorContextKey,
   type DialogKind,
@@ -63,6 +66,7 @@ import GpuRecoveryOverlay from './components/shell/GpuRecoveryOverlay.vue'
 import StudioDialogs from './components/shell/StudioDialogs.vue'
 import StudioTopbar from './components/shell/StudioTopbar.vue'
 import WorkspaceHeader from './components/shell/WorkspaceHeader.vue'
+import SceneWorkspace from './components/scene/SceneWorkspace.vue'
 import ShowcaseGallery from './components/showcase/ShowcaseGallery.vue'
 
 const injectedGpu = inject(gpuServiceKey)
@@ -94,10 +98,19 @@ const {
   current,
 } = editor
 
-const { envIntensity, previewResolution, exportResolution } = useStudioPreferences()
+const { envIntensity, toneMapping, exposure, previewResolution, exportResolution } = useStudioPreferences()
 const { toast, notify } = useToast()
 
+const scene = useSceneEditor({
+  gpu,
+  envIntensity,
+  toneMapping,
+  exposure,
+  notify,
+})
+
 const mode = ref<PreviewMode>(activeMode.value === 'aggregate' ? 'plane' : 'sphere')
+const scenePreviewActive = ref(false)
 const lastShaderPreviewMode = ref<PreviewMode>('sphere')
 const previewChannel = ref<PreviewChannel>('target0')
 const aggregateOutputPort = ref('')
@@ -108,8 +121,15 @@ const inspectorTab = ref<InspectorTab>('node')
 const mobile = ref<MobileTab>('graph')
 
 const { view, switchView } = useStudioView({
-  onSwitchView: () => {
+  onSwitchView: next => {
     expanded.value = false
+    if (next !== 'scene' && !scene.sceneContext.value) {
+      scene.renderer.sleep()
+    }
+    if (next === 'scene') {
+      void editor.persistNow()
+      void scene.ensureActiveScene()
+    }
   },
   onReturnToStudio: () => {
     viewport.value?.fit()
@@ -172,8 +192,55 @@ useGpuGraphSync({
   previewChannel,
   aggregateOutputPort,
   envIntensity,
+  toneMapping,
+  exposure,
   seconds,
 })
+
+// 当从场景跳转编辑某个着色器项目 P 时，把工作台已求解图与参数实时推送给场景的 ShaderRuntime P（改参数零重编译）
+function pushLiveGraphToScene(): void {
+  const ctx = scene.sceneContext.value
+  if (!ctx || editor.currentProjectId.value !== ctx.projectId || activeMode.value !== 'shader') return
+  scene.renderer.pushLiveShaderUpdate(
+    ctx.projectId,
+    {
+      graph: resolved.value,
+      uniforms: doc.value.uniforms,
+      attributes: doc.value.attributes,
+      aggregates: availableAggregates.value,
+    },
+    doc.value.assets,
+  )
+}
+
+watch(
+  [resolved, () => doc.value.uniforms, () => doc.value.attributes, availableAggregates, () => doc.value.assets],
+  () => pushLiveGraphToScene(),
+  { deep: true },
+)
+
+watch(
+  () => resolved.value.nodes.map(n => n.params),
+  () => pushLiveGraphToScene(),
+  { deep: true },
+)
+
+watch(seconds, t => {
+  if (view.value === 'studio' && scenePreviewActive.value && scene.sceneContext.value) {
+    scene.renderer.setSeconds(t)
+  }
+})
+
+// 切换到不同项目时自动清理失效的 sceneContext
+watch(
+  () => editor.currentProjectId.value,
+  nextId => {
+    if (scene.sceneContext.value && scene.sceneContext.value.projectId !== nextId) {
+      scene.clearSceneContext()
+      scenePreviewActive.value = false
+    }
+  },
+)
 
 // 着色器与自定义节点模式切换时，保持预览几何体模式与右侧检查器页签一致合理
 watch(activeMode, (nextMode, prevMode) => {
@@ -198,7 +265,7 @@ watch(
 )
 
 const gpuStatus = computed(() => gpu.ctx.status.value)
-const compilingCount = computed(() => gpu.compilingNodes.value.size)
+const compilingCount = computed(() => gpu.compilingNodes.value.size + (gpu.mainCompiling.value ? 1 : 0))
 const statusLabel = computed(() => {
   switch (gpuStatus.value) {
     case 'initializing':
@@ -285,11 +352,43 @@ function handleCanvasSelect(id: string): void {
   if (id) inspectorTab.value = 'node'
 }
 
-function remove(): void {
-  const { removed, keptOutput, keptAggregateAnchor } = editor.removeNode()
+function handleSelectFrame(id: string): void {
+  editor.selectFrame(id)
+  if (id) inspectorTab.value = 'node'
+}
+
+function addCommentFrame(): void {
+  editor.createEmptyFrame(viewport.value?.centerPoint() ?? { x: 220, y: 160 })
+  inspectorTab.value = 'node'
+  notify('已创建注释框架')
+}
+
+function groupSelectionWithFrame(): void {
+  const count = selectedIds.value.size
+  editor.createFrameAroundSelection(selectedIds.value, viewport.value?.centerPoint() ?? { x: 220, y: 160 })
+  inspectorTab.value = 'node'
+  notify(count > 0 ? `已为 ${count} 个节点创建框架注释` : '已创建注释框架')
+}
+
+function handleInsertReroute(edge: Edge, worldPt: { x: number; y: number }): void {
+  const id = editor.insertRerouteOnEdge(edge, worldPt)
+  if (id) {
+    inspectorTab.value = 'node'
+    notify('已插入中继点')
+  }
+}
+
+function remove(hardDelete = false): void {
+  if (editor.selectedFrameId.value) {
+    if (editor.removeFrame()) notify('已删除框架注释（框内节点已保留）')
+    return
+  }
+  const { removed, dissolvedReroutes, keptOutput, keptAggregateAnchor } = editor.removeNode({ hardDelete })
   if (removed === 0 && keptAggregateAnchor) notify('自定义节点必须保留专属的「自定义输出」节点')
   else if (removed === 0 && keptOutput) notify('着色器节点图需要至少保留一个材质输出节点')
-  else if (removed > 1) notify(`已删除 ${removed} 个节点`)
+  else if (dissolvedReroutes > 0 && dissolvedReroutes === removed) {
+    notify(dissolvedReroutes > 1 ? `已溶解 ${dissolvedReroutes} 个中继点` : '已溶解中继点')
+  } else if (removed > 1) notify(`已删除 ${removed} 个节点`)
 }
 
 function resetCurrent(): void {
@@ -433,10 +532,69 @@ function applyPreferredModeForDocument(nextDoc: DocumentState): void {
 }
 
 function switchDocument(nextDoc: DocumentState): void {
-  editor.replaceDocument(nextDoc)
+  editor.createProject(nextDoc)
   applyPreferredModeForDocument(nextDoc)
   restart()
   void nextTick(() => viewport.value?.fit())
+}
+
+async function openProjectById(id: string, kind?: 'shader' | 'aggregate' | 'scene'): Promise<void> {
+  if (kind === 'scene') {
+    const ok = await scene.openSceneById(id)
+    if (ok) {
+      switchView('scene')
+    } else {
+      notify('无法打开该场景项目')
+    }
+    return
+  }
+  scene.clearSceneContext()
+  scenePreviewActive.value = false
+  const ok = await editor.openProject(id)
+  if (ok) {
+    applyPreferredModeForDocument(editor.doc.value)
+    switchView('studio')
+    restart()
+    void nextTick(() => viewport.value?.fit())
+  } else {
+    notify('无法打开该项目：数据缺失或格式无效')
+  }
+}
+
+async function createNewSceneProject(): Promise<void> {
+  await scene.createNewScene()
+  switchView('scene')
+  notify('已创建新的 3D 预览场景')
+}
+
+async function editShaderFromScene(refId: string): Promise<void> {
+  const projectId = await scene.enterEditShaderContext(refId)
+  if (!projectId) return
+  const ok = await editor.openProject(projectId)
+  if (!ok) {
+    scene.clearSceneContext()
+    notify('无法打开引用的着色器项目：该项目可能已删除或损坏')
+    return
+  }
+  applyPreferredModeForDocument(editor.doc.value)
+  scenePreviewActive.value = true
+  switchView('studio')
+  restart()
+  void nextTick(() => {
+    viewport.value?.fit()
+    pushLiveGraphToScene()
+  })
+}
+
+async function returnToScene(): Promise<void> {
+  await editor.persistNow()
+  const targetSceneId = scene.sceneContext.value?.sceneId
+  scenePreviewActive.value = false
+  scene.clearSceneContext()
+  if (targetSceneId) {
+    await scene.openSceneById(targetSceneId)
+  }
+  switchView('scene')
 }
 
 function openShowcaseCase(id: ShowcaseId): void {
@@ -450,7 +608,7 @@ function openShowcaseCase(id: ShowcaseId): void {
     ...(payload.aggregates?.length ? { aggregates: [...payload.aggregates] } : {}),
   })
   switchView('studio')
-  notify(`已载入案例「${item.title}」，可撤销此操作`)
+  notify(`已新建并载入案例「${item.title}」，按 Ctrl+Z 可回到上一个项目`)
 }
 
 function createNewAggregateDoc(): void {
@@ -462,7 +620,7 @@ function createNewAggregateDoc(): void {
     aggregates: [starter],
     graph: defaultMaterialGraph(),
   })
-  notify('已创建纯运算自定义节点，可撤销此操作')
+  notify('已新建纯运算自定义节点项目，按 Ctrl+Z 可回到上一个项目')
 }
 
 function createNewMaterialDoc(): void {
@@ -471,7 +629,7 @@ function createNewMaterialDoc(): void {
     name: '新建常规 3D 着色器',
     graph: defaultMaterialGraph(),
   })
-  notify('已创建常规单目标着色器节点图，可撤销此操作')
+  notify('已新建常规单目标着色器项目，按 Ctrl+Z 可回到上一个项目')
 }
 
 function createNewMrtMaterialDoc(): void {
@@ -480,10 +638,10 @@ function createNewMrtMaterialDoc(): void {
     name: '新建 MRT 物理着色器',
     graph: defaultMrtMaterialGraph(),
   })
-  notify('已创建多渲染目标 MRT 着色器节点图，可撤销此操作')
+  notify('已新建多渲染目标 MRT 着色器项目，按 Ctrl+Z 可回到上一个项目')
 }
 
-async function exportPng(size: number): Promise<void> {
+async function exportPng(size: number, exportToneMapping?: ToneMappingMode): Promise<void> {
   const activeKind = gpu.activeOutputKind.value
   const bakeChannel: BakeChannel =
     activeKind === 'aggregateOutput'
@@ -495,11 +653,18 @@ async function exportPng(size: number): Promise<void> {
         : 'target0'
   const baseName = activeMode.value === 'aggregate' ? (activeAggregate.value?.name ?? doc.value.name) : doc.value.name
   const suffix = activeKind === 'mrtOutput' && bakeChannel !== 'target0' ? `_${bakeChannel}.png` : '.png'
-  await gpu.exportPNG(size, seconds.value, baseName + suffix, bakeChannel)
+  await gpu.exportPNG(
+    size,
+    seconds.value,
+    baseName + suffix,
+    bakeChannel,
+    exportToneMapping ?? toneMapping.value,
+    exposure.value,
+  )
 }
 
-async function exportMrtZip(size: number): Promise<void> {
-  await gpu.exportMrtZip(size, seconds.value, doc.value.name)
+async function exportMrtZip(size: number, exportToneMapping?: ToneMappingMode): Promise<void> {
+  await gpu.exportMrtZip(size, seconds.value, doc.value.name, exportToneMapping ?? toneMapping.value, exposure.value)
 }
 
 function exportTsl(): void {
@@ -514,6 +679,7 @@ function exportTsl(): void {
     { uniforms: doc.value.uniforms, attributes: doc.value.attributes },
     availableAggregates.value,
     activeAggregate.value,
+    toneMapping.value,
   )
 }
 
@@ -526,6 +692,8 @@ const mcp = useMcpBridge({
   mode,
   previewChannel,
   envIntensity,
+  toneMapping,
+  exposure,
   aggregateOutputPort,
   hasMrtOutput,
   hasVertexOutput,
@@ -553,6 +721,7 @@ const mcp = useMcpBridge({
 
 provide(editorContextKey, {
   editor,
+  scene,
   shell: {
     view,
     switchView,
@@ -571,11 +740,14 @@ provide(editorContextKey, {
   },
   preview: {
     mode,
+    scenePreviewActive,
     previewResolution,
     exportResolution,
     expanded,
     previewChannel,
     envIntensity,
+    toneMapping,
+    exposure,
     aggregateOutputPort,
     hasTimeNode,
     playing,
@@ -592,6 +764,8 @@ provide(editorContextKey, {
     drivenStates,
     currentIsSpatial,
     add,
+    addCommentFrame,
+    groupSelectionWithFrame,
     spawnMaterialDefNode,
     spawnAggregateInputNode,
     remove,
@@ -609,6 +783,10 @@ provide(editorContextKey, {
     exportAggregateJson,
     importAggregateJson,
     importDocument: switchDocument,
+    openProjectById,
+    createNewSceneProject,
+    editShaderFromScene,
+    returnToScene,
     createNewAggregateDoc,
     createNewMaterialDoc,
     createNewMrtMaterialDoc,
@@ -627,8 +805,9 @@ useStudioShortcuts({
   onUndo: editor.undo,
   onRedo: editor.redo,
   onSelectAll: () => editor.selectMany(graph.value.nodes.map(n => n.id)),
+  onGroupFrame: groupSelectionWithFrame,
   onFocusLibrary: focusLibrary,
-  onRemove: remove,
+  onRemove: shiftKey => remove(Boolean(shiftKey)),
   onFit: () => viewport.value?.fit(true),
   onOpenHelp: () => openDialog('help'),
   onToggleLibrary: () => {
@@ -650,7 +829,15 @@ onMounted(() => {
   <div class="studio">
     <StudioTopbar />
 
-    <ShowcaseGallery v-if="view === 'showcase'" :active-preset="doc.preset" @open="openShowcaseCase" />
+    <ShowcaseGallery
+      v-if="view === 'showcase'"
+      :active-preset="doc.preset"
+      :tone-mapping="toneMapping"
+      :exposure="exposure"
+      @open="openShowcaseCase"
+    />
+
+    <SceneWorkspace v-else-if="view === 'scene'" />
 
     <main
       v-else
@@ -670,6 +857,8 @@ onMounted(() => {
           <GraphCanvas
             ref="viewport"
             :graph="resolved"
+            :frames="editor.frames.value"
+            :selected-frame-id="editor.selectedFrameId.value"
             :selected="selected"
             :selected-ids="selectedIds"
             :connect="editor.connect"
@@ -683,6 +872,11 @@ onMounted(() => {
             @move="editor.move"
             @move-many="editor.moveMany"
             @disconnect="editor.disconnect"
+            @insert-reroute="handleInsertReroute"
+            @select-frame="handleSelectFrame"
+            @rename-frame="(id, title) => editor.updateFrameMeta(id, { title })"
+            @move-frame-with-nodes="editor.moveFramesAndNodes"
+            @resize-frame="editor.resizeFrame"
             @add="focusLibrary"
             @drop-node="addAt"
             @toggle-preview="editor.togglePreview"

@@ -18,6 +18,7 @@ import { TextureAssetStore } from '../assets/TextureAssetStore'
 import type { GPUContext } from '../core/GPUContext'
 import { UniformStore } from '../core/UniformStore'
 import { makeSurfaceMaterial } from '../shading/MaterialFactory'
+import { DEFAULT_TONE_MAPPING, type ToneMappingMode } from '../types'
 
 /** 单个案例库预设的已编译着色器程序。 */
 export interface CompiledShowcaseProgram {
@@ -26,6 +27,7 @@ export interface CompiledShowcaseProgram {
   readonly material: NodeMaterial
   readonly sphere: UniformNode<'float', number> | null
   readonly pbrScene: boolean
+  readonly toneMapping: ToneMappingMode
   readonly animated: boolean
 }
 
@@ -41,6 +43,7 @@ export class ShowcaseProgramPool {
   private readonly failed = new Set<ShowcaseId>()
   private readonly pickNextCase: () => ShowcaseId | undefined
   private readonly onProgramReady: (caseId: ShowcaseId) => void
+  private targetToneMapping: ToneMappingMode = DEFAULT_TONE_MAPPING
   private disposed = false
 
   constructor(
@@ -53,12 +56,22 @@ export class ShowcaseProgramPool {
     this.onProgramReady = onProgramReady
   }
 
+  setToneMapping(mode: ToneMappingMode): void {
+    if (this.targetToneMapping === mode) return
+    this.targetToneMapping = mode
+    this.failed.clear()
+    this.syncState()
+    this.pump()
+  }
+
   get(caseId: ShowcaseId): CompiledShowcaseProgram | undefined {
     return this.programs.get(caseId)
   }
 
   isSettled(caseId: ShowcaseId): boolean {
-    return this.programs.has(caseId) || this.failed.has(caseId)
+    if (this.failed.has(caseId)) return true
+    const hit = this.programs.get(caseId)
+    return Boolean(hit && hit.toneMapping === this.targetToneMapping)
   }
 
   pump(): void {
@@ -67,11 +80,16 @@ export class ShowcaseProgramPool {
     if (!nextId) return
 
     const startEpoch = this.ctx.epoch
+    const tm = this.targetToneMapping
     this.compiling.add(nextId)
-    void this.compileCase(nextId, startEpoch)
+    void this.compileCase(nextId, startEpoch, tm)
   }
 
-  private async compileCase(caseId: ShowcaseId, startEpoch: number): Promise<void> {
+  private async compileCase(
+    caseId: ShowcaseId,
+    startEpoch: number,
+    toneMapping: ToneMappingMode,
+  ): Promise<void> {
     let built: CompiledShowcaseProgram | undefined
     try {
       const payload = showcaseDocument(caseId)
@@ -87,24 +105,30 @@ export class ShowcaseProgramPool {
           sphere: true,
           assets: this.assets,
           envSampler: this.ctx.samplePmrem,
+          toneMapping,
         })
         store.sync(resolved, index.nodes)
         const vertOut = resolved.nodes.find(n => n.kind === 'vertexOutput')
         const animated =
           (out ? usesTimeFromIndex(index, out.id) : false) ||
           (vertOut ? usesTimeFromIndex(index, vertOut.id) : false)
-        return { caseId, store, material, sphere, pbrScene, animated }
+        return { caseId, store, material, sphere, pbrScene, toneMapping, animated }
       })
 
-      await this.ctx.compileMaterial(built.material, built.pbrScene)
+      await this.ctx.compileMaterial(built.material, built.pbrScene, toneMapping)
 
-      if (this.disposed || this.ctx.epoch !== startEpoch || this.programs.has(caseId)) {
+      if (this.disposed || this.ctx.epoch !== startEpoch || this.targetToneMapping !== toneMapping) {
         built.material.dispose()
         built.store.clear()
         return
       }
+      const prev = this.programs.get(caseId)
       this.programs.set(caseId, built)
       built = undefined
+      if (prev) {
+        prev.material.dispose()
+        prev.store.clear()
+      }
       this.syncState()
       this.onProgramReady(caseId)
     } catch {
@@ -112,7 +136,7 @@ export class ShowcaseProgramPool {
         built.material.dispose()
         built.store.clear()
       }
-      if (!this.disposed && this.ctx.epoch === startEpoch) {
+      if (!this.disposed && this.ctx.epoch === startEpoch && this.targetToneMapping === toneMapping) {
         this.failed.add(caseId)
         this.syncState()
       }

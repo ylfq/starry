@@ -6,7 +6,7 @@
  * 仅真实节点可拾取，DOM 注记与 GPU 共用投影。退出过渡完成后停止绘制。
  */
 
-import type { NodeRenderMeta, Point } from '@starry/node-canvas'
+import type { CanvasFrame, NodeRenderMeta, Point } from '@starry/node-canvas'
 import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { layoutStarLabels } from '../../editor/canvas/galaxyLabels'
 import { watchDevicePixelRatio } from '../../editor/preview/useDevicePixelRatio'
@@ -22,6 +22,7 @@ import type { Graph } from '../../graph'
 
 const props = defineProps<{
   graph: Graph
+  frames?: readonly CanvasFrame[] | undefined
   metaById: ReadonlyMap<string, NodeRenderMeta>
   bounds: { readonly width: number; readonly height: number }
   offset: Point
@@ -63,6 +64,26 @@ const hoveredStar = computed(() => pointer.value ? hitTestStar(pointer.value.x, 
 const layout = computed(() => field.value ? layoutStarLabels(field.value, props, hoveredStar.value?.id ?? null) : null)
 const visibleLabels = computed(() => layout.value?.labels ?? [])
 const tooltipBox = computed(() => layout.value?.tooltip)
+
+/** 星河俯瞰态下同步展示的框架注释区域标题，辅助大图宏观定位。 */
+const visibleFrameLabels = computed(() => {
+  const list = props.frames ?? []
+  if (!list.length) return []
+  const w = props.bounds.width
+  const h = props.bounds.height
+  const ox = props.offset.x
+  const oy = props.offset.y
+  const z = props.zoom
+  const items: { id: string; title: string; x: number; y: number; color: string }[] = []
+  for (const f of list) {
+    if (!f.title.trim()) continue
+    const sx = (f.x + f.width * 0.5) * z + ox
+    const sy = f.y * z + oy - 10
+    if (sx < -180 || sx > w + 180 || sy < -40 || sy > h + 40) continue
+    items.push({ id: f.id, title: f.title, x: sx, y: sy, color: f.color })
+  }
+  return items
+})
 
 // ── WebGPU 按需节流 rAF 调度与同帧 DOM 文字零延迟锁步同步 ──
 const GALAXY_IDLE_INTERVAL_MS = 1000 / 30 - 1
@@ -324,6 +345,20 @@ onBeforeUnmount(() => {
       :style="{ imageRendering: atNativeResolution ? 'pixelated' : 'auto' }"
     />
 
+    <div v-if="visibleFrameLabels.length > 0" class="star-frame-labels">
+      <span
+        v-for="fl in visibleFrameLabels"
+        :key="fl.id"
+        class="star-frame-label"
+        :style="{
+          transform: `translate3d(${fl.x}px, ${fl.y}px, 0) translate(-50%, -100%)`,
+          '--frame-tint': fl.color,
+        }"
+      >
+        {{ fl.title }}
+      </span>
+    </div>
+
     <div v-if="visibleLabels.length > 0" class="star-anchor-labels">
       <span
         v-for="lbl in visibleLabels"
@@ -379,6 +414,26 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+.star-frame-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.star-frame-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--frame-tint) 16%, rgba(8, 13, 24, 0.78));
+  border: 1px solid color-mix(in srgb, var(--frame-tint) 42%, transparent);
+  color: color-mix(in srgb, var(--frame-tint) 35%, #edf6ff);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 .star-anchor-labels {
   position: absolute;

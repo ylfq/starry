@@ -4,7 +4,7 @@
 
 import type { CanvasAdapter, NodeRenderMeta } from '../adapter/CanvasAdapter'
 import type { BaseGraphEdge, BaseGraphNode, PortRef } from '../core/GraphModel'
-import { wirePath, type Point } from '../core/WirePath'
+import { boundsIntersect, wireBounds, wirePath, type Point, type WorldBounds } from '../core/WirePath'
 
 /** 单个已连接输入端口的上游来源记录。 */
 export interface InputSourceRef<TNode extends BaseGraphNode = BaseGraphNode> {
@@ -86,13 +86,15 @@ export function touches(port: PortRef | undefined, edge: BaseGraphEdge | undefin
     : port.id === edge.to && port.input === edge.input
 }
 
-/** 根据已解析的节点渲染元数据、端口颜色适配器与实时锚点生成所有连线的 SVG 路径和渐变定义。 */
+/** 根据已解析的节点渲染元数据、端口颜色适配器与实时锚点生成所有可见连线的 SVG 路径和渐变定义（支持按视口包围盒裁剪）。 */
 export function describeWires<TNode extends BaseGraphNode, TEdge extends BaseGraphEdge>(
   edges: readonly TEdge[],
   metaById: ReadonlyMap<string, NodeRenderMeta>,
   adapter: Pick<CanvasAdapter<TNode>, 'resolvePortStyle'>,
   anchor: (port: PortRef) => Point,
   gradientPrefix: string,
+  cullBounds?: WorldBounds | undefined,
+  pinnedEdge?: BaseGraphEdge | undefined,
 ): CanvasWire<TEdge>[] {
   const wires: CanvasWire<TEdge>[] = []
   for (let index = 0; index < edges.length; index++) {
@@ -105,6 +107,9 @@ export function describeWires<TNode extends BaseGraphNode, TEdge extends BaseGra
 
     const start = anchor({ id: edge.from, output: edge.output })
     const end = anchor({ id: edge.to, input: edge.input })
+    if (cullBounds && !sameEdge(pinnedEdge, edge) && !boundsIntersect(wireBounds(start, end), cullBounds)) {
+      continue
+    }
     const startColor = adapter.resolvePortStyle(sourceType).color
     const endColor = adapter.resolvePortStyle(targetType).color
     const mixed = sourceType !== targetType && startColor !== endColor

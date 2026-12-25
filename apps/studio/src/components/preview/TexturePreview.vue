@@ -17,7 +17,14 @@ import {
 import { ADAPTIVE_RESOLUTION_VALUE, type PreviewResolutionSetting } from '../../editor/preview/PreviewShapes'
 import { watchDevicePixelRatio } from '../../editor/preview/useDevicePixelRatio'
 import { useSphereRotation } from '../../editor/preview/useSphereRotation'
-import { gpuServiceKey, is3DPreviewMode, type PreviewMode } from '../../gpu'
+import {
+  DEFAULT_EXPOSURE,
+  DEFAULT_TONE_MAPPING,
+  gpuServiceKey,
+  is3DPreviewMode,
+  type PreviewMode,
+  type ToneMappingMode,
+} from '../../gpu'
 
 const props = withDefaults(
   defineProps<{
@@ -25,10 +32,14 @@ const props = withDefaults(
     mode: PreviewMode
     playing?: boolean
     envIntensity?: number
+    toneMapping?: ToneMappingMode
+    exposure?: number
   }>(),
   {
     playing: false,
     envIntensity: 1,
+    toneMapping: DEFAULT_TONE_MAPPING,
+    exposure: DEFAULT_EXPOSURE,
   },
 )
 
@@ -150,6 +161,8 @@ function syncSurface(interactive = false): void {
     pitch: orbit.pitch.value,
     zoom: orbit.zoom.value,
     envIntensity: props.envIntensity,
+    toneMapping: props.toneMapping,
+    exposure: props.exposure,
     interactive,
   })
 

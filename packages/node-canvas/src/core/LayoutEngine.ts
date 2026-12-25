@@ -26,8 +26,12 @@ export const DEFAULT_LAYOUT_METRICS: CanvasLayoutMetrics = {
   previewGap: 12,
 }
 
+/** 中继点（knot）节点在世界坐标系中的直径（px）。 */
+export const KNOT_DIAMETER = 14
+
 /** 参与布局计算的节点最小视图形状。 */
 export interface LayoutNodeShape {
+  readonly shape?: 'card' | 'knot' | undefined
   readonly width: number
   readonly outputs: readonly { readonly key?: string | undefined }[]
   readonly inputs: readonly { readonly key: string }[]
@@ -38,13 +42,28 @@ export function portsStartY(outputCount: number, metrics: CanvasLayoutMetrics = 
   return metrics.headerHeight + outputCount * metrics.outputHeight
 }
 
-/** 根据输出/输入行数计算节点卡片的完整世界高度。 */
+/** 根据输出/输入行数计算常规节点卡片的完整世界高度。 */
 export function cardHeightFromCounts(
   outputCount: number,
   inputCount: number,
   metrics: CanvasLayoutMetrics = DEFAULT_LAYOUT_METRICS,
 ): number {
   return portsStartY(outputCount, metrics) + inputCount * metrics.rowHeight + metrics.bottomPadding
+}
+
+/** 根据节点形状（常规卡片或 14px 中继圆点）计算世界宽高。 */
+export function nodeDimensions(
+  shape: LayoutNodeShape | undefined,
+  metrics: CanvasLayoutMetrics = DEFAULT_LAYOUT_METRICS,
+): { readonly width: number; readonly height: number } {
+  if (!shape) return { width: 200, height: cardHeightFromCounts(0, 0, metrics) }
+  if (shape.shape === 'knot') {
+    return { width: KNOT_DIAMETER, height: KNOT_DIAMETER }
+  }
+  return {
+    width: shape.width,
+    height: cardHeightFromCounts(shape.outputs.length, shape.inputs.length, metrics),
+  }
 }
 
 /** 计算节点卡片上方居中预览框的左上角世界坐标。 */
@@ -60,13 +79,19 @@ export function previewBoxPosition(
   }
 }
 
-/** 计算节点指定输入或输出端口圆点在世界坐标系中的中心锚点。 */
+/** 计算节点指定输入或输出端口圆点在世界坐标系中的中心锚点（支持卡片与中继圆点两种形态）。 */
 export function computePortAnchor(
   shape: LayoutNodeShape,
   point: Point,
   port: PortRef,
   metrics: CanvasLayoutMetrics = DEFAULT_LAYOUT_METRICS,
 ): Point {
+  if (shape.shape === 'knot') {
+    const midY = point.y + KNOT_DIAMETER * 0.5
+    return port.input === undefined
+      ? { x: point.x + KNOT_DIAMETER, y: midY }
+      : { x: point.x, y: midY }
+  }
   if (port.input === undefined) {
     const index = shape.outputs.findIndex(output => output.key === port.output)
     return {

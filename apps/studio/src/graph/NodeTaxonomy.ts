@@ -91,6 +91,15 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     defaultFoldedInAll: false,
     kinds: ['aggregateInput', 'aggregateOutput'],
   },
+  {
+    id: 'io-organize',
+    domain: 'io',
+    name: '组织',
+    shortName: '组织',
+    layout: 'list',
+    defaultFoldedInAll: false,
+    kinds: ['reroute'],
+  },
 
   // ── 2. 空间（视角朝向、空间矩阵变换、向量线性代数与构造拆分，29 节点） ──
   {
@@ -420,6 +429,7 @@ const PURE_AGGREGATE_CATEGORIES: ReadonlySet<string> = new Set([
 const PURE_AGGREGATE_EXTRA_KINDS: ReadonlySet<string> = new Set([
   'value',
   'wgsl.value',
+  'reroute',
   'transform',
   'transformMatrix',
   'normalBlend',

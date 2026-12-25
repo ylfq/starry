@@ -6,6 +6,7 @@
 import type { NodeMaterial, UniformNode } from 'three/webgpu'
 import type { GPUContext } from '../core/GPUContext'
 import type { UniformStore } from '../core/UniformStore'
+import type { ToneMappingMode } from '../types'
 
 /** 单条已预编译就绪的着色器程序记录。 */
 export interface CompiledProgram {
@@ -13,6 +14,7 @@ export interface CompiledProgram {
   readonly material: NodeMaterial
   readonly sphere: UniformNode<'float', number> | null
   readonly pbrScene: boolean
+  readonly toneMapping?: ToneMappingMode | undefined
   readonly uniforms: Set<string>
 }
 
@@ -121,7 +123,7 @@ export class ProgramCache {
     let built: CompiledProgram | undefined
     try {
       built = job.build()
-      await this.ctx.compileMaterial(built.material, built.pbrScene)
+      await this.ctx.compileMaterial(built.material, built.pbrScene, built.toneMapping)
       if (this.generation !== startGen || this.ctx.epoch !== startEpoch || this.ready.has(job.fullKey)) {
         this.disposeEntry(built)
         return
