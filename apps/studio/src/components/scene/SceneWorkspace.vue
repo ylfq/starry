@@ -5,13 +5,19 @@
  * 以及右侧着色器引用列表与分配检查器。
  */
 
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { resolveMeshAssignment, type ScenePickResult } from '../../gpu'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  resolveDragAffectedMeshes,
+  resolveMeshAssignment,
+  resolveModelAnimationState,
+  type ScenePickResult,
+  type SceneShaderDragTarget,
+} from '../../gpu'
 import { useEditorContext } from '../../editor/state/editorContext'
 import EnvIntensityControl from '../common/EnvIntensityControl.vue'
 import Icon from '../common/Icon.vue'
-import PlaybackTransportBar from '../common/PlaybackTransportBar.vue'
 import ToneMappingControl from '../common/ToneMappingControl.vue'
+import SceneAnimationBar from './SceneAnimationBar.vue'
 import SceneInspector from './SceneInspector.vue'
 import SceneOutliner from './SceneOutliner.vue'
 import SceneViewportCanvas from './SceneViewportCanvas.vue'
@@ -21,10 +27,93 @@ const { scene, preview, shell, actions } = useEditorContext()
 const modelUploadInput = ref<HTMLInputElement>()
 const shaderUploadInput = ref<HTMLInputElement>()
 const zipUploadInput = ref<HTMLInputElement>()
+const animationBarRef = ref<InstanceType<typeof SceneAnimationBar>>()
 
 const playing = ref(true)
 const displaySeconds = ref(0)
 let clockTimer = 0
+
+const hasModelAnimations = computed(() =>
+  scene.sceneDoc.value.models.some(m => (scene.renderer.modelAnimations.value[m.id]?.length ?? 0) > 0),
+)
+
+const showPlaybackFooter = computed(
+  () => hasModelAnimations.value || scene.renderer.hasAnimatedShader.value,
+)
+
+/** 当前正在拖放的着色器引用与悬停目标（分别记录视窗与大纲来源，消除跨面板 dragleave 时序抖动）。 */
+const activeDragRefId = ref<string | null>(null)
+const viewportDragTarget = ref<SceneShaderDragTarget | null>(null)
+const outlinerDragTarget = ref<SceneShaderDragTarget | null>(null)
+
+const activeDragShaderRef = computed(() =>
+  activeDragRefId.value
+    ? scene.sceneDoc.value.shaderRefs.find(r => r.refId === activeDragRefId.value) ?? null
+    : null,
+)
+
+const activeDragPreview = computed<SceneShaderDragTarget | null>(() => {
+  const raw = viewportDragTarget.value ?? outlinerDragTarget.value
+  if (!raw) return null
+  return {
+    ...raw,
+    color: activeDragShaderRef.value?.labelColor,
+  }
+})
+
+const dragPreviewHud = computed(() => {
+  const target = activeDragPreview.value
+  if (!target) return null
+  const doc = scene.sceneDoc.value
+  const model = doc.models.find(m => m.id === target.modelId)
+  if (!model) return null
+  const { affectedPaths, skippedOverriddenCount } = resolveDragAffectedMeshes(doc, target)
+  const color = activeDragShaderRef.value?.labelColor ?? '#34d399'
+  const fromViewport = viewportDragTarget.value !== null
+
+  if (!model.visible) {
+    return { color, label: `${model.name} 已隐藏`, hint: '', empty: true }
+  }
+
+  if (target.kind === 'mesh') {
+    const meshName = model.meshes.find(m => m.path === target.meshPath)?.name ?? target.meshPath
+    return {
+      color,
+      label: `单网格 · ${meshName}`,
+      hint: '',
+      empty: affectedPaths.length === 0,
+    }
+  }
+
+  const slotName = model.slots.find(s => s.key === target.slotKey)?.name ?? target.slotKey
+  if (affectedPaths.length === 0) {
+    return {
+      color,
+      label: `${slotName} 已全覆盖`,
+      hint: fromViewport ? '按 Alt 单覆盖' : '拖至具体网格',
+      empty: true,
+    }
+  }
+
+  const countSuffix = affectedPaths.length > 1 ? ` ×${affectedPaths.length}` : ''
+  const skipPart = skippedOverriddenCount > 0 ? `跳过 ${skippedOverriddenCount}` : ''
+  const altPart = fromViewport ? 'Alt 单网格' : ''
+  const hint = [skipPart, altPart].filter(Boolean).join(' · ')
+  return {
+    color,
+    label: `材质槽 · ${slotName}${countSuffix}`,
+    hint,
+    empty: false,
+  }
+})
+
+watch(
+  [activeDragPreview, activeDragRefId],
+  ([target, refId]) => {
+    scene.renderer.setShaderDragPreview(target, refId !== null || target !== null)
+  },
+  { immediate: true },
+)
 
 function handlePlay(next: boolean): void {
   playing.value = next
@@ -34,6 +123,24 @@ function handlePlay(next: boolean): void {
 function handleSeek(nextSec: number): void {
   displaySeconds.value = nextSec
   scene.renderer.setSeconds(nextSec)
+}
+
+function handleToggleModelPlay(modelId: string): void {
+  const model = scene.sceneDoc.value.models.find(m => m.id === modelId)
+  const clips = scene.renderer.modelAnimations.value[modelId]
+  if (!model || !clips || clips.length === 0) return
+  const state = resolveModelAnimationState(model.animation)
+  if (state.clipIndex < 0) {
+    scene.updateModelAnimation(modelId, { clipIndex: 0, playing: true })
+    return
+  }
+  const progress = scene.renderer.getModelAnimationProgress(modelId)
+  if (progress?.finished) {
+    scene.renderer.restartModelAnimation(modelId)
+    scene.updateModelAnimation(modelId, { playing: true })
+    return
+  }
+  scene.updateModelAnimation(modelId, { playing: !state.playing })
 }
 
 function handlePick(hit: ScenePickResult | null): void {
@@ -59,7 +166,48 @@ async function handleDblClickPick(hit: ScenePickResult | null): Promise<void> {
   await actions.editShaderFromScene(assigned)
 }
 
+function handleShaderDragStart(refId: string): void {
+  activeDragRefId.value = refId
+}
+
+function handleShaderDragEnd(): void {
+  activeDragRefId.value = null
+  viewportDragTarget.value = null
+  outlinerDragTarget.value = null
+}
+
+function handleViewportDragHover(hit: ScenePickResult | null, altKey: boolean): void {
+  if (!hit) {
+    viewportDragTarget.value = null
+    return
+  }
+  outlinerDragTarget.value = null
+  viewportDragTarget.value = altKey
+    ? {
+        kind: 'mesh',
+        modelId: hit.modelId,
+        meshPath: hit.meshPath,
+        slotKey: hit.slotKey,
+      }
+    : {
+        kind: 'slot',
+        modelId: hit.modelId,
+        slotKey: hit.slotKey,
+        hoveredMeshPath: hit.meshPath,
+      }
+}
+
+function handleOutlinerDragPreview(target: SceneShaderDragTarget | null): void {
+  if (!target) {
+    outlinerDragTarget.value = null
+    return
+  }
+  viewportDragTarget.value = null
+  outlinerDragTarget.value = target
+}
+
 function handleDropShaderOnViewport(refId: string, hit: ScenePickResult | null, altKey: boolean): void {
+  handleShaderDragEnd()
   if (!hit) return
   if (altKey) {
     scene.setMeshOverride(hit.modelId, hit.meshPath, refId)
@@ -114,6 +262,9 @@ function onKeydown(event: KeyboardEvent): void {
   } else if (event.key === 'Home') {
     event.preventDefault()
     scene.resetCamera('viewport')
+  } else if (event.code === 'Space' && showPlaybackFooter.value && !target?.matches('button, [role="combobox"]')) {
+    event.preventDefault()
+    animationBarRef.value?.togglePrimaryPlayback()
   }
 }
 
@@ -126,11 +277,15 @@ onMounted(() => {
     }
   }, 120)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('dragend', handleShaderDragEnd)
 })
 
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('dragend', handleShaderDragEnd)
+  handleShaderDragEnd()
+  scene.renderer.setShaderDragPreview(null, false)
   if (!scene.sceneContext.value) {
     scene.renderer.sleep()
   }
@@ -144,6 +299,7 @@ onBeforeUnmount(() => {
       :selection="scene.selection.value"
       :shader-project-by-id="scene.shaderProjectById.value"
       :diagnostics="scene.renderer.diagnostics.value"
+      :model-animations="scene.renderer.modelAnimations.value"
       :can-undo="scene.canUndo.value"
       :can-redo="scene.canRedo.value"
       @select="scene.selection.value = $event"
@@ -155,9 +311,11 @@ onBeforeUnmount(() => {
       @export-zip="scene.exportSceneZip()"
       @screenshot="scene.exportScreenshot()"
       @toggle-visible="scene.toggleModelVisible"
+      @toggle-model-play="handleToggleModelPlay"
       @remove-model="scene.removeModel"
       @assign-slot="scene.assignSlotShader"
       @override-mesh="scene.setMeshOverride"
+      @drag-preview="handleOutlinerDragPreview"
     />
 
     <section class="scene-stage-col">
@@ -217,9 +375,22 @@ onBeforeUnmount(() => {
           @camera-commit="scene.updateCameraState"
           @pick="handlePick"
           @dblclick-pick="handleDblClickPick"
+          @drag-shader-hover="handleViewportDragHover"
           @drop-shader-ref="handleDropShaderOnViewport"
           @drop-model-file="scene.importModelFile"
         />
+
+        <div
+          v-if="dragPreviewHud"
+          class="stage-drag-hud"
+          :class="{ 'is-empty': dragPreviewHud.empty }"
+          role="status"
+          aria-live="polite"
+        >
+          <i class="drag-hud-dot" :style="{ background: dragPreviewHud.color }" aria-hidden="true" />
+          <span class="drag-hud-label">{{ dragPreviewHud.label }}</span>
+          <span v-if="dragPreviewHud.hint" class="drag-hud-hint">{{ dragPreviewHud.hint }}</span>
+        </div>
 
         <div v-if="scene.sceneDoc.value.models.length === 0 && !scene.importingModel.value" class="stage-empty-overlay">
           <Icon name="scene" :size="28" />
@@ -246,15 +417,20 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <footer v-if="scene.renderer.hasAnimatedShader.value" class="scene-playback-bar">
-        <PlaybackTransportBar
-          :playing="playing"
-          :seconds="displaySeconds"
-          expanded
-          @play="handlePlay"
-          @seek="handleSeek"
-        />
-      </footer>
+      <SceneAnimationBar
+        v-if="showPlaybackFooter"
+        ref="animationBarRef"
+        :models="scene.sceneDoc.value.models"
+        :selection="scene.selection.value"
+        :model-animations="scene.renderer.modelAnimations.value"
+        :renderer="scene.renderer"
+        :has-animated-shader="scene.renderer.hasAnimatedShader.value"
+        :shader-playing="playing"
+        :shader-seconds="displaySeconds"
+        @update-model-animation="scene.updateModelAnimation"
+        @shader-play="handlePlay"
+        @shader-seek="handleSeek"
+      />
     </section>
 
     <SceneInspector
@@ -264,6 +440,7 @@ onBeforeUnmount(() => {
       :shader-project-by-id="scene.shaderProjectById.value"
       :runtime-statuses="scene.renderer.runtimeStatuses.value"
       :diagnostics="scene.renderer.diagnostics.value"
+      :model-animations="scene.renderer.modelAnimations.value"
       @add-shader-ref="scene.addShaderRef"
       @import-shader-file="shaderUploadInput?.click()"
       @edit-shader-ref="actions.editShaderFromScene"
@@ -274,8 +451,13 @@ onBeforeUnmount(() => {
       @set-mesh-override="scene.setMeshOverride"
       @update-transform="scene.updateModelTransform"
       @set-normalize="scene.setModelNormalize"
+      @update-model-animation="scene.updateModelAnimation"
+      @toggle-model-play="handleToggleModelPlay"
+      @restart-model-animation="scene.renderer.restartModelAnimation"
       @toggle-visible="scene.toggleModelVisible"
       @remove-model="scene.removeModel"
+      @drag-shader-start="handleShaderDragStart"
+      @drag-shader-end="handleShaderDragEnd"
     />
 
     <input ref="modelUploadInput" hidden type="file" accept=".glb,.gltf" @change="onModelFileSelected" />
@@ -402,6 +584,47 @@ onBeforeUnmount(() => {
   color: #dff8ff;
   font-size: 12.5px;
 }
+.stage-drag-hud {
+  position: absolute;
+  top: 9px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: calc(100% - 28px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(8, 13, 23, 0.8);
+  border: 1px solid rgba(148, 174, 214, 0.28);
+  color: var(--text-1);
+  font-size: 11px;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-drag-hud.is-empty {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+.drag-hud-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.drag-hud-label {
+  font-weight: 580;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drag-hud-hint {
+  color: var(--text-3);
+  font-size: 10px;
+  flex: none;
+}
 .stage-hint {
   position: absolute;
   right: 12px;
@@ -413,11 +636,5 @@ onBeforeUnmount(() => {
   color: var(--text-2);
   font: 10.5px var(--mono);
   pointer-events: none;
-}
-.scene-playback-bar {
-  flex: none;
-  padding: 7px 12px;
-  background: #0b101b;
-  border-top: 1px solid var(--border);
 }
 </style>

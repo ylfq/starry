@@ -6,14 +6,17 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import {
   createDefaultSceneCamera,
   createEmptySceneDocument,
+  DEFAULT_MODEL_ANIMATION_STATE,
   meshOverrideKey,
   parseModelBlob,
+  resolveModelAnimationState,
   SCENE_REF_COLOR_PRESETS,
   SceneRenderer,
   slotAssignmentKey,
   type GPUService,
   type SceneCameraState,
   type SceneDocument,
+  type SceneModelAnimationState,
   type SceneModelEntry,
   type SceneSelection,
   type SceneShaderOutputTarget,
@@ -340,6 +343,9 @@ export function useSceneEditor({
         slots: parsed.slots,
         meshes: parsed.meshes,
         visible: true,
+        ...(parsed.animationClips.length > 0
+          ? { animation: { ...DEFAULT_MODEL_ANIMATION_STATE } }
+          : {}),
       }
 
       remember()
@@ -348,10 +354,12 @@ export function useSceneEditor({
       selection.value = { kind: 'model', modelId: entry.id }
 
       const warnCount = parsed.diagnostics.length
+      const animPart =
+        parsed.animationClips.length > 0 ? `，${parsed.animationClips.length} 段动画` : ''
       notify(
         warnCount > 0
-          ? `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${warnCount} 条诊断提示）`
-          : `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${parsed.meshes.length} 个网格）`,
+          ? `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽${animPart}，${warnCount} 条诊断提示）`
+          : `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${parsed.meshes.length} 个网格${animPart}）`,
       )
       return entry
     } catch (err) {
@@ -405,6 +413,28 @@ export function useSceneEditor({
     if (!model || model.normalize === normalize) return
     remember()
     model.normalize = normalize
+  }
+
+  function updateModelAnimation(
+    modelId: string,
+    patch: Partial<SceneModelAnimationState>,
+    txKey?: string,
+  ): void {
+    const model = sceneDoc.value.models.find(m => m.id === modelId)
+    if (!model) return
+    const current = resolveModelAnimationState(model.animation)
+    const next = resolveModelAnimationState({ ...current, ...patch })
+    if (
+      model.animation &&
+      current.clipIndex === next.clipIndex &&
+      current.playing === next.playing &&
+      current.loop === next.loop &&
+      current.speed === next.speed
+    ) {
+      return
+    }
+    remember(txKey)
+    model.animation = next
   }
 
   /** 添加已有着色器项目到场景引用列表（自动过滤非着色器项目并避免重复引用）。 */
@@ -653,6 +683,7 @@ export function useSceneEditor({
     toggleModelVisible,
     updateModelTransform,
     setModelNormalize,
+    updateModelAnimation,
     addShaderRef,
     importShaderFileIntoScene,
     removeShaderRef,

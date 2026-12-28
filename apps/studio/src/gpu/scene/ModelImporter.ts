@@ -3,10 +3,9 @@
  * 特性：
  * - 本地打包 Draco / Meshopt 解码器（零外网依赖）；
  * - 拦截依赖外部 `.bin`/贴图的多文件 `.gltf` 以及带必需扩展 `KHR_texture_basisu` 的文件并给出明确中文错误；
- * - 丢弃原始材质与贴图，仅提取静态网格几何体与材质槽/网格层级清单；
- * - 蒙皮网格按绑定姿势转为静态网格并生成诊断提示；
- * - 自动补齐缺失法线、注入全零 UV（记录警告）并调用 Three.js 自带 MikkTSpace 生成切线空间；
- * - 支持按着色器声明的自定义 Attribute 按需注入全零顶点缓冲，防止 WebGPU 渲染管线创建失败。
+ * - 丢弃原始材质与贴图，完整保留原始场景层级、`SkinnedMesh`、骨骼 `Skeleton`、`skinIndex`/`skinWeight`、形态目标（Morph Targets）与骨骼动画片段；
+ * - 自动补齐缺失法线、注入全零 UV（记录警告）并生成切线空间（无形态目标时调用 MikkTSpace，含形态目标的索引网格采用就地切线计算避免顶点膨胀）；
+ * - 支持按着色器声明的内置/自定义 Attribute 按需注入兜底顶点缓冲，防止 WebGPU 渲染管线创建失败。
  */
 
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
@@ -18,39 +17,113 @@ import {
   Box3,
   BufferAttribute,
   BufferGeometry,
-  Matrix4,
+  Group,
   Mesh,
   SkinnedMesh,
   Sphere,
+  Uint16BufferAttribute,
   Vector3,
+  type AnimationClip,
   type Material,
   type Object3D,
+  type Skeleton,
 } from 'three/webgpu'
 import { sanitizeShaderIdent, type MaterialAttributeDef } from '../../graph'
 import { laneCount, laneType } from '../../math'
-import type { SceneDiagnostic, SceneMaterialSlot, SceneMeshEntry } from './SceneTypes'
+import type {
+  SceneDiagnostic,
+  SceneMaterialSlot,
+  SceneMeshEntry,
+  SceneModelAnimationClipInfo,
+} from './SceneTypes'
 
 /** 模型体积警告阈值（200 MB）。 */
 export const MODEL_WARN_BYTES = 200 * 1024 * 1024
 
-/** 单个解析后的模型网格几何记录。 */
+/** 模型初始绑定姿势节点快照（供切换动画片段或回归静态绑定姿势时完整复位骨骼、节点变换与形态目标）。 */
+export interface RestPoseNodeSnapshot {
+  readonly object: Object3D
+  readonly position: [number, number, number]
+  readonly quaternion: [number, number, number, number]
+  readonly scale: [number, number, number]
+  readonly morphTargetInfluences: readonly number[] | null
+}
+
+/** 单个解析后的模型网格记录（直接持有场景树中的 `Mesh` 或 `SkinnedMesh` 实例）。 */
 export interface ParsedModelMesh {
   readonly path: string
   readonly name: string
   readonly slotKey: string
+  readonly mesh: Mesh
   readonly geometry: BufferGeometry
   readonly hadOriginalUv: boolean
-  readonly wasSkinned: boolean
+  readonly isSkinned: boolean
 }
 
-/** 模型完整解析结果（含归一化中心/半径、材质槽清单、网格几何体及诊断信息）。 */
+/** 模型完整解析结果（保留原始场景层级、骨骼、动画片段、初始绑定姿势快照、归一化中心/半径、材质槽清单及诊断信息）。 */
 export interface ParsedModelAsset {
+  readonly sceneRoot: Group
+  readonly skeletons: readonly Skeleton[]
+  readonly animations: readonly AnimationClip[]
+  readonly animationClips: readonly SceneModelAnimationClipInfo[]
+  readonly restPose: readonly RestPoseNodeSnapshot[]
   readonly slots: SceneMaterialSlot[]
   readonly meshes: SceneMeshEntry[]
   readonly parsedMeshes: readonly ParsedModelMesh[]
   readonly center: [number, number, number]
   readonly radius: number
   readonly diagnostics: Omit<SceneDiagnostic, 'modelId'>[]
+}
+
+/** 采集场景树中全部节点的初始本地变换与形态目标权重，用于切回绑定姿势或切换片段前清除残留姿态。 */
+function captureModelRestPose(root: Object3D): RestPoseNodeSnapshot[] {
+  const snapshots: RestPoseNodeSnapshot[] = []
+  root.traverse(obj => {
+    const influences =
+      obj instanceof Mesh && Array.isArray(obj.morphTargetInfluences)
+        ? [...obj.morphTargetInfluences]
+        : null
+    snapshots.push({
+      object: obj,
+      position: [obj.position.x, obj.position.y, obj.position.z],
+      quaternion: [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w],
+      scale: [obj.scale.x, obj.scale.y, obj.scale.z],
+      morphTargetInfluences: influences,
+    })
+  })
+  return snapshots
+}
+
+/** 将模型场景树完整复位至 glTF 导入时的原始绑定/静止姿势，并刷新世界矩阵与全部骨骼矩阵。 */
+export function restoreModelRestPose(
+  sceneRoot: Object3D,
+  restPose: readonly RestPoseNodeSnapshot[],
+  skeletons: readonly Skeleton[],
+): void {
+  for (const snap of restPose) {
+    snap.object.position.set(snap.position[0], snap.position[1], snap.position[2])
+    snap.object.quaternion.set(snap.quaternion[0], snap.quaternion[1], snap.quaternion[2], snap.quaternion[3])
+    snap.object.scale.set(snap.scale[0], snap.scale[1], snap.scale[2])
+    if (snap.morphTargetInfluences && snap.object instanceof Mesh && Array.isArray(snap.object.morphTargetInfluences)) {
+      const dst = snap.object.morphTargetInfluences
+      const len = Math.min(dst.length, snap.morphTargetInfluences.length)
+      for (let i = 0; i < len; i++) {
+        dst[i] = snap.morphTargetInfluences[i] ?? 0
+      }
+    }
+  }
+  sceneRoot.updateMatrixWorld(true)
+  for (const skel of skeletons) {
+    skel.update()
+  }
+}
+
+/** 释放尚未挂入渲染器的解析模型几何体与骨骼资源。 */
+export function disposeParsedModelAsset(asset: ParsedModelAsset): void {
+  const geometries = new Set<BufferGeometry>()
+  for (const pm of asset.parsedMeshes) geometries.add(pm.geometry)
+  for (const geo of geometries) geo.dispose()
+  for (const skel of asset.skeletons) skel.dispose()
 }
 
 let sharedDracoLoader: DRACOLoader | null = null
@@ -172,20 +245,18 @@ function disposeOriginalMaterials(root: Object3D): void {
   }
 }
 
-/** 规范化单个网格几何体：剥离蒙皮属性、补法线、处理缺失 UV 并生成 MikkTSpace 切线。 */
-function prepareMeshGeometry(
-  rawGeo: BufferGeometry,
-  worldMatrix: Matrix4,
-): { geometry: BufferGeometry; hadOriginalUv: boolean } {
-  const geo = rawGeo.clone()
-  // 静态化：丢弃蒙皮与变形目标属性，应用烘焙后的世界矩阵
-  geo.deleteAttribute('skinIndex')
-  geo.deleteAttribute('skinWeight')
-  geo.morphAttributes = {}
-  geo.applyMatrix4(worldMatrix)
-
+/** 规范化单个网格几何体：完整保留蒙皮与形态目标属性，补齐缺失法线/UV 并生成切线空间。 */
+function prepareMeshGeometry(geo: BufferGeometry): { geometry: BufferGeometry; hadOriginalUv: boolean } {
   const posAttr = geo.getAttribute('position')
   const vertexCount = posAttr ? posAttr.count : 0
+
+  // 若少数非标准导出器将 skinIndex 写为浮点数组，转为 Uint16 以匹配 WebGPU uvec4 蒙皮管线
+  const skinIndexAttr = geo.getAttribute('skinIndex')
+  if (skinIndexAttr && skinIndexAttr.array instanceof Float32Array) {
+    const u16 = new Uint16Array(skinIndexAttr.array.length)
+    for (let i = 0; i < u16.length; i++) u16[i] = Math.max(0, Math.round(skinIndexAttr.array[i] ?? 0))
+    geo.setAttribute('skinIndex', new Uint16BufferAttribute(u16, skinIndexAttr.itemSize))
+  }
 
   if (!geo.getAttribute('normal') && vertexCount > 0) {
     geo.computeVertexNormals()
@@ -198,15 +269,24 @@ function prepareMeshGeometry(
 
   if (!geo.getAttribute('tangent') && vertexCount > 0) {
     if (hadOriginalUv && geo.getAttribute('normal')) {
-      try {
-        // MikkTSpace 要求非索引三角形或可展开几何体，Three 自带工具在必要时会转换并写入 vec4 tangent
-        computeMikkTSpaceTangents(geo, MikkTSpace)
-      } catch {
-        // 退化三角形或非标准拓扑兜底：尝试 computeTangents，若仍失败注入默认切线缓冲
+      const hasMorphs = Object.keys(geo.morphAttributes).length > 0
+      // 含形态目标的索引网格优先就地 computeTangents，避免非索引展开成倍放大 Morph 缓冲；其余走 MikkTSpace
+      if (hasMorphs && geo.index) {
         try {
-          if (geo.index) geo.computeTangents()
+          geo.computeTangents()
         } catch {
-          /* 走下方默认缓冲兜底 */
+          /* 回退 MikkTSpace */
+        }
+      }
+      if (!geo.getAttribute('tangent')) {
+        try {
+          computeMikkTSpaceTangents(geo, MikkTSpace)
+        } catch {
+          try {
+            if (geo.index) geo.computeTangents()
+          } catch {
+            /* 走下方默认缓冲兜底 */
+          }
         }
       }
     }
@@ -295,24 +375,49 @@ export async function parseModelBlob(blob: Blob, filename: string): Promise<Pars
   }
 
   const wholeBox = new Box3()
-  let hasSkinnedAny = false
+  const tempBox = new Box3()
+  const seenGeos = new Set<BufferGeometry>()
+  const skeletonsSet = new Set<Skeleton>()
 
   root.traverse(obj => {
+    // 关闭模型自带灯光避免干扰工作室 HDR 棚拍照明（保留节点层级不破坏骨骼父子关系）
+    if ((obj as { isLight?: boolean }).isLight) {
+      obj.visible = false
+      if ('intensity' in obj) (obj as { intensity: number }).intensity = 0
+      return
+    }
     if (!(obj instanceof Mesh)) return
     const rawGeo = obj.geometry as BufferGeometry | undefined
     if (!rawGeo || !rawGeo.getAttribute('position')) return
 
-    const wasSkinned = obj instanceof SkinnedMesh
-    if (wasSkinned) hasSkinnedAny = true
-
+    const isSkinned = obj instanceof SkinnedMesh
     const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material
     const slot = resolveSlotKey(mat)
     const meshPath = buildHierarchyPath(obj)
     const meshName = obj.name?.trim() || `网格 ${meshEntries.length + 1}`
 
-    const { geometry, hadOriginalUv } = prepareMeshGeometry(rawGeo, obj.matrixWorld)
-    if (geometry.boundingBox) {
-      wholeBox.union(geometry.boundingBox)
+    // 多个网格共用同一份原始几何体时克隆独立副本，避免后续按网格补全 Attribute 互相污染
+    const targetGeo = seenGeos.has(rawGeo) ? rawGeo.clone() : rawGeo
+    seenGeos.add(targetGeo)
+    if (obj.geometry !== targetGeo) obj.geometry = targetGeo
+
+    const { geometry, hadOriginalUv } = prepareMeshGeometry(targetGeo)
+
+    if (isSkinned) {
+      obj.frustumCulled = false
+      if (obj.skeleton) {
+        skeletonsSet.add(obj.skeleton)
+        obj.skeleton.update()
+      }
+      obj.computeBoundingBox()
+      obj.computeBoundingSphere()
+      if (obj.boundingBox && !obj.boundingBox.isEmpty()) {
+        tempBox.copy(obj.boundingBox).applyMatrix4(obj.matrixWorld)
+        wholeBox.union(tempBox)
+      }
+    } else if (geometry.boundingBox && !geometry.boundingBox.isEmpty()) {
+      tempBox.copy(geometry.boundingBox).applyMatrix4(obj.matrixWorld)
+      wholeBox.union(tempBox)
     }
 
     if (!hadOriginalUv) {
@@ -328,18 +433,12 @@ export async function parseModelBlob(blob: Blob, filename: string): Promise<Pars
       path: meshPath,
       name: meshName,
       slotKey: slot.key,
+      mesh: obj,
       geometry,
       hadOriginalUv,
-      wasSkinned,
+      isSkinned,
     })
   })
-
-  if (hasSkinnedAny) {
-    diagnostics.push({
-      code: 'skinned-baked',
-      message: '模型包含蒙皮网格，第一版已按绑定姿势转换为静态网格',
-    })
-  }
 
   disposeOriginalMaterials(root)
 
@@ -356,8 +455,20 @@ export async function parseModelBlob(blob: Blob, filename: string): Promise<Pars
   const radius = Number.isFinite(sphere.radius) && sphere.radius > 1e-5 ? sphere.radius : 1
 
   const slots = [...slotsMap.values()].sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }))
+  const animations = gltf.animations ?? []
+  const animationClips: SceneModelAnimationClipInfo[] = animations.map((clip, index) => ({
+    index,
+    name: clip.name?.trim() || `动画 ${index + 1}`,
+    duration: Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0,
+  }))
+  const restPose = captureModelRestPose(root)
 
   return {
+    sceneRoot: root,
+    skeletons: [...skeletonsSet],
+    animations,
+    animationClips,
+    restPose,
     slots,
     meshes: meshEntries,
     parsedMeshes,

@@ -23,8 +23,8 @@ export function appendVertexStageCode(
   if (!hasClipPort && !hasFragDisp) return
 
   const normalMode = String(vertexTarget?.params.normalMode ?? 'smooth')
-  ctx.tslImports.add('positionGeometry')
-  materialAssignments.push(`  const vv_p0 = positionGeometry.toVar()`)
+  ctx.tslImports.add('positionLocal')
+  materialAssignments.push(`  const vv_p0 = positionLocal.toVar()`)
 
   const emitTangentBasisSetup = (declareNormalLocal: boolean): void => {
     for (const sym of ['abs', 'faceDirection', 'length', 'max', 'select', 'transformNormalToView', 'varying']) {
