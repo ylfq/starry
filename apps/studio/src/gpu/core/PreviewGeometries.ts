@@ -156,11 +156,23 @@ export class PreviewGeometrySet {
   constructor() {
     for (const geo of this.all()) {
       geo.computeTangents()
+      const count = geo.getAttribute('position').count
       const uv0 = geo.getAttribute('uv')
       if (uv0) {
         for (const alias of ['uv1', 'uv2', 'uv3'] as const) {
           if (!geo.getAttribute(alias)) geo.setAttribute(alias, uv0)
         }
+      }
+      if (!geo.getAttribute('color')) {
+        geo.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3))
+      }
+      if (!geo.getAttribute('skinIndex')) {
+        geo.setAttribute('skinIndex', new Uint16BufferAttribute(new Uint16Array(count * 4), 4))
+      }
+      if (!geo.getAttribute('skinWeight')) {
+        const weights = new Float32Array(count * 4)
+        for (let i = 0; i < count; i++) weights[i * 4] = 1
+        geo.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4))
       }
     }
   }

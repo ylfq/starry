@@ -107,6 +107,8 @@ export const ICON_PATHS: Readonly<Record<string, string>> = {
   play: '<path d="m7 4 13 8-13 8z" fill="currentColor" stroke="none"/>',
   pause: '<path d="M8 5v14m8-14v14" stroke-width="3.3"/>',
   rewind: '<path d="M5 5v14m13-14L8 12l10 7z"/>',
+  repeat:
+    '<path d="m17 2 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   plane: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15 15 4"/>',
   sphere:
     '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4.5" ry="9" transform="rotate(-35 12 12)"/><path d="M4 15c5 1 12-3 16-6"/>',

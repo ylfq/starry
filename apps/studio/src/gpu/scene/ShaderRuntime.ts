@@ -9,14 +9,17 @@
  */
 
 import {
+  Float32BufferAttribute,
   Mesh,
   MeshBasicNodeMaterial,
   PerspectiveCamera,
   Scene,
   SphereGeometry,
+  Uint16BufferAttribute,
   type NodeMaterial,
 } from 'three/webgpu'
 import {
+  BUILTIN_MATERIAL_ATTRIBUTES,
   aggregateDefsStructuralStamp,
   cloneAggregateDef,
   cloneMaterialAttributeDef,
@@ -54,7 +57,21 @@ export interface ShaderProjectPayload {
 
 let sharedProxyGeometry: SphereGeometry | null = null
 function getProxyGeometry(): SphereGeometry {
-  if (!sharedProxyGeometry) sharedProxyGeometry = new SphereGeometry(0.5, 8, 6)
+  if (!sharedProxyGeometry) {
+    const geo = new SphereGeometry(0.5, 8, 6)
+    geo.computeTangents()
+    const count = geo.getAttribute('position').count
+    const uv0 = geo.getAttribute('uv')
+    if (uv0) {
+      for (const alias of ['uv1', 'uv2', 'uv3'] as const) geo.setAttribute(alias, uv0)
+    }
+    geo.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3))
+    geo.setAttribute('skinIndex', new Uint16BufferAttribute(new Uint16Array(count * 4), 4))
+    const weights = new Float32Array(count * 4)
+    for (let i = 0; i < count; i++) weights[i * 4] = 1
+    geo.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4))
+    sharedProxyGeometry = geo
+  }
   return sharedProxyGeometry
 }
 
@@ -151,6 +168,7 @@ export class ShaderRuntime {
   material: NodeMaterial | null = null
   usesTime = false
   requiredAttributes: MaterialAttributeDef[] = []
+  requiredBuiltinAttributes: { readonly name: string; readonly type: MaterialAttributeDef['type'] }[] = []
 
   private readonly ctx: GPUContext
   private readonly assets: TextureAssetStore
@@ -197,6 +215,7 @@ export class ShaderRuntime {
     this.graphIndex = null
     this.usesTime = false
     this.requiredAttributes = []
+    this.requiredBuiltinAttributes = []
     this.compiledKey = ''
     this.status = 'missing'
     this.errorMessage = reason
@@ -277,6 +296,18 @@ export class ShaderRuntime {
     this.graphIndex = result.index
     this.usesTime = result.animated
     this.requiredAttributes = nextDefs.attributes
+    const builtinRefs = new Map<string, MaterialAttributeDef['type']>()
+    for (const node of result.resolved.nodes) {
+      if (node.kind !== 'attribute') continue
+      const refId = String(node.params.refId ?? '')
+      if (!refId.startsWith('builtin:attr:')) continue
+      const def = BUILTIN_MATERIAL_ATTRIBUTES.find(a => a.id === refId)
+      if (!def || def.name === 'position' || def.name === 'normal' || def.name === 'uv' || def.name === 'tangent') {
+        continue
+      }
+      builtinRefs.set(def.name, def.type)
+    }
+    this.requiredBuiltinAttributes = [...builtinRefs.entries()].map(([name, type]) => ({ name, type }))
 
     // 同步当前独立 UniformStore
     this.store.sync(result.resolved, result.index.nodes)

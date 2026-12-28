@@ -54,8 +54,11 @@ export {
 export {
   createDefaultSceneCamera,
   createEmptySceneDocument,
+  DEFAULT_MODEL_ANIMATION_STATE,
   meshOverrideKey,
+  resolveDragAffectedMeshes,
   resolveMeshAssignment,
+  resolveModelAnimationState,
   SCENE_REF_COLOR_PRESETS,
   slotAssignmentKey,
   type SceneCameraState,
@@ -63,18 +66,29 @@ export {
   type SceneDocument,
   type SceneMaterialSlot,
   type SceneMeshEntry,
+  type SceneModelAnimationClipInfo,
+  type SceneModelAnimationState,
   type SceneModelEntry,
   type SceneSelection,
+  type SceneShaderDragTarget,
   type SceneShaderOutputTarget,
   type SceneShaderRef,
   type SceneTransform,
   type ShaderRuntimeStatus,
 } from './scene/SceneTypes'
 export {
+  disposeParsedModelAsset,
   MODEL_WARN_BYTES,
   parseModelBlob,
+  restoreModelRestPose,
   type ParsedModelAsset,
   type ParsedModelMesh,
+  type RestPoseNodeSnapshot,
 } from './scene/ModelImporter'
-export { SceneRenderer, type ScenePickResult, type SceneShaderLoader } from './scene/SceneRenderer'
+export {
+  SceneRenderer,
+  type SceneModelPlaybackSnapshot,
+  type ScenePickResult,
+  type SceneShaderLoader,
+} from './scene/SceneRenderer'
 export type { ShaderProjectPayload } from './scene/ShaderRuntime'

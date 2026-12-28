@@ -13,10 +13,13 @@
 import { ref, shallowRef, watch, type Ref, type WatchStopHandle } from 'vue'
 import { screenUV, sRGBTransferOETF, texture } from 'three/tsl'
 import {
+  AnimationMixer,
   Box3,
   Color,
+  Float32BufferAttribute,
   Group,
   HalfFloatType,
+  LoopOnce,
   Mesh,
   MeshBasicNodeMaterial,
   PerspectiveCamera,
@@ -24,13 +27,18 @@ import {
   RenderTarget,
   RGBAFormat,
   Scene,
+  SkinnedMesh,
   Sphere,
+  Uint16BufferAttribute,
   UnsignedByteType,
   Vector2,
+  type AnimationAction,
+  type AnimationClip,
   type BufferGeometry,
   type CanvasTarget,
   type Node,
   type NodeMaterial,
+  type Skeleton,
 } from 'three/webgpu'
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
 import { getModelBlob } from '../assets/ModelBlobStore'
@@ -46,15 +54,27 @@ import {
   type TextureAssetRecord,
   type ToneMappingMode,
 } from '../types'
-import { ensureGeometryCustomAttributes, parseModelBlob, type ParsedModelAsset } from './ModelImporter'
+import {
+  disposeParsedModelAsset,
+  ensureGeometryCustomAttributes,
+  parseModelBlob,
+  restoreModelRestPose,
+  type ParsedModelAsset,
+  type RestPoseNodeSnapshot,
+} from './ModelImporter'
 import {
   createDefaultSceneCamera,
+  resolveDragAffectedMeshes,
   resolveMeshAssignment,
+  resolveModelAnimationState,
   type SceneCameraState,
   type SceneDiagnostic,
   type SceneDocument,
+  type SceneModelAnimationClipInfo,
+  type SceneModelAnimationState,
   type SceneModelEntry,
   type SceneSelection,
+  type SceneShaderDragTarget,
   type ShaderRuntimeStatus,
 } from './SceneTypes'
 import {
@@ -77,10 +97,32 @@ interface LoadedModelInstance {
   readonly modelBlobId: string
   readonly rootGroup: Group
   readonly normGroup: Group
+  readonly sceneRoot: Group
+  readonly skeletons: readonly Skeleton[]
+  readonly restPose: readonly RestPoseNodeSnapshot[]
+  readonly animations: readonly AnimationClip[]
+  readonly clipInfos: readonly SceneModelAnimationClipInfo[]
+  readonly mixer: AnimationMixer | null
+  activeAction: AnimationAction | null
+  activeClipIndex: number
+  animState: SceneModelAnimationState
+  animTime: number
+  clipFinished: boolean
+  scrubbing: boolean
+  boundsDirty: boolean
   readonly center: [number, number, number]
   readonly radius: number
   readonly meshes: Map<string, LoadedModelMesh>
   readonly importDiagnostics: Omit<SceneDiagnostic, 'modelId'>[]
+}
+
+/** 单个模型的实时动画播放进度快照（供底部播放条与检查器同步滑块与时间读数）。 */
+export interface SceneModelPlaybackSnapshot {
+  readonly clipIndex: number
+  readonly time: number
+  readonly duration: number
+  readonly playing: boolean
+  readonly finished: boolean
 }
 
 interface AttachedSceneSurface {
@@ -113,6 +155,9 @@ export class SceneRenderer {
   readonly compilingDone: Ref<number> = ref(0)
   readonly isCompiling: Ref<boolean> = ref(false)
   readonly hasAnimatedShader: Ref<boolean> = ref(false)
+  /** 各已加载模型内置动画片段清单（仅收录至少包含 1 段动画的模型 ID）。 */
+  readonly modelAnimations: Ref<Readonly<Record<string, readonly SceneModelAnimationClipInfo[]>>> =
+    shallowRef({})
   readonly runtimeStatuses: Ref<Readonly<Record<string, { status: ShaderRuntimeStatus; error: string }>>> =
     shallowRef({})
   readonly diagnostics: Ref<readonly SceneDiagnostic[]> = shallowRef([])
@@ -126,6 +171,7 @@ export class SceneRenderer {
   private readonly modelsRoot = new Group()
   private readonly highlightGroup = new Group()
   private readonly highlightMaterial: MeshBasicNodeMaterial
+  private readonly dragPreviewMaterial: MeshBasicNodeMaterial
   private readonly placeholderMaterial: MeshBasicNodeMaterial
 
   private clayMat: { material: NodeMaterial; store: UniformStore } | null = null
@@ -141,6 +187,8 @@ export class SceneRenderer {
 
   private activeDoc: SceneDocument | null = null
   private activeSelection: SceneSelection = null
+  private shaderDragActive = false
+  private activeDragPreview: SceneShaderDragTarget | null = null
   private activeSurface: AttachedSceneSurface | null = null
   private shaderLoader: SceneShaderLoader | null = null
 
@@ -185,6 +233,15 @@ export class SceneRenderer {
     this.highlightMaterial.depthTest = true
     this.highlightMaterial.depthWrite = false
     this.highlightMaterial.toneMapped = false
+
+    this.dragPreviewMaterial = new MeshBasicNodeMaterial()
+    this.dragPreviewMaterial.color = new Color('#34d399')
+    this.dragPreviewMaterial.wireframe = true
+    this.dragPreviewMaterial.transparent = true
+    this.dragPreviewMaterial.opacity = 0.85
+    this.dragPreviewMaterial.depthTest = true
+    this.dragPreviewMaterial.depthWrite = false
+    this.dragPreviewMaterial.toneMapped = false
 
     this.placeholderMaterial = new MeshBasicNodeMaterial()
     this.placeholderMaterial.color = new Color('#8c949e')
@@ -327,6 +384,64 @@ export class SceneRenderer {
     }
   }
 
+  /** 获取指定模型当前内置动画的实时进度快照（无内置动画或尚未加载时返回 `null`）。 */
+  getModelAnimationProgress(modelId: string): SceneModelPlaybackSnapshot | null {
+    const inst = this.loadedModels.get(modelId)
+    if (!inst || inst.clipInfos.length === 0) return null
+    const clip = inst.activeClipIndex >= 0 ? inst.animations[inst.activeClipIndex] : undefined
+    const duration = clip && Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0
+    const isRunning =
+      inst.activeClipIndex >= 0 &&
+      duration > 1e-5 &&
+      inst.animState.playing &&
+      !inst.clipFinished
+    return {
+      clipIndex: inst.activeClipIndex,
+      time: Math.max(0, Math.min(duration, inst.animTime)),
+      duration,
+      playing: isRunning,
+      finished: inst.clipFinished,
+    }
+  }
+
+  /** 将指定模型的内置动画精确跳转到目标秒数（支持暂停态实时拖动时间轴预览）。 */
+  seekModelAnimation(modelId: string, timeSec: number): void {
+    const inst = this.loadedModels.get(modelId)
+    if (!inst || !inst.mixer || inst.activeClipIndex < 0) return
+    const clip = inst.animations[inst.activeClipIndex]
+    const duration = clip && Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0
+    const clamped =
+      duration > 0 && Number.isFinite(timeSec) ? Math.max(0, Math.min(duration, timeSec)) : 0
+    inst.animTime = clamped
+    inst.clipFinished = !inst.animState.loop && duration > 1e-5 && clamped >= duration - 1e-4
+    this.applyModelAnimationPose(inst)
+    this.markDirty()
+  }
+
+  /** 将指定模型的当前动画归零并清除播完结束标记（用于点击重播或复位到首帧）。 */
+  restartModelAnimation(modelId: string): void {
+    const inst = this.loadedModels.get(modelId)
+    if (!inst || !inst.mixer || inst.activeClipIndex < 0) return
+    inst.animTime = 0
+    inst.clipFinished = false
+    this.applyModelAnimationPose(inst)
+    this.lastAnimTime = 0
+    this.markDirty()
+  }
+
+  /** 标记用户是否正在拖动模型动画时间轴滑块（拖动期间暂停该模型自动推进，松手后平滑衔接）。 */
+  setModelAnimationScrubbing(modelId: string, scrubbing: boolean): void {
+    const inst = this.loadedModels.get(modelId)
+    if (!inst || inst.scrubbing === scrubbing) return
+    inst.scrubbing = scrubbing
+    if (!scrubbing) {
+      this.lastAnimTime = 0
+      if (this.hasRunningModelAnimation()) {
+        this.wake()
+      }
+    }
+  }
+
   getCamera(slot: 'viewport' | 'preview'): SceneCameraState {
     const c = this.cameras[slot]
     return {
@@ -391,6 +506,8 @@ export class SceneRenderer {
     this.loadedModels.set(model.id, inst)
     this.modelsRoot.add(inst.rootGroup)
     this.applyModelTransform(inst, model)
+    this.applyModelAnimationConfig(inst, model, true)
+    this.syncModelAnimationsRef()
     this.reapplyAllMeshMaterials()
     this.rebuildHighlightOverlay()
     this.rebuildDiagnostics()
@@ -449,6 +566,21 @@ export class SceneRenderer {
     this.markDirty()
   }
 
+  /**
+   * 设置拖放着色器时的实时预览目标，仅高亮此次拖放真正会生效的网格线框。
+   * 当 `dragActive` 为 `true` 时会暂时抑制常规选中线框，避免旧选中项与待生效目标混淆。
+   */
+  setShaderDragPreview(target: SceneShaderDragTarget | null, dragActive = target !== null): void {
+    const nextActive = dragActive || target !== null
+    if (this.shaderDragActive === nextActive && isSameDragOverlayTarget(this.activeDragPreview, target)) {
+      return
+    }
+    this.shaderDragActive = nextActive
+    this.activeDragPreview = target
+    this.rebuildHighlightOverlay()
+    this.markDirty()
+  }
+
   /** 计算选中目标（或全场景）的包围球中心与推荐相机距离（供 `F` 键对准使用）。 */
   computeFocusTarget(selection: SceneSelection): { target: [number, number, number]; distance: number } {
     this.modelsRoot.updateMatrixWorld(true)
@@ -495,9 +627,14 @@ export class SceneRenderer {
     const pickables: Mesh[] = []
     for (const inst of this.loadedModels.values()) {
       if (!inst.rootGroup.visible) continue
+      const needBoundsSync = inst.boundsDirty
       for (const m of inst.meshes.values()) {
+        if (needBoundsSync && m.mesh instanceof SkinnedMesh) {
+          m.mesh.computeBoundingSphere()
+        }
         pickables.push(m.mesh)
       }
+      if (needBoundsSync) inst.boundsDirty = false
     }
     if (pickables.length === 0) return null
 
@@ -635,10 +772,12 @@ export class SceneRenderer {
 
   private reconcileModels(models: readonly SceneModelEntry[]): void {
     const keepIds = new Set(models.map(m => m.id))
+    let removedAny = false
     for (const [id, inst] of this.loadedModels) {
       if (!keepIds.has(id)) {
         this.disposeModelInstance(inst)
         this.loadedModels.delete(id)
+        removedAny = true
       }
     }
     for (const id of [...this.missingBlobModels]) {
@@ -649,13 +788,19 @@ export class SceneRenderer {
       const existing = this.loadedModels.get(model.id)
       if (existing && existing.modelBlobId === model.modelBlobId) {
         this.applyModelTransform(existing, model)
+        this.applyModelAnimationConfig(existing, model)
         continue
       }
       if (existing) {
         this.disposeModelInstance(existing)
         this.loadedModels.delete(model.id)
+        removedAny = true
       }
       void this.loadModelFromStore(model)
+    }
+
+    if (removedAny) {
+      this.syncModelAnimationsRef()
     }
   }
 
@@ -673,12 +818,12 @@ export class SceneRenderer {
         }
         const parsed = await parseModelBlob(blob, model.name)
         if (this.disposed) {
-          for (const pm of parsed.parsedMeshes) pm.geometry.dispose()
+          disposeParsedModelAsset(parsed)
           return
         }
         const latestModel = this.activeDoc?.models.find(m => m.id === model.id)
         if (!latestModel || latestModel.modelBlobId !== model.modelBlobId) {
-          for (const pm of parsed.parsedMeshes) pm.geometry.dispose()
+          disposeParsedModelAsset(parsed)
           return
         }
         this.registerParsedModel(latestModel, parsed)
@@ -696,33 +841,164 @@ export class SceneRenderer {
     const rootGroup = new Group()
     const normGroup = new Group()
     rootGroup.add(normGroup)
+    normGroup.add(parsed.sceneRoot)
 
     const meshes = new Map<string, LoadedModelMesh>()
     const initialMat = this.clayMat?.material ?? this.placeholderMaterial
 
     for (const pm of parsed.parsedMeshes) {
-      const mesh = new Mesh(pm.geometry, initialMat)
-      mesh.name = pm.name
-      mesh.userData = { modelId: model.id, meshPath: pm.path, slotKey: pm.slotKey }
-      normGroup.add(mesh)
+      pm.mesh.material = initialMat
+      pm.mesh.name = pm.name
+      pm.mesh.userData = { modelId: model.id, meshPath: pm.path, slotKey: pm.slotKey }
       meshes.set(pm.path, {
         path: pm.path,
         name: pm.name,
         slotKey: pm.slotKey,
-        mesh,
+        mesh: pm.mesh,
         geometry: pm.geometry,
       })
     }
+
+    const hasAnimation = parsed.animations.length > 0
+    const mixer = hasAnimation ? new AnimationMixer(parsed.sceneRoot) : null
 
     return {
       modelId: model.id,
       modelBlobId: model.modelBlobId,
       rootGroup,
       normGroup,
+      sceneRoot: parsed.sceneRoot,
+      skeletons: parsed.skeletons,
+      restPose: parsed.restPose,
+      animations: parsed.animations,
+      clipInfos: parsed.animationClips,
+      mixer,
+      activeAction: null,
+      activeClipIndex: -2,
+      animState: resolveModelAnimationState(model.animation),
+      animTime: 0,
+      clipFinished: false,
+      scrubbing: false,
+      boundsDirty: false,
       center: parsed.center,
       radius: parsed.radius,
       meshes,
       importDiagnostics: parsed.diagnostics,
+    }
+  }
+
+  private syncModelAnimationsRef(): void {
+    const next: Record<string, readonly SceneModelAnimationClipInfo[]> = {}
+    for (const [id, inst] of this.loadedModels) {
+      if (inst.clipInfos.length > 0) {
+        next[id] = inst.clipInfos
+      }
+    }
+    this.modelAnimations.value = next
+  }
+
+  /** 将场景文档中的模型动画配置同步到运行时 `AnimationMixer`（切换片段时复位绑定姿势，调速/启停时保持当前帧）。 */
+  private applyModelAnimationConfig(
+    inst: LoadedModelInstance,
+    model: SceneModelEntry,
+    forceApply = false,
+  ): void {
+    const next = resolveModelAnimationState(model.animation)
+    if (inst.animations.length === 0 || !inst.mixer) {
+      inst.activeClipIndex = -1
+      inst.animState = { ...next, clipIndex: -1 }
+      return
+    }
+
+    const targetClipIndex = next.clipIndex >= inst.animations.length ? 0 : next.clipIndex
+    const prevState = inst.animState
+    const clipChanged = forceApply || targetClipIndex !== inst.activeClipIndex
+    inst.animState = { ...next, clipIndex: targetClipIndex }
+
+    if (clipChanged) {
+      inst.mixer.stopAllAction()
+      restoreModelRestPose(inst.sceneRoot, inst.restPose, inst.skeletons)
+      inst.activeAction = null
+      inst.activeClipIndex = targetClipIndex
+      inst.animTime = 0
+      inst.clipFinished = false
+      inst.boundsDirty = true
+
+      if (targetClipIndex >= 0) {
+        const clip = inst.animations[targetClipIndex]
+        if (clip) {
+          const action = inst.mixer.clipAction(clip)
+          action.reset()
+          action.setLoop(LoopOnce, 1)
+          action.clampWhenFinished = true
+          action.play()
+          inst.activeAction = action
+          this.applyModelAnimationPose(inst)
+        }
+      }
+      return
+    }
+
+    if (next.loop && !prevState.loop) {
+      inst.clipFinished = false
+    }
+    if (next.playing && !prevState.playing && inst.clipFinished && targetClipIndex >= 0) {
+      inst.animTime = 0
+      inst.clipFinished = false
+      this.applyModelAnimationPose(inst)
+    }
+  }
+
+  /** 按 `inst.animTime` 精确采样当前活动动画片段并刷新骨骼矩阵与包围球脏标记。 */
+  private applyModelAnimationPose(inst: LoadedModelInstance): void {
+    if (!inst.mixer || !inst.activeAction || inst.activeClipIndex < 0) return
+    const clip = inst.animations[inst.activeClipIndex]
+    if (!clip) return
+    const duration = Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0
+    const t = duration > 0 ? Math.max(0, Math.min(duration, inst.animTime)) : 0
+    inst.activeAction.enabled = true
+    inst.activeAction.paused = false
+    inst.activeAction.timeScale = 1
+    inst.mixer.setTime(t)
+    inst.sceneRoot.updateMatrixWorld(true)
+    for (const skel of inst.skeletons) {
+      skel.update()
+    }
+    inst.boundsDirty = true
+  }
+
+  private hasRunningModelAnimation(): boolean {
+    for (const inst of this.loadedModels.values()) {
+      if (!inst.rootGroup.visible || !inst.mixer || !inst.activeAction) continue
+      if (inst.activeClipIndex < 0 || !inst.animState.playing || inst.clipFinished || inst.scrubbing) {
+        continue
+      }
+      const clip = inst.animations[inst.activeClipIndex]
+      if (clip && Number.isFinite(clip.duration) && clip.duration > 1e-5) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private advanceModelAnimations(dt: number): void {
+    for (const inst of this.loadedModels.values()) {
+      if (!inst.rootGroup.visible || !inst.mixer || !inst.activeAction) continue
+      if (inst.activeClipIndex < 0 || !inst.animState.playing || inst.clipFinished || inst.scrubbing) {
+        continue
+      }
+      const clip = inst.animations[inst.activeClipIndex]
+      const duration = clip && Number.isFinite(clip.duration) && clip.duration > 0 ? clip.duration : 0
+      if (duration <= 1e-5) continue
+
+      inst.animTime += dt * inst.animState.speed
+      if (inst.animState.loop) {
+        inst.animTime = ((inst.animTime % duration) + duration) % duration
+      } else if (inst.animTime >= duration) {
+        inst.animTime = duration
+        inst.clipFinished = true
+      }
+      this.applyModelAnimationPose(inst)
     }
   }
 
@@ -744,9 +1020,20 @@ export class SceneRenderer {
   }
 
   private disposeModelInstance(inst: LoadedModelInstance): void {
+    if (inst.mixer) {
+      inst.mixer.stopAllAction()
+      inst.mixer.uncacheRoot(inst.sceneRoot)
+    }
     this.modelsRoot.remove(inst.rootGroup)
+    const geometries = new Set<BufferGeometry>()
     for (const m of inst.meshes.values()) {
-      m.geometry.dispose()
+      geometries.add(m.geometry)
+    }
+    for (const geo of geometries) {
+      geo.dispose()
+    }
+    for (const skel of inst.skeletons) {
+      skel.dispose()
     }
     inst.meshes.clear()
   }
@@ -830,6 +1117,9 @@ export class SceneRenderer {
           m.mesh.material = missing
           continue
         }
+        if (rt.requiredBuiltinAttributes.length > 0) {
+          ensureFallbackBuiltinAttributes(m.geometry, rt.requiredBuiltinAttributes)
+        }
         if (rt.requiredAttributes.length > 0) {
           const warnings = ensureGeometryCustomAttributes(
             m.geometry,
@@ -858,10 +1148,58 @@ export class SceneRenderer {
     }
   }
 
+  private createHighlightOverlayMesh(item: LoadedModelMesh, material: MeshBasicNodeMaterial, renderOrder: number): Mesh {
+    let overlay: Mesh
+    if (item.mesh instanceof SkinnedMesh) {
+      const skinned = new SkinnedMesh(item.geometry, material)
+      skinned.bindMode = item.mesh.bindMode
+      skinned.bindMatrix.copy(item.mesh.bindMatrix)
+      skinned.bindMatrixInverse.copy(item.mesh.bindMatrixInverse)
+      skinned.skeleton = item.mesh.skeleton
+      skinned.morphTargetInfluences = item.mesh.morphTargetInfluences
+      skinned.morphTargetDictionary = item.mesh.morphTargetDictionary
+      skinned.frustumCulled = false
+      overlay = skinned
+    } else {
+      overlay = new Mesh(item.geometry, material)
+      overlay.morphTargetInfluences = item.mesh.morphTargetInfluences
+      overlay.morphTargetDictionary = item.mesh.morphTargetDictionary
+    }
+    overlay.matrixAutoUpdate = false
+    overlay.matrix.copy(item.mesh.matrixWorld)
+    overlay.matrixWorld.copy(item.mesh.matrixWorld)
+    overlay.renderOrder = renderOrder
+    return overlay
+  }
+
   private rebuildHighlightOverlay(): void {
     while (this.highlightGroup.children.length > 0) {
       this.highlightGroup.remove(this.highlightGroup.children[0]!)
     }
+
+    // 1. 拖放着色器态：优先展示将要生效的网格线框；若悬停在空白区则暂时隐藏常规选中线框避免误导
+    if (this.shaderDragActive || this.activeDragPreview) {
+      const target = this.activeDragPreview
+      const doc = this.activeDoc
+      if (!target || !doc) return
+      const inst = this.loadedModels.get(target.modelId)
+      if (!inst || !inst.rootGroup.visible) return
+
+      const { affectedPaths } = resolveDragAffectedMeshes(doc, target)
+      if (affectedPaths.length === 0) return
+
+      this.modelsRoot.updateMatrixWorld(true)
+      this.dragPreviewMaterial.color.set(target.color || '#34d399')
+
+      for (const meshPath of affectedPaths) {
+        const item = inst.meshes.get(meshPath)
+        if (!item) continue
+        this.highlightGroup.add(this.createHighlightOverlayMesh(item, this.dragPreviewMaterial, 11))
+      }
+      return
+    }
+
+    // 2. 常规态：展示当前选中项的线框描边高亮
     const sel = this.activeSelection
     if (!sel) return
     const inst = this.loadedModels.get(sel.modelId)
@@ -882,11 +1220,7 @@ export class SceneRenderer {
     }
 
     for (const item of targetMeshes) {
-      const overlay = new Mesh(item.geometry, this.highlightMaterial)
-      overlay.matrixAutoUpdate = false
-      overlay.matrix.copy(item.mesh.matrixWorld)
-      overlay.renderOrder = 10
-      this.highlightGroup.add(overlay)
+      this.highlightGroup.add(this.createHighlightOverlayMesh(item, this.highlightMaterial, 10))
     }
   }
 
@@ -975,13 +1309,20 @@ export class SceneRenderer {
   private tick(now: number): void {
     if (this.disposed || !this.activeSurface || this.ctx.status.value !== 'ready') return
 
-    const animated = this.hasAnimatedShader.value && this.playing
+    const shaderAnimated = this.hasAnimatedShader.value && this.playing
+    const modelAnimated = this.hasRunningModelAnimation()
+    const animated = shaderAnimated || modelAnimated
     if (animated) {
       if (this.lastAnimTime > 0) {
         const dt = Math.min(0.05, Math.max(0, (now - this.lastAnimTime) / 1000))
-        this.seconds += dt
-        for (const rt of this.runtimes.values()) {
-          rt.setSeconds(this.seconds)
+        if (shaderAnimated) {
+          this.seconds += dt
+          for (const rt of this.runtimes.values()) {
+            rt.setSeconds(this.seconds)
+          }
+        }
+        if (modelAnimated) {
+          this.advanceModelAnimations(dt)
         }
       }
       this.lastAnimTime = now
@@ -997,8 +1338,10 @@ export class SceneRenderer {
       this.scene.background = this.ctx.envBackgroundTexture
       this.scene.backgroundIntensity = BASE_ENV_BACKGROUND_INTENSITY * this.envIntensity
       this.applyCameraToThree(camState, surface.width / surface.height)
-      // 同步选中线框覆盖的世界矩阵（模型 transform 变更后即时贴合）
-      if (this.activeSelection) this.rebuildHighlightOverlay()
+      // 同步选中或拖放预览线框覆盖的世界矩阵（模型 transform 或骨骼动画变更后即时贴合）
+      if (this.activeDragPreview || (!this.shaderDragActive && this.activeSelection)) {
+        this.rebuildHighlightOverlay()
+      }
 
       this.ctx.renderCustomScene(surface.target, surface.width, surface.height, this.scene, this.camera, {
         toneMapping: this.toneMapping,
@@ -1007,7 +1350,7 @@ export class SceneRenderer {
       })
     }
 
-    if (animated || this.dirty) {
+    if (shaderAnimated || this.hasRunningModelAnimation() || this.dirty) {
       this.wake()
     }
   }
@@ -1033,12 +1376,58 @@ export class SceneRenderer {
       this.disposeModelInstance(inst)
     }
     this.loadedModels.clear()
+    this.modelAnimations.value = {}
     for (const rt of this.runtimes.values()) {
       rt.dispose()
     }
     this.runtimes.clear()
     this.disposeBuiltinMaterials()
     this.highlightMaterial.dispose()
+    this.dragPreviewMaterial.dispose()
     this.placeholderMaterial.dispose()
   }
+}
+
+/** 为静态网格静默补全着色器显式引用的内置属性（如 `skinIndex`/`skinWeight`/`color`/`uv1..3`），蒙皮网格保留原始真实骨骼权重不变。 */
+function ensureFallbackBuiltinAttributes(
+  geometry: BufferGeometry,
+  required: readonly { readonly name: string; readonly type: string }[],
+): void {
+  const count = geometry.getAttribute('position')?.count ?? 0
+  if (count <= 0) return
+  for (const attr of required) {
+    if (geometry.getAttribute(attr.name)) continue
+    if (attr.name === 'uv1' || attr.name === 'uv2' || attr.name === 'uv3') {
+      const uv0 = geometry.getAttribute('uv')
+      if (uv0) {
+        geometry.setAttribute(attr.name, uv0)
+      } else {
+        geometry.setAttribute(attr.name, new Float32BufferAttribute(new Float32Array(count * 2), 2))
+      }
+    } else if (attr.name === 'color') {
+      geometry.setAttribute('color', new Float32BufferAttribute(new Float32Array(count * 3).fill(1), 3))
+    } else if (attr.name === 'skinIndex') {
+      geometry.setAttribute('skinIndex', new Uint16BufferAttribute(new Uint16Array(count * 4), 4))
+    } else if (attr.name === 'skinWeight') {
+      const weights = new Float32Array(count * 4)
+      for (let i = 0; i < count; i++) weights[i * 4] = 1
+      geometry.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4))
+    }
+  }
+}
+
+/** 比较两次拖放预览目标是否对应同一套待生效网格与线框色（槽位模式下仅看 modelId/slotKey/color，避免同槽内移动反复重绘）。 */
+function isSameDragOverlayTarget(
+  a: SceneShaderDragTarget | null,
+  b: SceneShaderDragTarget | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.kind !== b.kind || a.modelId !== b.modelId || a.slotKey !== b.slotKey || a.color !== b.color) {
+    return false
+  }
+  if (a.kind === 'mesh' && b.kind === 'mesh') {
+    return a.meshPath === b.meshPath
+  }
+  return true
 }

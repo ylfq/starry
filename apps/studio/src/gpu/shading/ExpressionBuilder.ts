@@ -57,7 +57,6 @@ import {
   packNormalToRGB,
   parallaxDirection,
   pointUV,
-  positionGeometry,
   positionLocal,
   positionViewDirection,
   positionWorld,
@@ -384,10 +383,10 @@ function resolveBuiltin(
   switch (kind) {
     case 'positionLocal':
       if (vertexPosOverride) return vertexPosOverride
-      return stage === 'vertex' ? positionGeometry : positionLocal
+      return positionLocal
     case 'positionWorld':
       if (vertexPosOverride) return modelWorldMatrix.mul(vec4(vertexPosOverride, float(1))).xyz
-      return stage === 'vertex' ? modelWorldMatrix.mul(vec4(positionGeometry, float(1))).xyz : positionWorld
+      return stage === 'vertex' ? modelWorldMatrix.mul(vec4(positionLocal, float(1))).xyz : positionWorld
     case 'normalLocal':
       return normalLocal.normalize()
     case 'normalWorld':

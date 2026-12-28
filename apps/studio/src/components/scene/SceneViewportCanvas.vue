@@ -29,6 +29,7 @@ const emit = defineEmits<{
   'camera-commit': [state: SceneCameraState]
   pick: [hit: ScenePickResult | null]
   'dblclick-pick': [hit: ScenePickResult | null]
+  'drag-shader-hover': [hit: ScenePickResult | null, altKey: boolean]
   'drop-shader-ref': [refId: string, hit: ScenePickResult | null, altKey: boolean]
   'drop-model-file': [file: File]
 }>()
@@ -36,9 +37,18 @@ const emit = defineEmits<{
 const container = ref<HTMLDivElement>()
 const canvasEl = ref<HTMLCanvasElement>()
 const dragActive = ref(false)
-const fileDragOver = ref(false)
+const dragOverKind = ref<'shader' | 'file' | null>(null)
 
 let resizeObserver: ResizeObserver | undefined
+let shaderDragOver = false
+let pendingDragPick: { clientX: number; clientY: number; altKey: boolean } | null = null
+let dragPickRaf = 0
+let lastPickedX = Number.NaN
+let lastPickedY = Number.NaN
+let lastPickedHit: ScenePickResult | null = null
+let lastEmittedHit: ScenePickResult | null = null
+let lastEmittedAlt = false
+let hasEmittedDragHover = false
 
 type DragMode = 'orbit' | 'pan'
 let pointerState: {
@@ -157,6 +167,8 @@ function onPointerCancel(): void {
 
 function onWheel(event: WheelEvent): void {
   event.preventDefault()
+  lastPickedX = Number.NaN
+  lastPickedY = Number.NaN
   const cam = props.renderer.getCamera(props.surfaceSlot)
   const factor = Math.exp(Math.max(-160, Math.min(160, event.deltaY)) * 0.0016)
   props.renderer.setCamera(props.surfaceSlot, {
@@ -175,6 +187,55 @@ function onDblClick(event: MouseEvent): void {
   emit('dblclick-pick', props.renderer.pickAtNdc(ndc.x, ndc.y, props.surfaceSlot))
 }
 
+function isSamePick(a: ScenePickResult | null, b: ScenePickResult | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.modelId === b.modelId && a.meshPath === b.meshPath && a.slotKey === b.slotKey
+}
+
+function emitDragHoverIfChanged(hit: ScenePickResult | null, altKey: boolean): void {
+  if (hasEmittedDragHover && isSamePick(lastEmittedHit, hit) && lastEmittedAlt === altKey) return
+  hasEmittedDragHover = true
+  lastEmittedHit = hit
+  lastEmittedAlt = altKey
+  emit('drag-shader-hover', hit, altKey)
+}
+
+function flushPendingDragPick(): void {
+  dragPickRaf = 0
+  const pending = pendingDragPick
+  pendingDragPick = null
+  if (!pending || !shaderDragOver) return
+
+  let hit = lastPickedHit
+  if (pending.clientX !== lastPickedX || pending.clientY !== lastPickedY) {
+    lastPickedX = pending.clientX
+    lastPickedY = pending.clientY
+    const ndc = clientToNdc(pending.clientX, pending.clientY)
+    hit = ndc ? props.renderer.pickAtNdc(ndc.x, ndc.y, props.surfaceSlot) : null
+    lastPickedHit = hit
+  }
+  emitDragHoverIfChanged(hit, pending.altKey)
+}
+
+function clearShaderDragHover(): void {
+  if (dragPickRaf) {
+    window.cancelAnimationFrame(dragPickRaf)
+    dragPickRaf = 0
+  }
+  pendingDragPick = null
+  shaderDragOver = false
+  lastPickedX = Number.NaN
+  lastPickedY = Number.NaN
+  lastPickedHit = null
+  if (hasEmittedDragHover) {
+    hasEmittedDragHover = false
+    lastEmittedHit = null
+    lastEmittedAlt = false
+    emit('drag-shader-hover', null, false)
+  }
+}
+
 function onDragOver(event: DragEvent): void {
   if (!props.acceptDrops || !event.dataTransfer) return
   const hasShader = event.dataTransfer.types.includes(SHADER_REF_DRAG_MIME)
@@ -182,15 +243,47 @@ function onDragOver(event: DragEvent): void {
   if (!hasShader && !hasFiles) return
   event.preventDefault()
   event.dataTransfer.dropEffect = hasShader ? 'link' : 'copy'
-  fileDragOver.value = true
+  dragOverKind.value = hasShader ? 'shader' : 'file'
+
+  if (!hasShader) return
+  shaderDragOver = true
+  const nextPos = {
+    clientX: event.clientX,
+    clientY: event.clientY,
+    altKey: event.altKey,
+  }
+  // 鼠标停驻（坐标未变）时跳过 Raycaster 重复计算，仅在 Alt 状态变化时即时刷新线框目标
+  if (
+    hasEmittedDragHover &&
+    !dragPickRaf &&
+    nextPos.clientX === lastPickedX &&
+    nextPos.clientY === lastPickedY
+  ) {
+    if (nextPos.altKey !== lastEmittedAlt) {
+      emitDragHoverIfChanged(lastPickedHit, nextPos.altKey)
+    }
+    return
+  }
+  pendingDragPick = nextPos
+  if (!hasEmittedDragHover && !dragPickRaf) {
+    flushPendingDragPick()
+  } else if (!dragPickRaf) {
+    dragPickRaf = window.requestAnimationFrame(flushPendingDragPick)
+  }
 }
 
-function onDragLeave(): void {
-  fileDragOver.value = false
+function onDragLeave(event: DragEvent): void {
+  const el = container.value
+  if (el && event.relatedTarget instanceof Node && el.contains(event.relatedTarget)) {
+    return
+  }
+  dragOverKind.value = null
+  clearShaderDragHover()
 }
 
 function onDrop(event: DragEvent): void {
-  fileDragOver.value = false
+  dragOverKind.value = null
+  clearShaderDragHover()
   if (!props.acceptDrops || !event.dataTransfer) return
   event.preventDefault()
 
@@ -208,13 +301,37 @@ function onDrop(event: DragEvent): void {
   }
 }
 
+function onWindowDragEnd(): void {
+  dragOverKind.value = null
+  clearShaderDragHover()
+}
+
+function onWindowAltKeyChange(event: KeyboardEvent): void {
+  if (!shaderDragOver || event.key !== 'Alt' || !hasEmittedDragHover) return
+  const nextAlt = event.type === 'keydown' ? true : event.altKey
+  if (pendingDragPick) {
+    pendingDragPick = { ...pendingDragPick, altKey: nextAlt }
+  } else {
+    emitDragHoverIfChanged(lastPickedHit, nextAlt)
+  }
+}
+
 onMounted(() => {
   resizeObserver = new ResizeObserver(() => syncSize())
   if (container.value) resizeObserver.observe(container.value)
   syncSize()
+  if (props.acceptDrops) {
+    window.addEventListener('dragend', onWindowDragEnd)
+    window.addEventListener('keydown', onWindowAltKeyChange)
+    window.addEventListener('keyup', onWindowAltKeyChange)
+  }
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('dragend', onWindowDragEnd)
+  window.removeEventListener('keydown', onWindowAltKeyChange)
+  window.removeEventListener('keyup', onWindowAltKeyChange)
+  clearShaderDragHover()
   resizeObserver?.disconnect()
   resizeObserver = undefined
   props.renderer.detachSurface(props.surfaceSlot, canvasEl.value)
@@ -225,7 +342,11 @@ onBeforeUnmount(() => {
   <div
     ref="container"
     class="scene-viewport-canvas"
-    :class="{ dragging: dragActive, 'drop-over': fileDragOver }"
+    :class="{
+      dragging: dragActive,
+      'drop-over': dragOverKind === 'file',
+      'shader-drag-over': dragOverKind === 'shader',
+    }"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -234,6 +355,7 @@ onBeforeUnmount(() => {
     @contextmenu.prevent
     @wheel="onWheel"
     @dblclick="onDblClick"
+    @dragenter="onDragOver"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
@@ -259,6 +381,9 @@ onBeforeUnmount(() => {
 }
 .scene-viewport-canvas.drop-over {
   box-shadow: inset 0 0 0 2px rgba(56, 232, 255, 0.7);
+}
+.scene-viewport-canvas.shader-drag-over {
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.45);
 }
 .scene-viewport-canvas canvas {
   display: block;

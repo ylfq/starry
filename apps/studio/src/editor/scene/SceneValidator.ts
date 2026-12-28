@@ -125,6 +125,29 @@ export function validateSceneDocumentStrict(value: unknown): SceneValidationResu
       }
       meshPaths.add(mesh.path)
     }
+    if (rawModel.animation !== undefined) {
+      if (!isRecord(rawModel.animation)) {
+        return { ok: false, reason: `模型「${rawModel.name}」动画配置结构无效` }
+      }
+      const anim = rawModel.animation
+      if (typeof anim.clipIndex !== 'number' || !Number.isInteger(anim.clipIndex) || anim.clipIndex < -1) {
+        return { ok: false, reason: `模型「${rawModel.name}」动画片段索引无效` }
+      }
+      if (typeof anim.playing !== 'boolean') {
+        return { ok: false, reason: `模型「${rawModel.name}」动画播放开关必须为布尔值` }
+      }
+      if (typeof anim.loop !== 'boolean') {
+        return { ok: false, reason: `模型「${rawModel.name}」动画循环开关必须为布尔值` }
+      }
+      if (
+        typeof anim.speed !== 'number' ||
+        !Number.isFinite(anim.speed) ||
+        anim.speed < 0.05 ||
+        anim.speed > 10
+      ) {
+        return { ok: false, reason: `模型「${rawModel.name}」动画播放倍速无效` }
+      }
+    }
   }
 
   // 校验 shaderRefs[]
@@ -222,6 +245,16 @@ export function parseSceneDocument(rawJson: string): ParseSceneResult {
       slots: m.slots.map(s => ({ key: s.key, name: s.name })),
       meshes: m.meshes.map(ms => ({ path: ms.path, name: ms.name, slotKey: ms.slotKey })),
       visible: m.visible,
+      ...(m.animation
+        ? {
+            animation: {
+              clipIndex: m.animation.clipIndex,
+              playing: m.animation.playing,
+              loop: m.animation.loop,
+              speed: m.animation.speed,
+            },
+          }
+        : {}),
     })),
     shaderRefs: raw.shaderRefs.map((r: SceneShaderRef) => ({
       refId: r.refId,

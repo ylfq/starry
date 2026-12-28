@@ -13,7 +13,7 @@ import {
   max,
   normalFlat,
   normalLocal,
-  positionGeometry,
+  positionLocal,
   select,
   split,
   transformNormalToView,
@@ -104,7 +104,7 @@ export function applyVertexStageOutputs(
   if (!hasClipPort && !hasFragDisp) return
 
   const normalMode = String(vertexTarget?.params.normalMode ?? 'smooth')
-  const p0 = new VarNode(positionGeometry, null, true) as unknown as Node<'vec3'>
+  const p0 = new VarNode(positionLocal, null, true) as unknown as Node<'vec3'>
   const n0 = new VarNode(normalLocal.normalize(), null, true) as unknown as Node<'vec3'>
 
   const makeVertexSession = (posSample: Node<'vec3'>, isProbe: boolean) =>

@@ -5,14 +5,17 @@
  * 并支持从右侧拖拽着色器卡片直接分配到材质槽或单个网格。
  */
 
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   meshOverrideKey,
+  resolveModelAnimationState,
   slotAssignmentKey,
   type SceneDiagnostic,
   type SceneDocument,
+  type SceneModelAnimationClipInfo,
   type SceneModelEntry,
   type SceneSelection,
+  type SceneShaderDragTarget,
 } from '../../gpu'
 import type { ProjectSummary } from '../../editor/document/ProjectStore'
 import Icon from '../common/Icon.vue'
@@ -23,6 +26,7 @@ const props = defineProps<{
   selection: SceneSelection
   shaderProjectById: ReadonlyMap<string, ProjectSummary>
   diagnostics: readonly SceneDiagnostic[]
+  modelAnimations: Readonly<Record<string, readonly SceneModelAnimationClipInfo[]>>
   canUndo: boolean
   canRedo: boolean
 }>()
@@ -37,9 +41,11 @@ const emit = defineEmits<{
   'export-zip': []
   screenshot: []
   'toggle-visible': [modelId: string]
+  'toggle-model-play': [modelId: string]
   'remove-model': [modelId: string]
   'assign-slot': [modelId: string, slotKey: string, refId: string]
   'override-mesh': [modelId: string, meshPath: string, refId: string]
+  'drag-preview': [target: SceneShaderDragTarget | null]
 }>()
 
 const foldedModels = ref<Set<string>>(new Set())
@@ -85,6 +91,20 @@ function meshesInSlot(model: SceneModelEntry, slotKey: string) {
   return model.meshes.filter(m => m.slotKey === slotKey)
 }
 
+function modelAnimBadge(model: SceneModelEntry): { playing: boolean; count: number; tip: string } | null {
+  const clips = props.modelAnimations[model.id]
+  if (!clips || clips.length === 0) return null
+  const st = resolveModelAnimationState(model.animation)
+  const activeIdx = st.clipIndex >= clips.length ? 0 : st.clipIndex
+  const playing = model.visible && activeIdx >= 0 && st.playing
+  const clipLabel = activeIdx >= 0 ? (clips[activeIdx]?.name ?? `动画 ${activeIdx + 1}`) : '绑定姿势（静止）'
+  return {
+    playing,
+    count: clips.length,
+    tip: `内置 ${clips.length} 段动画 · 当前：${clipLabel}（点击${playing ? '暂停' : '播放'}）`,
+  }
+}
+
 function toggleFoldModel(modelId: string): void {
   const next = new Set(foldedModels.value)
   if (next.has(modelId)) next.delete(modelId)
@@ -111,15 +131,46 @@ function commitRename(): void {
   if (titleDraft.value.trim()) emit('rename-scene', titleDraft.value.trim())
 }
 
-function onRowDragOver(event: DragEvent, key: string): void {
+function clearDragOver(): void {
+  if (!dragOverKey.value) return
+  dragOverKey.value = ''
+  emit('drag-preview', null)
+}
+
+function onSlotDragOver(event: DragEvent, modelId: string, slotKey: string): void {
   if (!event.dataTransfer?.types.includes(SHADER_REF_DRAG_MIME)) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'link'
-  dragOverKey.value = key
+  const key = `slot:${modelId}:${slotKey}`
+  if (dragOverKey.value !== key) {
+    dragOverKey.value = key
+    emit('drag-preview', { kind: 'slot', modelId, slotKey })
+  }
+}
+
+function onMeshDragOver(event: DragEvent, modelId: string, meshPath: string, slotKey: string): void {
+  if (!event.dataTransfer?.types.includes(SHADER_REF_DRAG_MIME)) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'link'
+  const key = `mesh:${modelId}:${meshPath}`
+  if (dragOverKey.value !== key) {
+    dragOverKey.value = key
+    emit('drag-preview', { kind: 'mesh', modelId, meshPath, slotKey })
+  }
+}
+
+function onRowDragLeave(event: DragEvent, key: string): void {
+  const row = event.currentTarget
+  if (row instanceof HTMLElement && event.relatedTarget instanceof Node && row.contains(event.relatedTarget)) {
+    return
+  }
+  if (dragOverKey.value === key) {
+    clearDragOver()
+  }
 }
 
 function onSlotDrop(event: DragEvent, modelId: string, slotKey: string): void {
-  dragOverKey.value = ''
+  clearDragOver()
   const refId = event.dataTransfer?.getData(SHADER_REF_DRAG_MIME)
   if (!refId) return
   event.preventDefault()
@@ -127,12 +178,21 @@ function onSlotDrop(event: DragEvent, modelId: string, slotKey: string): void {
 }
 
 function onMeshDrop(event: DragEvent, modelId: string, meshPath: string): void {
-  dragOverKey.value = ''
+  clearDragOver()
   const refId = event.dataTransfer?.getData(SHADER_REF_DRAG_MIME)
   if (!refId) return
   event.preventDefault()
   emit('override-mesh', modelId, meshPath, refId)
 }
+
+onMounted(() => {
+  window.addEventListener('dragend', clearDragOver)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('dragend', clearDragOver)
+  clearDragOver()
+})
 </script>
 
 <template>
@@ -201,6 +261,17 @@ function onMeshDrop(event: DragEvent, modelId: string, meshPath: string): void {
           </button>
           <Icon name="box" :size="13" class="row-icon" />
           <span class="row-name">{{ model.name }}</span>
+          <button
+            v-if="modelAnimBadge(model)"
+            v-tip="modelAnimBadge(model)?.tip"
+            type="button"
+            class="anim-badge-btn"
+            :class="{ 'is-playing': modelAnimBadge(model)?.playing }"
+            @click.stop="emit('toggle-model-play', model.id)"
+          >
+            <Icon :name="modelAnimBadge(model)?.playing ? 'pause' : 'play'" :size="8.5" />
+            <span>{{ modelAnimBadge(model)?.count }}</span>
+          </button>
           <span
             v-if="(modelDiagnostics.get(model.id) ?? 0) > 0"
             v-tip="`${modelDiagnostics.get(model.id)} 条几何或属性诊断提示`"
@@ -234,8 +305,8 @@ function onMeshDrop(event: DragEvent, modelId: string, meshPath: string): void {
                 'drop-target': dragOverKey === `slot:${model.id}:${slot.key}`,
               }"
               @click="emit('select', { kind: 'slot', modelId: model.id, slotKey: slot.key })"
-              @dragover="onRowDragOver($event, `slot:${model.id}:${slot.key}`)"
-              @dragleave="dragOverKey = ''"
+              @dragover="onSlotDragOver($event, model.id, slot.key)"
+              @dragleave="onRowDragLeave($event, `slot:${model.id}:${slot.key}`)"
               @drop="onSlotDrop($event, model.id, slot.key)"
             >
               <button type="button" class="fold-btn" @click.stop="toggleFoldSlot(model.id, slot.key)">
@@ -270,8 +341,8 @@ function onMeshDrop(event: DragEvent, modelId: string, meshPath: string): void {
                   'drop-target': dragOverKey === `mesh:${model.id}:${mesh.path}`,
                 }"
                 @click="emit('select', { kind: 'mesh', modelId: model.id, meshPath: mesh.path, slotKey: slot.key })"
-                @dragover="onRowDragOver($event, `mesh:${model.id}:${mesh.path}`)"
-                @dragleave="dragOverKey = ''"
+                @dragover="onMeshDragOver($event, model.id, mesh.path, slot.key)"
+                @dragleave="onRowDragLeave($event, `mesh:${model.id}:${mesh.path}`)"
                 @drop="onMeshDrop($event, model.id, mesh.path)"
               >
                 <span class="mesh-dot" aria-hidden="true" />
@@ -516,6 +587,28 @@ function onMeshDrop(event: DragEvent, modelId: string, meshPath: string): void {
   background: #f59e0b;
   box-shadow: 0 0 6px rgba(245, 158, 11, 0.75);
   flex: none;
+}
+.anim-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 174, 214, 0.24);
+  background: rgba(148, 174, 214, 0.08);
+  color: var(--text-3);
+  font: 10px var(--mono);
+  flex: none;
+}
+.anim-badge-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--text-1);
+}
+.anim-badge-btn.is-playing {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 42, 36, 0.65);
+  color: #6ee7b7;
 }
 .row-icon-btn {
   width: 20px;

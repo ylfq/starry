@@ -25,6 +25,49 @@ export interface SceneMeshEntry {
   slotKey: string
 }
 
+/** 模型内置动画片段元信息（由解析后的 glTF 动画提取，供 UI 展示与切换）。 */
+export interface SceneModelAnimationClipInfo {
+  readonly index: number
+  readonly name: string
+  readonly duration: number
+}
+
+/** 模型动画播放配置（持久化于场景文档中，旧场景缺失该字段时自动回退默认值）。 */
+export interface SceneModelAnimationState {
+  /** 当前选中的动画片段索引（`0..N-1`），`-1` 表示停留在绑定姿势（静止）。 */
+  clipIndex: number
+  /** 是否播放该模型自带的动画。 */
+  playing: boolean
+  /** 是否循环播放（`true` 循环，`false` 单次播完停留在末帧）。 */
+  loop: boolean
+  /** 播放倍速（默认 `1`，运行时约束在 `0.1` ~ `4`）。 */
+  speed: number
+}
+
+/** 模型动画默认播放状态。 */
+export const DEFAULT_MODEL_ANIMATION_STATE: Readonly<SceneModelAnimationState> = {
+  clipIndex: 0,
+  playing: true,
+  loop: true,
+  speed: 1,
+}
+
+/** 解析并规范化模型动画配置（缺省或异常字段自动回退默认值）。 */
+export function resolveModelAnimationState(
+  animation: SceneModelAnimationState | undefined,
+): SceneModelAnimationState {
+  if (!animation) return { ...DEFAULT_MODEL_ANIMATION_STATE }
+  return {
+    clipIndex: Number.isInteger(animation.clipIndex) && animation.clipIndex >= -1 ? animation.clipIndex : 0,
+    playing: typeof animation.playing === 'boolean' ? animation.playing : true,
+    loop: typeof animation.loop === 'boolean' ? animation.loop : true,
+    speed:
+      typeof animation.speed === 'number' && Number.isFinite(animation.speed)
+        ? Math.max(0.1, Math.min(4, animation.speed))
+        : 1,
+  }
+}
+
 /** 场景文档中的单个模型实例条目。 */
 export interface SceneModelEntry {
   id: string
@@ -36,6 +79,8 @@ export interface SceneModelEntry {
   slots: SceneMaterialSlot[]
   meshes: SceneMeshEntry[]
   visible: boolean
+  /** 可选：模型自带动画播放配置（仅含内置动画的模型需要持久化）。 */
+  animation?: SceneModelAnimationState | undefined
 }
 
 /** 场景着色器引用使用的输出目标选择策略。 */
@@ -76,7 +121,7 @@ export interface SceneDocument {
 
 /** 模型几何与着色器绑定诊断信息。 */
 export interface SceneDiagnostic {
-  readonly code: 'missing-uv' | 'missing-attribute' | 'skinned-baked' | 'blob-missing' | 'size-warning'
+  readonly code: 'missing-uv' | 'missing-attribute' | 'blob-missing' | 'size-warning'
   readonly modelId: string
   readonly meshPath?: string | undefined
   readonly message: string
@@ -91,6 +136,23 @@ export type SceneSelection =
   | { readonly kind: 'slot'; readonly modelId: string; readonly slotKey: string }
   | { readonly kind: 'mesh'; readonly modelId: string; readonly meshPath: string; readonly slotKey: string }
   | null
+
+/** 拖放着色器时的实时预览目标（用于在 3D 视窗中高亮将要生效的网格线框）。 */
+export type SceneShaderDragTarget =
+  | {
+      readonly kind: 'slot'
+      readonly modelId: string
+      readonly slotKey: string
+      readonly hoveredMeshPath?: string | undefined
+      readonly color?: string | undefined
+    }
+  | {
+      readonly kind: 'mesh'
+      readonly modelId: string
+      readonly meshPath: string
+      readonly slotKey: string
+      readonly color?: string | undefined
+    }
 
 /** 场景着色器引用标记色预设色板。 */
 export const SCENE_REF_COLOR_PRESETS: readonly string[] = [
@@ -149,4 +211,37 @@ export function resolveMeshAssignment(
   if (override) return override
   const slotRef = scene.slotAssignments[slotAssignmentKey(modelId, slotKey)]
   return slotRef || 'clay'
+}
+
+/**
+ * 解析在场景中拖放着色器到指定目标时，实际会生效（受此次分配影响）的网格路径列表。
+ * - `mesh` 模式（按住 Alt 拖到视窗或拖到大纲网格行）：仅作用于目标单个网格；
+ * - `slot` 模式（直接拖到视窗或拖到大纲材质槽行）：作用于该材质槽下所有未设置独立网格覆盖的网格。
+ */
+export function resolveDragAffectedMeshes(
+  scene: SceneDocument,
+  target: SceneShaderDragTarget,
+): {
+  readonly affectedPaths: string[]
+  readonly skippedOverriddenCount: number
+} {
+  const model = scene.models.find(m => m.id === target.modelId)
+  if (!model || !model.visible) {
+    return { affectedPaths: [], skippedOverriddenCount: 0 }
+  }
+  if (target.kind === 'mesh') {
+    const exists = model.meshes.some(m => m.path === target.meshPath)
+    return { affectedPaths: exists ? [target.meshPath] : [], skippedOverriddenCount: 0 }
+  }
+  const affectedPaths: string[] = []
+  let skippedOverriddenCount = 0
+  for (const m of model.meshes) {
+    if (m.slotKey !== target.slotKey) continue
+    if (scene.meshOverrides[meshOverrideKey(model.id, m.path)]) {
+      skippedOverriddenCount++
+    } else {
+      affectedPaths.push(m.path)
+    }
+  }
+  return { affectedPaths, skippedOverriddenCount }
 }

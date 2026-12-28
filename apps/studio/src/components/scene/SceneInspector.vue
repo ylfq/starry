@@ -4,13 +4,16 @@
  * 支持添加/导入/重新关联着色器项目、拖拽分配手势、单网格覆盖模式切换、模型 Transform 与归一化开关，以及几何诊断展示。
  */
 
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   meshOverrideKey,
   resolveMeshAssignment,
+  resolveModelAnimationState,
   slotAssignmentKey,
   type SceneDiagnostic,
   type SceneDocument,
+  type SceneModelAnimationClipInfo,
+  type SceneModelAnimationState,
   type SceneSelection,
   type SceneShaderOutputTarget,
   type SceneTransform,
@@ -28,6 +31,7 @@ const props = defineProps<{
   shaderProjectById: ReadonlyMap<string, ProjectSummary>
   runtimeStatuses: Readonly<Record<string, { status: ShaderRuntimeStatus; error: string }>>
   diagnostics: readonly SceneDiagnostic[]
+  modelAnimations: Readonly<Record<string, readonly SceneModelAnimationClipInfo[]>>
 }>()
 
 const emit = defineEmits<{
@@ -41,11 +45,17 @@ const emit = defineEmits<{
   'set-mesh-override': [modelId: string, meshPath: string, value: string]
   'update-transform': [modelId: string, patch: Partial<SceneTransform>, txKey?: string]
   'set-normalize': [modelId: string, normalize: boolean]
+  'update-model-animation': [modelId: string, patch: Partial<SceneModelAnimationState>]
+  'toggle-model-play': [modelId: string]
+  'restart-model-animation': [modelId: string]
   'toggle-visible': [modelId: string]
   'remove-model': [modelId: string]
+  'drag-shader-start': [refId: string]
+  'drag-shader-end': []
 }>()
 
 const relinkingRefId = ref<string | null>(null)
+const draggingRefId = ref<string | null>(null)
 
 const availableToAddOptions = computed<readonly StudioSelectOption[]>(() => {
   const existing = new Set(props.scene.shaderRefs.map(r => r.projectId))
@@ -59,9 +69,17 @@ const allShaderProjectOptions = computed<readonly StudioSelectOption[]>(() =>
 )
 
 const outputModeOptions: readonly StudioSelectOption[] = [
-  { value: 'auto', label: '自动输出' },
-  { value: 'materialOutput', label: '常规材质输出' },
-  { value: 'mrtOutput', label: 'MRT Target 0' },
+  { value: 'auto', label: '自动', description: '自动选择主材质或 MRT 输出' },
+  { value: 'materialOutput', label: '材质', description: '使用常规材质输出节点' },
+  { value: 'mrtOutput', label: 'MRT', description: '使用 MRT Target 0 输出' },
+]
+
+const animSpeedOptions: readonly StudioSelectOption[] = [
+  { value: '0.25', label: '0.25×' },
+  { value: '0.5', label: '0.5×' },
+  { value: '1', label: '1×' },
+  { value: '1.5', label: '1.5×' },
+  { value: '2', label: '2×' },
 ]
 
 const shaderChoiceOptions = computed<readonly StudioSelectOption[]>(() => [
@@ -76,6 +94,35 @@ const shaderChoiceOptions = computed<readonly StudioSelectOption[]>(() => [
 const selectedModel = computed(() =>
   props.selection ? props.scene.models.find(m => m.id === props.selection!.modelId) ?? null : null,
 )
+
+const selectedModelClips = computed<readonly SceneModelAnimationClipInfo[]>(() =>
+  selectedModel.value ? (props.modelAnimations[selectedModel.value.id] ?? []) : [],
+)
+
+const selectedModelAnimState = computed<SceneModelAnimationState>(() => {
+  const raw = resolveModelAnimationState(selectedModel.value?.animation)
+  const count = selectedModelClips.value.length
+  if (count === 0) return { ...raw, clipIndex: -1 }
+  return {
+    ...raw,
+    clipIndex: raw.clipIndex >= count ? 0 : raw.clipIndex,
+  }
+})
+
+const selectedModelClipOptions = computed<readonly StudioSelectOption[]>(() => [
+  { value: '-1', label: '绑定姿势（静止）', badge: 'Pose' },
+  ...selectedModelClips.value.map(clip => ({
+    value: String(clip.index),
+    label: clip.name,
+    badge: clip.duration > 0 ? `${clip.duration.toFixed(2)}s` : '静止帧',
+  })),
+])
+
+const selectedModelSpeedValue = computed(() => {
+  const s = selectedModelAnimState.value.speed
+  const matched = animSpeedOptions.find(opt => Math.abs(Number(opt.value) - s) < 1e-3)
+  return matched ? matched.value : '1'
+})
 
 const selectedSlot = computed(() => {
   const sel = props.selection
@@ -131,23 +178,93 @@ const relevantDiagnostics = computed(() => {
   })
 })
 
-function statusMeta(refId: string, projectId: string): { label: string; cls: string } {
+function statusMeta(refId: string, projectId: string): { label: string; cls: string; tip?: string } | null {
   if (!props.shaderProjectById.has(projectId)) {
-    return { label: '缺失', cls: 'is-missing' }
+    return { label: '缺失', cls: 'is-missing', tip: '引用的着色器项目已删除' }
   }
-  const st = props.runtimeStatuses[refId]?.status
-  if (st === 'compiling') return { label: '编译中', cls: 'is-compiling' }
-  if (st === 'error') return { label: '错误', cls: 'is-error' }
-  if (st === 'missing') return { label: '缺失', cls: 'is-missing' }
-  if (st === 'ready') return { label: '就绪', cls: 'is-ready' }
-  return { label: '等待', cls: 'is-idle' }
+  const rt = props.runtimeStatuses[refId]
+  const st = rt?.status
+  if (st === 'compiling') return { label: '编译中', cls: 'is-compiling', tip: '正在编译 WebGPU 着色器管线' }
+  if (st === 'error') return { label: '错误', cls: 'is-error', tip: rt?.error || '着色器编译失败' }
+  if (st === 'missing') return { label: '缺失', cls: 'is-missing', tip: rt?.error || '着色器项目无法加载' }
+  return null
+}
+
+let activeDragGhostEl: HTMLDivElement | null = null
+let activeDragGhostRaf = 0
+
+function clearDragGhost(): void {
+  if (activeDragGhostRaf) {
+    window.cancelAnimationFrame(activeDragGhostRaf)
+    activeDragGhostRaf = 0
+  }
+  if (activeDragGhostEl) {
+    activeDragGhostEl.remove()
+    activeDragGhostEl = null
+  }
+}
+
+/** 构造精简的微型胶囊拖拽缩略图并向指针右下方轻微偏移，避免整张卡片遮挡 3D 模型视线。 */
+function attachCompactDragGhost(dataTransfer: DataTransfer, label: string, accentColor: string): void {
+  clearDragGhost()
+  const wrapper = document.createElement('div')
+  wrapper.style.cssText =
+    'position:fixed;top:-9999px;left:-9999px;display:inline-block;width:max-content;padding:14px 4px 4px 16px;background:transparent;pointer-events:none;'
+
+  const pill = document.createElement('div')
+  pill.style.cssText =
+    `display:inline-flex;align-items:center;gap:6px;height:22px;max-width:148px;padding:0 8px;border-radius:999px;background:rgba(10,15,26,0.92);border:1px solid ${accentColor};color:#f1f5f9;font:600 11px/1 system-ui,-apple-system,sans-serif;white-space:nowrap;box-sizing:border-box;`
+
+  const dot = document.createElement('span')
+  dot.style.cssText = `width:7px;height:7px;border-radius:50%;flex:none;background:${accentColor};`
+
+  const text = document.createElement('span')
+  text.textContent = label
+  text.style.cssText = 'overflow:hidden;text-overflow:ellipsis;'
+
+  pill.append(dot, text)
+  wrapper.appendChild(pill)
+  document.body.appendChild(wrapper)
+  activeDragGhostEl = wrapper
+
+  dataTransfer.setDragImage(wrapper, 0, 0)
+  activeDragGhostRaf = window.requestAnimationFrame(() => {
+    activeDragGhostRaf = 0
+    if (activeDragGhostEl === wrapper) {
+      wrapper.remove()
+      activeDragGhostEl = null
+    }
+  })
 }
 
 function onStartDragRef(event: DragEvent, refId: string): void {
   if (!event.dataTransfer) return
   event.dataTransfer.setData(SHADER_REF_DRAG_MIME, refId)
   event.dataTransfer.effectAllowed = 'link'
+
+  const refEntry = props.scene.shaderRefs.find(r => r.refId === refId)
+  const label = refEntry ? (props.shaderProjectById.get(refEntry.projectId)?.name ?? '着色器') : '着色器'
+  const accentColor = refEntry?.labelColor ?? '#34d399'
+  attachCompactDragGhost(event.dataTransfer, label, accentColor)
+
+  draggingRefId.value = refId
+  emit('drag-shader-start', refId)
 }
+
+function onEndDragRef(): void {
+  clearDragGhost()
+  if (draggingRefId.value !== null) {
+    draggingRefId.value = null
+  }
+  emit('drag-shader-end')
+}
+
+onBeforeUnmount(() => {
+  clearDragGhost()
+  if (draggingRefId.value !== null) {
+    onEndDragRef()
+  }
+})
 
 function radToDeg(rad: number): number {
   return Math.round(((rad * 180) / Math.PI) * 10) / 10
@@ -193,6 +310,25 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
     if (fallbackRef) emit('set-mesh-override', selectedModel.value.id, selectedMesh.value.path, fallbackRef)
   }
 }
+
+function onModelClipChange(rawIndex: string): void {
+  if (!selectedModel.value) return
+  const idx = Number(rawIndex)
+  if (!Number.isInteger(idx) || idx < -1) return
+  emit('update-model-animation', selectedModel.value.id, { clipIndex: idx })
+}
+
+function onToggleSelectedModelPlay(): void {
+  if (!selectedModel.value) return
+  emit('toggle-model-play', selectedModel.value.id)
+}
+
+function onModelSpeedChange(rawSpeed: string): void {
+  if (!selectedModel.value) return
+  const speed = Number(rawSpeed)
+  if (!Number.isFinite(speed) || speed <= 0) return
+  emit('update-model-animation', selectedModel.value.id, { speed })
+}
 </script>
 
 <template>
@@ -200,7 +336,7 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
     <!-- 上部：引用的着色器列表 -->
     <section class="refs-section">
       <header class="sec-head">
-        <h3>
+        <h3 v-tip="'拖动条目至视窗或大纲分配（按住 Alt 单网格覆盖）'">
           引用的着色器
           <small>{{ scene.shaderRefs.length }}</small>
         </h3>
@@ -237,29 +373,51 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
           v-for="refEntry in scene.shaderRefs"
           :key="refEntry.refId"
           class="ref-card"
-          :class="{ 'is-missing': !shaderProjectById.has(refEntry.projectId) }"
+          :class="{
+            'is-missing': !shaderProjectById.has(refEntry.projectId),
+            'is-dragging': draggingRefId === refEntry.refId,
+          }"
           draggable="true"
           @dragstart="onStartDragRef($event, refEntry.refId)"
+          @dragend="onEndDragRef"
         >
-          <div class="ref-card-top">
+          <div class="ref-card-row">
             <span class="ref-color-bar" :style="{ background: refEntry.labelColor }" />
             <div class="ref-card-info">
-              <strong>{{ shaderProjectById.get(refEntry.projectId)?.name ?? '已删除的着色器项目' }}</strong>
-              <span class="ref-status-pill" :class="statusMeta(refEntry.refId, refEntry.projectId).cls">
-                {{ statusMeta(refEntry.refId, refEntry.projectId).label }}
+              <strong :title="shaderProjectById.get(refEntry.projectId)?.name ?? '已删除的着色器项目'">
+                {{ shaderProjectById.get(refEntry.projectId)?.name ?? '已删除的着色器项目' }}
+              </strong>
+              <span
+                v-if="statusMeta(refEntry.refId, refEntry.projectId)"
+                v-tip="statusMeta(refEntry.refId, refEntry.projectId)?.tip"
+                class="ref-status-pill"
+                :class="statusMeta(refEntry.refId, refEntry.projectId)?.cls"
+              >
+                {{ statusMeta(refEntry.refId, refEntry.projectId)?.label }}
               </span>
             </div>
 
-            <button
-              v-if="shaderProjectById.has(refEntry.projectId)"
-              v-tip="'跳转到设计台实时编辑此着色器'"
-              type="button"
-              class="ref-edit-btn"
-              @click="emit('edit-shader-ref', refEntry.refId)"
-            >
-              <Icon name="edit" :size="12" />
-              <span>编辑</span>
-            </button>
+            <template v-if="shaderProjectById.has(refEntry.projectId)">
+              <StudioSelect
+                class="ref-output-select"
+                size="xs"
+                :model-value="refEntry.output"
+                :options="outputModeOptions"
+                aria-label="输出目标选择"
+                align="right"
+                :menu-min-width="172"
+                @change="emit('set-ref-output', refEntry.refId, $event as SceneShaderOutputTarget)"
+              />
+              <button
+                v-tip="'编辑此着色器'"
+                type="button"
+                class="ref-icon-btn is-edit"
+                aria-label="编辑此着色器"
+                @click="emit('edit-shader-ref', refEntry.refId)"
+              >
+                <Icon name="edit" :size="12" />
+              </button>
+            </template>
             <button
               v-else
               type="button"
@@ -269,9 +427,10 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
               重新关联
             </button>
             <button
-              v-tip="'从场景移除引用'"
+              v-tip="'移除引用'"
               type="button"
-              class="ref-del-btn"
+              class="ref-icon-btn is-del"
+              aria-label="移除引用"
               @click="emit('remove-shader-ref', refEntry.refId)"
             >
               <Icon name="close" :size="12" />
@@ -288,19 +447,6 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
                 emit('relink-shader-ref', refEntry.refId, $event);
                 relinkingRefId = null
               "
-            />
-          </div>
-
-          <div v-else-if="shaderProjectById.has(refEntry.projectId)" class="ref-card-bottom">
-            <span class="drag-hint">拖至大纲 / 视窗分配（Alt 单网格）</span>
-            <StudioSelect
-              class="ref-output-select"
-              :model-value="refEntry.output"
-              :options="outputModeOptions"
-              aria-label="输出目标选择"
-              align="right"
-              :menu-min-width="140"
-              @change="emit('set-ref-output', refEntry.refId, $event as SceneShaderOutputTarget)"
             />
           </div>
         </div>
@@ -391,6 +537,70 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
 
         <!-- 模型 Transform 与归一化 -->
         <template v-else-if="selectedModel">
+          <div v-if="selectedModelClips.length > 0" class="prop-block anim-inspector-card">
+            <div class="anim-card-head">
+              <label class="prop-label">内置动画</label>
+              <span class="anim-count-tag">{{ selectedModelClips.length }} 段</span>
+            </div>
+            <StudioSelect
+              :model-value="String(selectedModelAnimState.clipIndex)"
+              :options="selectedModelClipOptions"
+              :searchable="selectedModelClips.length > 8"
+              search-placeholder="搜索动画片段…"
+              aria-label="选择模型动画片段"
+              @change="onModelClipChange"
+            />
+            <div class="anim-controls-row">
+              <button
+                type="button"
+                class="anim-ctrl-btn is-play"
+                :class="{ 'is-active': selectedModelAnimState.clipIndex >= 0 && selectedModelAnimState.playing }"
+                @click="onToggleSelectedModelPlay"
+              >
+                <Icon
+                  :name="selectedModelAnimState.clipIndex >= 0 && selectedModelAnimState.playing ? 'pause' : 'play'"
+                  :size="11"
+                />
+                <span>
+                  {{ selectedModelAnimState.clipIndex >= 0 && selectedModelAnimState.playing ? '暂停' : '播放' }}
+                </span>
+              </button>
+              <button
+                v-tip="'回到首帧'"
+                type="button"
+                class="anim-ctrl-icon"
+                :disabled="selectedModelAnimState.clipIndex < 0"
+                aria-label="回到首帧"
+                @click="emit('restart-model-animation', selectedModel.id)"
+              >
+                <Icon name="rewind" :size="11.5" />
+              </button>
+              <button
+                v-tip="selectedModelAnimState.loop ? '循环播放' : '单次播放'"
+                type="button"
+                class="anim-ctrl-btn"
+                :class="{ 'is-active': selectedModelAnimState.loop }"
+                :disabled="selectedModelAnimState.clipIndex < 0"
+                @click="emit('update-model-animation', selectedModel.id, { loop: !selectedModelAnimState.loop })"
+              >
+                <Icon name="repeat" :size="11" />
+                <span>{{ selectedModelAnimState.loop ? '循环' : '单次' }}</span>
+              </button>
+              <StudioSelect
+                class="anim-speed-select"
+                size="xs"
+                mono
+                align="right"
+                :model-value="selectedModelSpeedValue"
+                :options="animSpeedOptions"
+                :disabled="selectedModelAnimState.clipIndex < 0"
+                aria-label="动画倍速"
+                :menu-min-width="74"
+                @change="onModelSpeedChange"
+              />
+            </div>
+          </div>
+
           <div class="prop-block">
             <label class="prop-label">位置 (Position)</label>
             <div class="vec3-inputs">
@@ -546,10 +756,10 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 10px;
+  padding: 6px 8px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
 }
 .refs-empty {
   margin: 0;
@@ -563,28 +773,37 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
 .ref-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: rgba(15, 22, 36, 0.85);
+  gap: 5px;
+  padding: 4px 6px 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 174, 214, 0.12);
+  background: rgba(15, 22, 36, 0.62);
   cursor: grab;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
 }
 .ref-card:hover {
   border-color: var(--border-strong);
+  background: rgba(20, 30, 48, 0.88);
+}
+.ref-card.is-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
 }
 .ref-card.is-missing {
   border-color: rgba(244, 63, 94, 0.45);
   background: rgba(65, 16, 28, 0.32);
 }
-.ref-card-top {
+.ref-card-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-height: 24px;
 }
 .ref-color-bar {
-  width: 4px;
-  height: 24px;
+  width: 3px;
+  height: 16px;
   border-radius: 999px;
   flex: none;
 }
@@ -593,10 +812,11 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 .ref-card-info strong {
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 560;
   color: var(--text-1);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -609,10 +829,6 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
   font-weight: 600;
   flex: none;
 }
-.ref-status-pill.is-ready {
-  background: rgba(46, 229, 157, 0.16);
-  color: #86efac;
-}
 .ref-status-pill.is-compiling {
   background: rgba(56, 232, 255, 0.16);
   color: #7eeeff;
@@ -622,30 +838,17 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
   background: rgba(244, 63, 94, 0.2);
   color: #fda4af;
 }
-.ref-status-pill.is-idle {
-  background: rgba(148, 174, 214, 0.12);
-  color: var(--text-3);
-}
-.ref-edit-btn,
-.ref-relink-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 23px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid var(--accent-border);
-  background: var(--accent-bg);
-  color: #dcf8ff;
-  font-size: 10.5px;
+.ref-output-select {
+  width: 54px;
   flex: none;
+  opacity: 0.72;
+  transition: opacity 0.12s ease;
 }
-.ref-relink-btn {
-  border-color: rgba(244, 63, 94, 0.5);
-  background: rgba(244, 63, 94, 0.16);
-  color: #ffe4e6;
+.ref-card:hover .ref-output-select,
+.ref-output-select:focus-within {
+  opacity: 1;
 }
-.ref-del-btn {
+.ref-icon-btn {
   width: 22px;
   height: 22px;
   display: grid;
@@ -654,22 +857,25 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
   color: var(--text-3);
   flex: none;
 }
-.ref-del-btn:hover {
+.ref-icon-btn.is-edit:hover {
+  color: #dcf8ff;
+  background: var(--accent-bg);
+}
+.ref-icon-btn.is-del:hover {
   color: #fca5a5;
   background: rgba(127, 29, 29, 0.3);
 }
-.ref-card-bottom {
-  display: flex;
+.ref-relink-btn {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.drag-hint {
-  font-size: 10px;
-  color: var(--text-3);
-}
-.ref-output-select {
-  width: 112px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.16);
+  color: #ffe4e6;
+  font-size: 10.5px;
+  flex: none;
 }
 .assign-body {
   flex: 1;
@@ -732,6 +938,76 @@ function onMeshOverrideModeChange(mode: 'inherit' | 'override' | 'clay'): void {
 }
 .effective-note strong {
   color: var(--text-1);
+}
+.anim-inspector-card {
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: rgba(15, 23, 38, 0.72);
+  border: 1px solid rgba(56, 232, 255, 0.18);
+  gap: 7px;
+}
+.anim-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.anim-count-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 232, 255, 0.12);
+  color: #a5f3fc;
+  font: 10px var(--mono);
+}
+.anim-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.anim-ctrl-btn {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  flex: none;
+}
+.anim-ctrl-btn.is-play {
+  flex: 1;
+  justify-content: center;
+}
+.anim-ctrl-btn:hover:enabled,
+.anim-ctrl-icon:hover:enabled {
+  background: var(--raised);
+  color: var(--text-1);
+}
+.anim-ctrl-btn:disabled,
+.anim-ctrl-icon:disabled {
+  opacity: 0.35;
+}
+.anim-ctrl-btn.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: #dff8ff;
+}
+.anim-ctrl-icon {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  flex: none;
+}
+.anim-speed-select {
+  width: 58px;
+  flex: none;
 }
 .vec3-inputs {
   display: grid;
