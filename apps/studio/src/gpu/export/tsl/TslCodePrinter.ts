@@ -7,6 +7,8 @@
 import {
   compileNativeIntrinsic,
   findBuiltinUniformDef,
+  isTexturePortType,
+  isTextureUniformType,
   normalizeVaryingOptions,
   resolveAttributeDef,
   sanitizeShaderIdent,
@@ -15,10 +17,13 @@ import {
   type LitSurfaceCommon,
   type MaterialDefinitions,
   type MaterialShadeSpec,
+  type PortType,
   type ShaderBuiltin,
   type ShaderOps,
-  type TextureSampleOptions,
+  type ShaderTextureType,
+  type TextureSampleRequest,
   type TextureSampleResult,
+  type TextureSizeResult,
   type VaryingInterpolation,
   type VaryingSampling,
 } from '../../../graph'
@@ -117,7 +122,7 @@ export interface TslPrintContext {
   readonly helperDecls: string[]
   readonly opDecls: string[]
   readonly uniformMap: Map<string, UniformDecl>
-  readonly textureParams: Set<string>
+  readonly textureParams: Map<string, ShaderTextureType>
   readonly flags: ShadeFeatureFlags
   readonly useNativePbrFastPath: boolean
   readonly nativeCapture: { spec: Extract<MaterialShadeSpec<string>, { model: 'standard' | 'physical' }> | null }
@@ -144,7 +149,7 @@ export function createTslPrintContext(
   const opDecls: string[] = []
   const uniformMap = new Map<string, UniformDecl>()
   const usedPropNames = new Set<string>(['seconds', 'envMapIntensity'])
-  const textureParams = new Set<string>()
+  const textureParams = new Map<string, ShaderTextureType>()
 
   const flags: ShadeFeatureFlags = {
     used: false,
@@ -343,8 +348,10 @@ export function createTslPrintContext(
     nextVertVar: () => `vv_${++vertVarSeq}`,
     createStagePrinter(stage, posOverrideExpr, isDerivativeProbe = false) {
       const statements: string[] = []
+      const textureHandleExprs = new Set<string>()
 
       const emitVar = (expr: string): string => {
+        if (!expr || textureHandleExprs.has(expr)) return expr
         const name = stage === 'vertex' ? `vv_${++vertVarSeq}` : `v_${++fragVarSeq}`
         statements.push(`  const ${name} = (${expr}).toVar()`)
         return name
@@ -357,7 +364,8 @@ export function createTslPrintContext(
         return family === 'bool' ? 'bool(false)' : `${SCALAR_CTOR_NAME[family]}(0)`
       }
 
-      const zeroValue = (type: MathType): string => {
+      const zeroValue = (type: PortType): string => {
+        if (isTexturePortType(type)) return ''
         const m = matrixSize(type)
         if (m) {
           const mName = `mat${m}`
@@ -370,8 +378,8 @@ export function createTslPrintContext(
         return `${ctor}(${zeroScalar(laneType(type))})`
       }
 
-      const castValue = (value: string, from: MathType, to: MathType): string => {
-        if (from === to) return value
+      const castValue = (value: string, from: PortType, to: PortType): string => {
+        if (from === to || isTexturePortType(from) || isTexturePortType(to)) return value
         const fw = laneCount(from)
         const tw = laneCount(to)
         const fs = laneType(from)
@@ -454,30 +462,212 @@ export function createTslPrintContext(
         }
       }
 
-      const sampleTexCode = (
-        assetId: string,
-        uvExpr: string,
-        options: TextureSampleOptions,
-      ): TextureSampleResult<string> => {
-        tslImports.add('texture')
+      const sampleTexExprCode = (req: TextureSampleRequest<string>): TextureSampleResult<string> => {
+        const texExpr = req.texture
+        if (!texExpr) {
+          tslImports.add('vec3')
+          tslImports.add('float')
+          return { color: 'vec3(0.5, 0.5, 0.5)', alpha: 'float(1.0)' }
+        }
         tslImports.add('split')
-        const texKey = sanitizeIdent(assetId.replace(':', '_'))
-        textureParams.add(texKey)
-        if (!options.triplanar) {
-          const v = emitVar(`textures.${texKey} ? texture(textures.${texKey}, ${uvExpr}) : vec4(0.5, 0.5, 0.5, 1.0)`)
-          tslImports.add('vec4')
+        tslImports.add('vec4')
+        const finish = (expr: string): TextureSampleResult<string> => {
+          const v = emitVar(`${texExpr} ? ${expr} : vec4(0.5, 0.5, 0.5, 1.0)`)
           return { color: `split(${v}, 'xyz')`, alpha: `split(${v}, 'w')` }
         }
-        tslImports.add('positionWorld')
-        tslImports.add('normalWorld')
-        tslImports.add('abs')
-        tslImports.add('pow')
-        tslImports.add('vec4')
-        const wVar = emitVar('pow(abs(normalWorld).max(0.0001), vec3(4.0))')
-        const sumVar = emitVar(`${wVar}.x.add(${wVar}.y).add(${wVar}.z).max(0.0001)`)
-        const triExpr = `textures.${texKey} ? texture(textures.${texKey}, positionWorld.zy.mul(0.5).add(0.5)).mul(${wVar}.x.div(${sumVar})).add(texture(textures.${texKey}, positionWorld.xz.mul(0.5).add(0.5)).mul(${wVar}.y.div(${sumVar}))).add(texture(textures.${texKey}, positionWorld.xy.mul(0.5).add(0.5)).mul(${wVar}.z.div(${sumVar}))) : vec4(0.5, 0.5, 0.5, 1.0)`
-        const v = emitVar(triExpr)
-        return { color: `split(${v}, 'xyz')`, alpha: `split(${v}, 'w')` }
+
+        const { textureType, mode } = req
+
+        if (textureType === 'textureCube') {
+          tslImports.add('cubeTexture')
+          let dirExpr = req.coord
+          if (!dirExpr) {
+            tslImports.add('reflect')
+            tslImports.add('positionWorld')
+            tslImports.add('cameraPosition')
+            tslImports.add('normalWorld')
+            dirExpr = 'reflect(positionWorld.sub(cameraPosition).normalize(), normalWorld.normalize())'
+          }
+          if (mode === 'level') {
+            tslImports.add('max')
+            return finish(`cubeTexture(${texExpr}, ${dirExpr}, max(float(0), ${req.lod ?? 'float(0)'}))`)
+          }
+          if (mode === 'bias') {
+            if (stage !== 'fragment') return finish(`cubeTexture(${texExpr}, ${dirExpr}, float(0))`)
+            return finish(`cubeTexture(${texExpr}, ${dirExpr}).bias(${req.bias ?? 'float(0)'})`)
+          }
+          return finish(`cubeTexture(${texExpr}, ${dirExpr})`)
+        }
+
+        if (textureType === 'texture3d') {
+          let uvwExpr = req.coord
+          if (!uvwExpr) {
+            tslImports.add('positionLocal')
+            uvwExpr = 'positionLocal.mul(0.5).add(0.5)'
+          }
+          if (mode === 'level') {
+            tslImports.add('texture3DLevel')
+            tslImports.add('max')
+            return finish(`texture3DLevel(${texExpr}, ${uvwExpr}, max(float(0), ${req.lod ?? 'float(0)'}))`)
+          }
+          if (mode === 'bias') {
+            if (stage !== 'fragment') {
+              tslImports.add('texture3DLevel')
+              return finish(`texture3DLevel(${texExpr}, ${uvwExpr}, float(0))`)
+            }
+            tslImports.add('texture3D')
+            return finish(`texture3D(${texExpr}, ${uvwExpr}).bias(${req.bias ?? 'float(0)'})`)
+          }
+          if (mode === 'load') {
+            tslImports.add('texture3DLoad')
+            tslImports.add('int')
+            tslImports.add('max')
+            tslImports.add('floor')
+            const lodInt = `int(max(float(0), floor(${req.lod ?? 'float(0)'})))`
+            let texelExpr = req.texel
+            if (!texelExpr) {
+              tslImports.add('ivec3')
+              tslImports.add('vec3')
+              texelExpr = `ivec3(floor((${uvwExpr}).mul(vec3(32, 32, 32))))`
+            }
+            return finish(`texture3DLoad(${texExpr}, ${texelExpr}, ${lodInt})`)
+          }
+          tslImports.add('texture3D')
+          return finish(`texture3D(${texExpr}, ${uvwExpr})`)
+        }
+
+        const isArray = textureType === 'texture2dArray'
+        const layerSuffix = isArray ? `.depth(int(${req.layer ?? '0'}))` : ''
+        if (isArray) tslImports.add('int')
+        const uvExpr = req.coord ?? 'uv()'
+
+        if (mode === 'triplanar') {
+          tslImports.add('texture')
+          tslImports.add('positionWorld')
+          tslImports.add('normalWorld')
+          tslImports.add('abs')
+          tslImports.add('pow')
+          const wVar = emitVar('pow(abs(normalWorld).max(0.0001), vec3(4.0))')
+          const sumVar = emitVar(`${wVar}.x.add(${wVar}.y).add(${wVar}.z).max(0.0001)`)
+          return finish(
+            `texture(${texExpr}, positionWorld.zy.mul(0.5).add(0.5))${layerSuffix}.mul(${wVar}.x.div(${sumVar})).add(texture(${texExpr}, positionWorld.xz.mul(0.5).add(0.5))${layerSuffix}.mul(${wVar}.y.div(${sumVar}))).add(texture(${texExpr}, positionWorld.xy.mul(0.5).add(0.5))${layerSuffix}.mul(${wVar}.z.div(${sumVar})))`,
+          )
+        }
+
+        if (mode === 'level') {
+          tslImports.add('max')
+          const lodExpr = `max(float(0), ${req.lod ?? 'float(0)'})`
+          if (isArray) {
+            tslImports.add('texture')
+            return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}.level(${lodExpr})`)
+          }
+          tslImports.add('textureLevel')
+          return finish(`textureLevel(${texExpr}, ${uvExpr}, ${lodExpr})`)
+        }
+
+        if (mode === 'bias') {
+          tslImports.add('texture')
+          if (stage !== 'fragment') {
+            return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}.level(float(0))`)
+          }
+          return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}.bias(${req.bias ?? 'float(0)'})`)
+        }
+
+        if (mode === 'grad') {
+          tslImports.add('texture')
+          if (stage !== 'fragment') {
+            return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}.level(float(0))`)
+          }
+          let ddxExpr = req.ddx
+          let ddyExpr = req.ddy
+          if (!ddxExpr || !ddyExpr) {
+            flags.hasFineDerivFloat = true
+            tslImports.add('vec2')
+            ddxExpr ??= `vec2(dpdxFineFloat(split(${uvExpr}, 'x')), dpdxFineFloat(split(${uvExpr}, 'y')))`
+            ddyExpr ??= `vec2(dpdyFineFloat(split(${uvExpr}, 'x')), dpdyFineFloat(split(${uvExpr}, 'y')))`
+          }
+          return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}.grad(${ddxExpr}, ${ddyExpr})`)
+        }
+
+        if (mode === 'load') {
+          tslImports.add('textureLoad')
+          tslImports.add('int')
+          tslImports.add('max')
+          tslImports.add('floor')
+          const lodInt = `int(max(float(0), floor(${req.lod ?? 'float(0)'})))`
+          let texelExpr = req.texel
+          if (!texelExpr) {
+            tslImports.add('texture')
+            tslImports.add('textureSize')
+            tslImports.add('ivec2')
+            tslImports.add('vec2')
+            tslImports.add('clamp')
+            const dimVar = emitVar(`vec2(textureSize(texture(${texExpr}), ${lodInt}))`)
+            texelExpr = `ivec2(clamp(floor((${uvExpr}).mul(${dimVar})), vec2(0), ${dimVar}.sub(vec2(1))))`
+          }
+          return finish(`textureLoad(${texExpr}, ${texelExpr}, ${lodInt})${layerSuffix}`)
+        }
+
+        if (mode === 'bicubic' && !isArray) {
+          tslImports.add('texture')
+          tslImports.add('textureBicubicLevel')
+          tslImports.add('max')
+          return finish(`textureBicubicLevel(texture(${texExpr}, ${uvExpr}), max(float(0), ${req.lod ?? 'float(0)'}))`)
+        }
+
+        tslImports.add('texture')
+        return finish(`texture(${texExpr}, ${uvExpr})${layerSuffix}`)
+      }
+
+      const textureSizeExprCode = (
+        texExpr: string,
+        textureType: ShaderTextureType,
+        lodExpr: string,
+      ): TextureSizeResult<string> => {
+        if (!texExpr) {
+          tslImports.add('uint')
+          if (textureType === 'texture3d') {
+            tslImports.add('uvec3')
+            return { size: 'uvec3(1, 1, 1)', width: 'uint(1)', height: 'uint(1)', depth: 'uint(1)' }
+          }
+          tslImports.add('uvec2')
+          if (textureType === 'texture2dArray') {
+            return { size: 'uvec2(1, 1)', width: 'uint(1)', height: 'uint(1)', layers: 'uint(1)' }
+          }
+          return { size: 'uvec2(1, 1)', width: 'uint(1)', height: 'uint(1)' }
+        }
+
+        if (textureType === 'texture3d') {
+          tslImports.add('uvec3')
+          tslImports.add('split')
+          const v = emitVar(
+            `${texExpr} ? uvec3(${texExpr}.image?.width ?? 1, ${texExpr}.image?.height ?? 1, ${texExpr}.image?.depth ?? 1) : uvec3(1, 1, 1)`,
+          )
+          return {
+            size: v,
+            width: `split(${v}, 'x')`,
+            height: `split(${v}, 'y')`,
+            depth: `split(${v}, 'z')`,
+          }
+        }
+
+        tslImports.add('textureSize')
+        tslImports.add('int')
+        tslImports.add('uvec2')
+        tslImports.add('split')
+        const baseCtor = textureType === 'textureCube' ? 'cubeTexture' : 'texture'
+        tslImports.add(baseCtor)
+        const v = emitVar(`${texExpr} ? textureSize(${baseCtor}(${texExpr}), int(${lodExpr})) : uvec2(1, 1)`)
+        if (textureType === 'texture2dArray') {
+          tslImports.add('uint')
+          return {
+            size: v,
+            width: `split(${v}, 'x')`,
+            height: `split(${v}, 'y')`,
+            layers: `uint(${texExpr}?.image?.depth ?? 1)`,
+          }
+        }
+        return { size: v, width: `split(${v}, 'x')`, height: `split(${v}, 'y')` }
       }
 
       const shadeMaterialCode = (spec: MaterialShadeSpec<string>): string => {
@@ -623,7 +813,7 @@ export function createTslPrintContext(
             return builtin.name
           }
           const def = materialDefs?.uniforms?.find(u => u.id === refId)
-          if (!def || def.type !== type) return zeroValue(type)
+          if (!def || isTextureUniformType(def.type) || def.type !== type) return zeroValue(type)
           return acquireMaterialUniform(def.id, def.name, type, uniformValueToLanes(def.value, type))
         },
         varying: (value, type, rawName, interpolation: VaryingInterpolation, sampling: VaryingSampling) => {
@@ -677,7 +867,17 @@ export function createTslPrintContext(
           flags.hasFineDerivFloat = true
           return `dpdyFineFloat(${asExpr(v)})`
         },
-        sampleTexture: sampleTexCode,
+        textureUniform: (refId, type) => {
+          const def = materialDefs?.uniforms?.find(u => u.id === refId && u.type === type)
+          if (!def) return ''
+          const texKey = sanitizeIdent((def.name || refId || 'uTexture').replace(':', '_'))
+          textureParams.set(texKey, type)
+          const expr = `textures.${texKey}`
+          textureHandleExprs.add(expr)
+          return expr
+        },
+        sampleTexture: sampleTexExprCode,
+        textureSize: textureSizeExprCode,
         parallaxUV: (uvExpr, hExpr, dExpr) => {
           if (stage !== 'fragment') return uvExpr
           tslImports.add('parallaxDirection')

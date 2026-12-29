@@ -4,11 +4,27 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import {
+  DEFAULT_TEXTURE_COLOR_SPACE,
+  DEFAULT_TEXTURE_FILTER,
+  DEFAULT_TEXTURE_UNIFORM_ASSET,
+  DEFAULT_TEXTURE_WRAP,
+  defaultTextureAssetFor,
+  defaultTextureColorSpaceFor,
+  isTextureUniformType,
+  type MaterialUniformDef,
+  type MaterialUniformValue,
+  type TextureColorSpace,
+  type TextureFilterMode,
+  type TextureWrapMode,
+} from '../../graph'
+import {
   createDefaultSceneCamera,
   createEmptySceneDocument,
   DEFAULT_MODEL_ANIMATION_STATE,
   meshOverrideKey,
   parseModelBlob,
+  putAssetBlob,
+  putAssetDataUrl,
   resolveModelAnimationState,
   SCENE_REF_COLOR_PRESETS,
   SceneRenderer,
@@ -22,6 +38,8 @@ import {
   type SceneShaderOutputTarget,
   type SceneShaderRef,
   type SceneTransform,
+  type SceneUniformOverride,
+  type TextureAssetRecord,
   type ToneMappingMode,
 } from '../../gpu'
 import { putModelBlob } from '../../gpu/assets/ModelBlobStore'
@@ -31,6 +49,7 @@ import {
   serializeDocumentCompact,
   type DocumentState,
 } from '../document/DocumentCodec'
+import { MAX_DOCUMENT_ASSETS } from '../document/DocumentLimits'
 import {
   generateProjectId,
   getProjectRecord,
@@ -371,6 +390,31 @@ export function useSceneEditor({
     }
   }
 
+  function collectSceneReferencedAssetIds(doc: SceneDocument): Set<string> {
+    const used = new Set<string>()
+    for (const refEntry of doc.shaderRefs) {
+      for (const ov of Object.values(refEntry.uniformOverrides ?? {})) {
+        if (typeof ov.value === 'string' && ov.value.startsWith('asset:')) used.add(ov.value)
+      }
+    }
+    for (const slotMap of Object.values(doc.slotUniformOverrides ?? {})) {
+      for (const ov of Object.values(slotMap ?? {})) {
+        if (typeof ov.value === 'string' && ov.value.startsWith('asset:')) used.add(ov.value)
+      }
+    }
+    return used
+  }
+
+  function pruneUnusedSceneAssets(): void {
+    const assets = sceneDoc.value.assets
+    if (!assets) return
+    const used = collectSceneReferencedAssetIds(sceneDoc.value)
+    for (const id of Object.keys(assets)) {
+      if (!used.has(id)) delete assets[id]
+    }
+    if (Object.keys(assets).length === 0) delete sceneDoc.value.assets
+  }
+
   function removeModel(modelId: string): void {
     const idx = sceneDoc.value.models.findIndex(m => m.id === modelId)
     if (idx < 0) return
@@ -383,6 +427,15 @@ export function useSceneEditor({
     for (const key of Object.keys(sceneDoc.value.meshOverrides)) {
       if (key.startsWith(prefix)) delete sceneDoc.value.meshOverrides[key]
     }
+    if (sceneDoc.value.slotUniformOverrides) {
+      for (const key of Object.keys(sceneDoc.value.slotUniformOverrides)) {
+        if (key.startsWith(prefix)) delete sceneDoc.value.slotUniformOverrides[key]
+      }
+      if (Object.keys(sceneDoc.value.slotUniformOverrides).length === 0) {
+        delete sceneDoc.value.slotUniformOverrides
+      }
+    }
+    pruneUnusedSceneAssets()
     if (selection.value?.modelId === modelId) selection.value = null
   }
 
@@ -501,11 +554,20 @@ export function useSceneEditor({
     remember()
     sceneDoc.value.shaderRefs.splice(idx, 1)
     for (const [k, v] of Object.entries(sceneDoc.value.slotAssignments)) {
-      if (v === refId) delete sceneDoc.value.slotAssignments[k]
+      if (v === refId) {
+        delete sceneDoc.value.slotAssignments[k]
+        if (sceneDoc.value.slotUniformOverrides?.[k]) {
+          delete sceneDoc.value.slotUniformOverrides[k]
+        }
+      }
+    }
+    if (sceneDoc.value.slotUniformOverrides && Object.keys(sceneDoc.value.slotUniformOverrides).length === 0) {
+      delete sceneDoc.value.slotUniformOverrides
     }
     for (const [k, v] of Object.entries(sceneDoc.value.meshOverrides)) {
       if (v === refId) delete sceneDoc.value.meshOverrides[k]
     }
+    pruneUnusedSceneAssets()
   }
 
   function relinkShaderRef(refId: string, nextProjectId: string): void {
@@ -513,6 +575,16 @@ export function useSceneEditor({
     if (!target || target.projectId === nextProjectId) return
     remember()
     target.projectId = nextProjectId
+    delete target.uniformOverrides
+    if (sceneDoc.value.slotUniformOverrides) {
+      for (const [k, v] of Object.entries(sceneDoc.value.slotAssignments)) {
+        if (v === refId) delete sceneDoc.value.slotUniformOverrides[k]
+      }
+      if (Object.keys(sceneDoc.value.slotUniformOverrides).length === 0) {
+        delete sceneDoc.value.slotUniformOverrides
+      }
+    }
+    pruneUnusedSceneAssets()
   }
 
   function setShaderRefOutput(refId: string, output: SceneShaderOutputTarget): void {
@@ -522,7 +594,7 @@ export function useSceneEditor({
     target.output = output
   }
 
-  /** 为指定模型的某个材质槽分配着色器（传 `''` 或 `'clay'` 清除分配回退灰模）。 */
+  /** 为指定模型的某个材质槽分配着色器（传 `''` 或 `'clay'` 清除分配回退灰模，同时清理旧着色器的槽位 Uniform 覆盖）。 */
   function assignSlotShader(modelId: string, slotKey: string, refId: string): void {
     const key = slotAssignmentKey(modelId, slotKey)
     const clean = !refId || refId === 'clay' ? '' : refId
@@ -530,6 +602,217 @@ export function useSceneEditor({
     remember()
     if (clean) sceneDoc.value.slotAssignments[key] = clean
     else delete sceneDoc.value.slotAssignments[key]
+    if (sceneDoc.value.slotUniformOverrides?.[key]) {
+      delete sceneDoc.value.slotUniformOverrides[key]
+      if (Object.keys(sceneDoc.value.slotUniformOverrides).length === 0) {
+        delete sceneDoc.value.slotUniformOverrides
+      }
+      pruneUnusedSceneAssets()
+    }
+  }
+
+  /** 在场景中为某个引用着色器设置或更新一条 Uniform 覆盖。 */
+  function setShaderRefUniformOverride(
+    refId: string,
+    uniformId: string,
+    patch: {
+      value?: MaterialUniformValue
+      colorSpace?: TextureColorSpace
+      wrap?: TextureWrapMode
+      filter?: TextureFilterMode
+    },
+    txKey?: string,
+  ): void {
+    const refEntry = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!refEntry) return
+    const baseDef: MaterialUniformDef | undefined = renderer.shaderUniformDefs.value[refId]?.find(
+      u => u.id === uniformId,
+    )
+    const prev = refEntry.uniformOverrides?.[uniformId]
+    const baseTexType = baseDef && isTextureUniformType(baseDef.type) ? baseDef.type : null
+    const nextValue =
+      patch.value !== undefined
+        ? Array.isArray(patch.value)
+          ? [...patch.value]
+          : patch.value
+        : prev
+          ? Array.isArray(prev.value)
+            ? [...prev.value]
+            : prev.value
+          : baseDef
+            ? Array.isArray(baseDef.value)
+              ? [...baseDef.value]
+              : baseDef.value
+            : baseTexType
+              ? defaultTextureAssetFor(baseTexType)
+              : DEFAULT_TEXTURE_UNIFORM_ASSET
+    const isTex =
+      baseTexType !== null ||
+      patch.colorSpace !== undefined ||
+      prev?.colorSpace !== undefined ||
+      patch.wrap !== undefined ||
+      prev?.wrap !== undefined ||
+      patch.filter !== undefined ||
+      prev?.filter !== undefined
+    const nextEntry: SceneUniformOverride = {
+      value: nextValue,
+      ...(isTex
+        ? {
+            colorSpace:
+              patch.colorSpace ??
+              prev?.colorSpace ??
+              baseDef?.colorSpace ??
+              (baseTexType ? defaultTextureColorSpaceFor(baseTexType) : DEFAULT_TEXTURE_COLOR_SPACE),
+            wrap: patch.wrap ?? prev?.wrap ?? baseDef?.wrap ?? DEFAULT_TEXTURE_WRAP,
+            filter: patch.filter ?? prev?.filter ?? baseDef?.filter ?? DEFAULT_TEXTURE_FILTER,
+          }
+        : {}),
+    }
+    remember(txKey)
+    refEntry.uniformOverrides ??= {}
+    refEntry.uniformOverrides[uniformId] = nextEntry
+    pruneUnusedSceneAssets()
+  }
+
+  function resetShaderRefUniformOverride(refId: string, uniformId: string): void {
+    const refEntry = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!refEntry?.uniformOverrides || !Object.hasOwn(refEntry.uniformOverrides, uniformId)) return
+    remember()
+    delete refEntry.uniformOverrides[uniformId]
+    if (Object.keys(refEntry.uniformOverrides).length === 0) delete refEntry.uniformOverrides
+    pruneUnusedSceneAssets()
+  }
+
+  function resetAllShaderRefUniformOverrides(refId: string): void {
+    const refEntry = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    if (!refEntry?.uniformOverrides || Object.keys(refEntry.uniformOverrides).length === 0) return
+    remember()
+    delete refEntry.uniformOverrides
+    pruneUnusedSceneAssets()
+  }
+
+  /** 在场景中为指定材质槽设置或更新一条 Uniform 覆盖（覆盖该槽所分配着色器的默认与引用级值）。 */
+  function setSlotUniformOverride(
+    modelId: string,
+    slotKey: string,
+    uniformId: string,
+    patch: {
+      value?: MaterialUniformValue
+      colorSpace?: TextureColorSpace
+      wrap?: TextureWrapMode
+      filter?: TextureFilterMode
+    },
+    txKey?: string,
+  ): void {
+    const sKey = slotAssignmentKey(modelId, slotKey)
+    const refId = sceneDoc.value.slotAssignments[sKey]
+    if (!refId) return
+    const refEntry = sceneDoc.value.shaderRefs.find(r => r.refId === refId)
+    const baseDef = renderer.shaderUniformDefs.value[refId]?.find(u => u.id === uniformId)
+    const baseTexType = baseDef && isTextureUniformType(baseDef.type) ? baseDef.type : null
+    const inherited = refEntry?.uniformOverrides?.[uniformId]
+    const prev = sceneDoc.value.slotUniformOverrides?.[sKey]?.[uniformId]
+    const fallbackVal =
+      inherited !== undefined
+        ? inherited.value
+        : baseDef !== undefined
+          ? baseDef.value
+          : baseTexType
+            ? defaultTextureAssetFor(baseTexType)
+            : DEFAULT_TEXTURE_UNIFORM_ASSET
+    const rawVal = patch.value !== undefined ? patch.value : prev !== undefined ? prev.value : fallbackVal
+    const nextValue = Array.isArray(rawVal) ? [...rawVal] : rawVal
+
+    const isTex =
+      baseTexType !== null ||
+      patch.colorSpace !== undefined ||
+      patch.wrap !== undefined ||
+      patch.filter !== undefined ||
+      prev?.colorSpace !== undefined ||
+      prev?.wrap !== undefined ||
+      prev?.filter !== undefined
+    const nextEntry: SceneUniformOverride = {
+      value: nextValue,
+      ...(isTex
+        ? {
+            colorSpace:
+              patch.colorSpace ??
+              prev?.colorSpace ??
+              inherited?.colorSpace ??
+              baseDef?.colorSpace ??
+              (baseTexType ? defaultTextureColorSpaceFor(baseTexType) : DEFAULT_TEXTURE_COLOR_SPACE),
+            wrap: patch.wrap ?? prev?.wrap ?? inherited?.wrap ?? baseDef?.wrap ?? DEFAULT_TEXTURE_WRAP,
+            filter: patch.filter ?? prev?.filter ?? inherited?.filter ?? baseDef?.filter ?? DEFAULT_TEXTURE_FILTER,
+          }
+        : {}),
+    }
+
+    remember(txKey)
+    sceneDoc.value.slotUniformOverrides ??= {}
+    sceneDoc.value.slotUniformOverrides[sKey] ??= {}
+    sceneDoc.value.slotUniformOverrides[sKey][uniformId] = nextEntry
+    pruneUnusedSceneAssets()
+  }
+
+  function resetSlotUniformOverride(modelId: string, slotKey: string, uniformId: string): void {
+    const sKey = slotAssignmentKey(modelId, slotKey)
+    const map = sceneDoc.value.slotUniformOverrides?.[sKey]
+    if (!map || !Object.hasOwn(map, uniformId)) return
+    remember()
+    delete map[uniformId]
+    if (Object.keys(map).length === 0) delete sceneDoc.value.slotUniformOverrides![sKey]
+    if (Object.keys(sceneDoc.value.slotUniformOverrides!).length === 0) {
+      delete sceneDoc.value.slotUniformOverrides
+    }
+    pruneUnusedSceneAssets()
+  }
+
+  function resetAllSlotUniformOverrides(modelId: string, slotKey: string): void {
+    const sKey = slotAssignmentKey(modelId, slotKey)
+    if (!sceneDoc.value.slotUniformOverrides?.[sKey]) return
+    remember()
+    delete sceneDoc.value.slotUniformOverrides[sKey]
+    if (Object.keys(sceneDoc.value.slotUniformOverrides).length === 0) {
+      delete sceneDoc.value.slotUniformOverrides
+    }
+    pruneUnusedSceneAssets()
+  }
+
+  /** 在场景检查器中为着色器引用或材质槽的二维贴图 Uniform 覆盖上传本地图片资产。 */
+  function uploadSceneUniformAsset(
+    target:
+      | { readonly scope: 'ref'; readonly refId: string; readonly uniformId: string }
+      | { readonly scope: 'slot'; readonly modelId: string; readonly slotKey: string; readonly uniformId: string },
+    record: TextureAssetRecord,
+  ): void {
+    const existingCount = Object.keys(sceneDoc.value.assets ?? {}).length
+    if (existingCount >= MAX_DOCUMENT_ASSETS) {
+      notify(`无法导入贴图：当前场景贴图覆盖资产已达上限（${MAX_DOCUMENT_ASSETS} 张）`)
+      return
+    }
+    const suffix = globalThis.crypto?.randomUUID?.()?.slice(0, 8) ?? Math.random().toString(36).slice(2, 10)
+    const assetId = `asset:${suffix}`
+    if (record.blob) {
+      void putAssetBlob(assetId, record.blob)
+    } else if (record.dataUrl) {
+      void putAssetDataUrl(assetId, record.dataUrl)
+    }
+    const tx = `upload:${assetId}`
+    remember(tx)
+    sceneDoc.value.assets ??= {}
+    sceneDoc.value.assets[assetId] = {
+      name: record.name,
+      ...(record.width !== undefined ? { width: record.width } : {}),
+      ...(record.height !== undefined ? { height: record.height } : {}),
+      ...(record.layers !== undefined ? { layers: record.layers } : {}),
+    }
+    if (target.scope === 'ref') {
+      setShaderRefUniformOverride(target.refId, target.uniformId, { value: assetId }, tx)
+    } else {
+      setSlotUniformOverride(target.modelId, target.slotKey, target.uniformId, { value: assetId }, tx)
+    }
+    endTransaction()
+    notify(`已导入场景覆盖贴图「${record.name}」`)
   }
 
   /** 为单个网格设置覆盖策略：`''`（跟随材质槽）、`'clay'`（强制灰模）或某个 `refId`。 */
@@ -691,6 +974,13 @@ export function useSceneEditor({
     setShaderRefOutput,
     assignSlotShader,
     setMeshOverride,
+    setShaderRefUniformOverride,
+    resetShaderRefUniformOverride,
+    resetAllShaderRefUniformOverrides,
+    setSlotUniformOverride,
+    resetSlotUniformOverride,
+    resetAllSlotUniformOverrides,
+    uploadSceneUniformAsset,
     updateCameraState,
     resetCamera,
     frameSelection,

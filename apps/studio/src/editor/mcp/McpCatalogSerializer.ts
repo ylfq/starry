@@ -20,20 +20,20 @@ import {
   resolveOutputPortDescription,
 } from '../../adapters/PortDescriptions'
 import { wgslSolver } from '../../adapters/wgslTypeDomain'
-import { BUILTIN_TEXTURE_ASSETS } from '../../gpu/types'
+import { ALL_BUILTIN_TEXTURE_ASSETS } from '../../gpu/types'
 import {
   aggregateIdFromKind,
   aggregateKindOf,
   BUILTIN_MATERIAL_ATTRIBUTES,
   BUILTIN_MATERIAL_UNIFORMS,
+  defaultTextureColorSpaceFor,
   definitionOf,
-  findBuiltinAttributeDef,
-  findBuiltinUniformDef,
   formatSignature,
   inputsOf,
   isAggregateKind,
   isBuiltinAllowedInAggregate,
   isKind,
+  isTextureUniformType,
   makeNode,
   NODE_CATEGORIES,
   nodeEn,
@@ -42,6 +42,7 @@ import {
   nodeSubtitle,
   outputsOf,
   paramsOf,
+  portTypeName,
   resolveGraphDetailed,
   signatureOf,
   type AggregateNodeDef,
@@ -52,6 +53,7 @@ import {
   type MaterialUniformDef,
   type NodeSignature,
   type Param,
+  type PortType,
 } from '../../graph'
 import { typeName } from '../../math'
 import { filterNodeCategoriesForMode } from '../library/NodeSearchIndex'
@@ -70,7 +72,7 @@ function serializePort(
   direction: 'in' | 'out',
   key: string,
   label: string,
-  type: GNode['kind'] extends never ? never : Parameters<typeof typeName>[0],
+  type: PortType,
   param: Param | undefined,
   boundName?: string,
 ): NodePortSpecInfo {
@@ -82,7 +84,7 @@ function serializePort(
     key,
     label,
     type,
-    wgslType: typeName(type),
+    wgslType: portTypeName(type),
     ...(description ? { description } : {}),
   }
 }
@@ -214,13 +216,13 @@ export function serializeNodeSpec(kind: string, signatureId?: string): NodeSpecR
       key: p.key,
       label: p.label,
       type: p.type,
-      wgslType: typeName(p.type),
+      wgslType: portTypeName(p.type),
     })),
     outputs: item.outputs.map(p => ({
       key: p.key ?? '',
       label: p.label,
       type: p.type,
-      wgslType: typeName(p.type),
+      wgslType: portTypeName(p.type),
     })),
   }))
 
@@ -269,9 +271,9 @@ export function serializeGraphNode(
   const refId = typeof resolvedNode.params.refId === 'string' ? resolvedNode.params.refId : ''
   const boundName =
     resolvedNode.kind === 'uniform'
-      ? (findBuiltinUniformDef(refId)?.name ?? uniformNames.get(refId))
+      ? uniformNames.get(refId)
       : resolvedNode.kind === 'attribute'
-        ? (findBuiltinAttributeDef(refId)?.name ?? attributeNames.get(refId))
+        ? attributeNames.get(refId)
         : undefined
   const paramByKey = new Map(paramsOf(resolvedNode).map(p => [p.key, p]))
 
@@ -366,8 +368,15 @@ export function serializeMaterialDefs(
       id: u.id,
       name: u.name,
       type: u.type,
-      wgslType: typeName(u.type),
+      wgslType: portTypeName(u.type),
       value: u.value,
+      ...(isTextureUniformType(u.type)
+        ? {
+            colorSpace: u.colorSpace ?? defaultTextureColorSpaceFor(u.type),
+            wrap: u.wrap ?? 'repeat',
+            filter: u.filter ?? 'linear',
+          }
+        : {}),
     })),
     builtinAttributes: BUILTIN_MATERIAL_ATTRIBUTES.map(a => ({
       id: a.id,
@@ -382,7 +391,7 @@ export function serializeMaterialDefs(
       type: a.type,
       wgslType: typeName(a.type),
     })),
-    builtinTextures: BUILTIN_TEXTURE_ASSETS.map(t => ({ id: t.id, label: t.label })),
+    builtinTextures: ALL_BUILTIN_TEXTURE_ASSETS.map(t => ({ id: t.id, label: t.label, kind: t.kind })),
   }
 }
 

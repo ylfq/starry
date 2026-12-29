@@ -23,7 +23,6 @@ import {
 } from './aggregates'
 import { resolveGraph } from './GraphInference'
 import type { Edge, GNode, Graph } from './GraphTypes'
-import { isAnimatedBuiltinUniformId } from './MaterialDefs'
 import {
   definitionOf,
   isKind,
@@ -99,14 +98,13 @@ export function affectedDescendants(index: GraphIndex, roots: Iterable<string>):
   return collectAffectedDescendants(index, roots)
 }
 
-/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含内置时钟 Uniform 与模拟预览时钟的 `aggregateInput`）。 */
+/** 基于已有邻接索引判断目标节点的上游子图是否依赖时间动画节点（含 `time` 纯输出节点与模拟预览时钟的 `aggregateInput`）。 */
 export function usesTimeFromIndex(index: GraphIndex, targetId: string): boolean {
   return hasMatchingAncestor(
     index,
     targetId,
     node =>
       Boolean(definitionOf(node.kind).animated) ||
-      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? ''))) ||
       (isAggregateInputKind(node.kind) && activeAggregateInputPreviewSource(node) === 'time'),
   )
 }

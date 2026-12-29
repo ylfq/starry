@@ -10,13 +10,16 @@ import {
   isMaterialShaderKind,
   isNoiseKind,
   isOutputKind,
+  isTextureUniformType,
   uniformValueToLanes,
   type AggregatePortDef,
   type GNode,
   type Graph,
+  type MaterialUniformDef,
+  type MaterialUniformType,
   type ParamValue,
 } from '../../graph'
-import { isScalarType, type MathType } from '../../math'
+import { isScalarType } from '../../math'
 import type { DocumentState } from '../document/DocumentCodec'
 
 /** 尝试添加节点的结果。 */
@@ -51,11 +54,17 @@ export function makeShortUid(prefix: string): string {
 }
 
 /** 锁定绑定型节点（`uniform` / `attribute` / `aggregateInput`）的输出签名并清理残留重载参数。 */
-export function applyLockedNodeSignature(node: GNode, targetType: MathType): void {
+export function applyLockedNodeSignature(node: GNode, targetType: MaterialUniformType): void {
   const primaryId = definitionOf(node.kind).defaultSignature.id
   if (targetType === primaryId) delete node.signature
   else node.signature = targetType
   delete node.overloadParams
+}
+
+/** 按目标材质级 Uniform 类型同步纯输出 `uniform` 节点的参数与输出签名（不含任何输入参数）。 */
+export function syncUniformNodeParams(node: GNode, targetType: MaterialUniformType, refId: string): void {
+  node.params = { refId }
+  applyLockedNodeSignature(node, targetType)
 }
 
 /** 将聚合输入端口默认值转换为外部实例节点对应的参数值格式。 */
@@ -73,12 +82,14 @@ export function sameParamValue(a: ParamValue | undefined, b: ParamValue): boolea
 }
 
 /**
- * 收集节点列表中全部被参数或重载参数引用的自定义贴图资产 ID（`asset:*`）。
- * 支持排除某个节点的指定当前参数键，供上传覆盖时准确判断旧资产是否会被回收。
+ * 收集节点列表与材质级 Uniform 列表中全部被引用的自定义贴图资产 ID（`asset:*`）。
+ * 支持排除某个节点的指定当前参数键或某个 Uniform 条目 ID，供上传覆盖时准确判断旧资产是否会被回收。
  */
 export function collectReferencedAssetIds(
   nodes: readonly GNode[],
   exclude?: { readonly nodeId: string; readonly activeParamKey: string; readonly activeSigId: string },
+  uniforms?: readonly MaterialUniformDef[],
+  excludeUniformId?: string,
 ): Set<string> {
   const referenced = new Set<string>()
   for (const n of nodes) {
@@ -101,14 +112,20 @@ export function collectReferencedAssetIds(
       }
     }
   }
+  for (const u of uniforms ?? []) {
+    if (excludeUniformId !== undefined && u.id === excludeUniformId) continue
+    if (isTextureUniformType(u.type) && typeof u.value === 'string' && u.value.startsWith('asset:')) {
+      referenced.add(u.value)
+    }
+  }
   return referenced
 }
 
-/** 清理文档 `assets` 字典中不再被任何着色器节点引用的孤立贴图条目。 */
+/** 清理文档 `assets` 字典中不再被任何着色器节点或材质级贴图 Uniform 引用的孤立贴图条目。 */
 export function pruneUnusedAssetsInDoc(doc: DocumentState): void {
   const assets = doc.assets
   if (!assets) return
-  const referenced = collectReferencedAssetIds(doc.graph.nodes)
+  const referenced = collectReferencedAssetIds(doc.graph.nodes, undefined, doc.uniforms)
   for (const key of Object.keys(assets)) {
     if (!referenced.has(key)) delete assets[key]
   }

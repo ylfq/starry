@@ -19,9 +19,8 @@ import {
   nodeSignature,
   nodeSubtitle,
   paramsOf,
-  resolveAttributeDef,
-  resolveUniformDef,
   visiblePhysicalSections,
+  visibleSampleTextureParamKeys,
   type Param,
 } from '../../graph'
 import { wgslSolver } from '../../adapters/wgslTypeDomain'
@@ -66,12 +65,14 @@ const isAnimatedNode = computed(() => {
   return false
 })
 
-/** 按 `param.section` 归组参数，并对 `physicalMaterial` 按激活物理层动态过滤分组。 */
+/** 按 `param.section` 归组参数，并对 `physicalMaterial` / `sampleTexture` 按当前模式动态过滤可见项。 */
 const paramSections = computed(() => {
   const node = current.value
   if (!node || node.kind === 'uniform' || node.kind === 'attribute' || isAggregateInputKind(node.kind)) return []
   const allowed =
     node.kind === 'physicalMaterial' ? visiblePhysicalSections(node, drivenInputs.value) : null
+  const allowedParamKeys =
+    node.kind === 'sampleTexture' ? visibleSampleTextureParamKeys(node, drivenInputs.value) : null
 
   const groups: { name: string; items: Param[] }[] = []
   const map = new Map<string, Param[]>()
@@ -80,6 +81,7 @@ const paramSections = computed(() => {
     if (isOutputKind(node.kind) && p.key === 'alphaCutoff' && node.params.alphaMode !== 'mask') {
       continue
     }
+    if (allowedParamKeys && !allowedParamKeys.has(p.key)) continue
     const sec = p.section ?? ''
     if (allowed && sec && !allowed.has(sec)) continue
     let list = map.get(sec)
@@ -158,9 +160,9 @@ const boundMaterialDef = computed(() => {
   const id = node && typeof node.params.refId === 'string' ? node.params.refId : ''
   if (!id || !node) return undefined
   return node.kind === 'uniform'
-    ? resolveUniformDef(id, editor.materialUniforms.value)
+    ? editor.materialUniforms.value.find(u => u.id === id)
     : node.kind === 'attribute'
-      ? resolveAttributeDef(id, editor.materialAttributes.value)
+      ? editor.materialAttributes.value.find(a => a.id === id)
       : undefined
 })
 
@@ -169,13 +171,11 @@ const materialRefSelectTip = computed(() => {
   const outType = activeSig.value?.output ?? (isUni ? 'scalar' : 'color')
   const def = boundMaterialDef.value
   return buildCustomPropertyTip({
-    label: isUni ? '选择 Uniform' : '选择 Attribute',
+    label: isUni ? '选择自定义输入' : '选择自定义几何属性',
     typeId: outType,
     description: def
-      ? def.builtin
-        ? `当前绑定内置${isUni ? ' Uniform' : '网格属性'}「${def.name}」：${def.description}`
-        : `当前绑定材质配置中的自定义${isUni ? ' Uniform' : '顶点属性'}「${def.name}」，输出类型自动推断`
-      : `下拉选择在「材质定义」中预先声明的${isUni ? ' Uniform 参数' : '网格顶点属性 Attribute'}，节点输出类型自动推断`,
+      ? `当前绑定材质定义中的${isUni ? '自定义输入' : '自定义几何属性'}「${def.name}」，输出类型自动推断`
+      : `下拉选择在「材质定义」中创建的${isUni ? '自定义输入' : '自定义几何属性'}，节点输出类型自动推断`,
   })
 })
 
@@ -208,6 +208,19 @@ function onMaterialDefChange(refId: string): void {
   if (!current.value) return
   editor.bindNodeMaterialDef(current.value.id, refId)
   editor.endTransaction()
+}
+
+function quickCreateAndBindMaterialDef(mode: 'uniform-scalar' | 'uniform-texture' | 'attribute'): void {
+  if (!current.value) return
+  const nodeId = current.value.id
+  const createdId =
+    mode === 'attribute'
+      ? editor.addMaterialAttribute()
+      : editor.addMaterialUniform(mode === 'uniform-texture' ? { type: 'texture2d' } : undefined)
+  if (createdId) {
+    editor.bindNodeMaterialDef(nodeId, createdId)
+    editor.endTransaction()
+  }
 }
 
 function onAggregateInputChange(portKey: string): void {
@@ -301,33 +314,58 @@ function onAggregateInputChange(portKey: string): void {
 
       <div v-if="isMaterialBoundNode" class="material-ref-box">
         <div class="param-title">
-          <strong>{{ current.kind === 'uniform' ? '绑定预定义 Uniform' : '绑定预定义 Attribute' }}</strong>
+          <strong>{{ current.kind === 'uniform' ? '绑定自定义输入' : '绑定自定义几何属性' }}</strong>
           <span class="readonly-hint">自动推断</span>
         </div>
 
         <div v-port-tip="materialRefSelectTip" class="signature-line material-ref-select">
-          <span>{{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
+          <span>{{ current.kind === 'uniform' ? '自定义输入' : '自定义属性' }}</span>
           <MaterialDefSelect
             class="signature-select-control"
             :kind="current.kind === 'uniform' ? 'uniform' : 'attribute'"
             :model-value="boundMaterialDef ? boundMaterialDef.id : ''"
             :custom-uniforms="editor.materialUniforms.value"
             :custom-attributes="editor.materialAttributes.value"
-            :aria-label="current.kind === 'uniform' ? '选择预定义 Uniform' : '选择预定义 Attribute'"
+            :aria-label="current.kind === 'uniform' ? '选择自定义输入' : '选择自定义几何属性'"
             @change="onMaterialDefChange"
           />
         </div>
 
-        <div v-if="boundMaterialDef && boundMaterialDef.builtin" class="builtin-desc-note">
-          <span class="builtin-tag">内置</span>
-          <span>{{ boundMaterialDef.description }}</span>
-        </div>
+        <div class="agg-anchor-btns">
+          <div v-if="current.kind === 'uniform'" class="quick-def-row">
+            <button
+              type="button"
+              class="quick-port-btn"
+              @click="quickCreateAndBindMaterialDef('uniform-scalar')"
+            >
+              <Icon name="plus" :size="12" />
+              <span>新建数值输入</span>
+            </button>
+            <button
+              type="button"
+              class="quick-port-btn"
+              @click="quickCreateAndBindMaterialDef('uniform-texture')"
+            >
+              <Icon name="imageTexture" :size="12" />
+              <span>新建贴图输入</span>
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="quick-port-btn"
+            @click="quickCreateAndBindMaterialDef('attribute')"
+          >
+            <Icon name="plus" :size="12" />
+            <span>快速新建自定义几何属性</span>
+          </button>
 
-        <button type="button" class="jump-material-defs" @click="shell.inspectorTab.value = 'material'">
-          <Icon name="layers" :size="13" />
-          <span>前往「材质定义」管理 {{ current.kind === 'uniform' ? 'Uniform' : 'Attribute' }}</span>
-          <Icon name="arrow-up-right" :size="13" />
-        </button>
+          <button type="button" class="jump-material-defs" @click="shell.inspectorTab.value = 'material'">
+            <Icon name="layers" :size="13" />
+            <span>前往「材质定义」管理{{ current.kind === 'uniform' ? '自定义输入' : '自定义几何属性' }}</span>
+            <Icon name="arrow-up-right" :size="13" />
+          </button>
+        </div>
       </div>
 
       <div v-if="isCurrentAggregateInstance" class="aggregate-action-box">
@@ -689,6 +727,11 @@ function onAggregateInputChange(portKey: string): void {
 .agg-anchor-btns {
   display: flex;
   flex-direction: column;
+  gap: 6px;
+}
+.quick-def-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
 .quick-port-btn {

@@ -6,9 +6,8 @@
  */
 
 import { cardHeightFromCounts, DEFAULT_LAYOUT_METRICS } from '@starry/node-canvas'
-import { wgslNodeWidth } from '../../adapters/wgslCanvasAdapter'
+import { wgslNodeInputRowCount, wgslNodeWidth } from '../../adapters/wgslCanvasAdapter'
 import {
-  inputsOf,
   isInputAnchorKind,
   isOutputAnchorKind,
   isPreviewEnabled,
@@ -48,10 +47,10 @@ interface LayoutBox {
   readonly topExtension: number
 }
 
-function measureNodeBox(node: GNode): LayoutBox {
+function measureNodeBox(node: GNode, connectedInputs?: ReadonlySet<string>): LayoutBox {
   const width = wgslNodeWidth(node.kind)
   const outCount = outputsOf(node).length
-  const inCount = inputsOf(node).length
+  const inCount = wgslNodeInputRowCount(node, connectedInputs)
   const cardHeight = cardHeightFromCounts(outCount, inCount, DEFAULT_LAYOUT_METRICS)
   const topExtension = isPreviewEnabled(node)
     ? DEFAULT_LAYOUT_METRICS.previewSize + DEFAULT_LAYOUT_METRICS.previewGap
@@ -80,9 +79,19 @@ export function computeGraphAutoLayout(graph: Graph, options: AutoLayoutOptions 
   const children = new Map<string, string[]>()
   const indegree = new Map<string, number>()
 
+  const connectedByNode = new Map<string, Set<string>>()
+  for (const edge of graph.edges) {
+    let set = connectedByNode.get(edge.to)
+    if (!set) {
+      set = new Set()
+      connectedByNode.set(edge.to, set)
+    }
+    set.add(edge.input)
+  }
+
   for (const node of graph.nodes) {
     nodeById.set(node.id, node)
-    boxById.set(node.id, measureNodeBox(node))
+    boxById.set(node.id, measureNodeBox(node, connectedByNode.get(node.id)))
     parents.set(node.id, [])
     children.set(node.id, [])
     indegree.set(node.id, 0)

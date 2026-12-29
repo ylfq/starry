@@ -10,6 +10,7 @@ import type { GNode } from './GraphTypes'
 
 /** 副标题解析可接受的最小节点结构（支持完整 `GNode` 或仅含 `kind` 的轻量引用）。 */
 export type NodeSubtitleTarget = Pick<GNode, 'kind'> & {
+  readonly signature?: GNode['signature'] | undefined
   readonly params?: GNode['params'] | undefined
 }
 
@@ -159,9 +160,23 @@ export const MATH_NODE_FORMULAS: Readonly<Record<string, string>> = Object.freez
   splitMatrix: 'matN → cols',
 })
 
+const SPACE_LABEL_EN: Readonly<Record<string, string>> = Object.freeze({
+  local: 'Local',
+  world: 'World',
+  view: 'View',
+})
+
+const TANGENT_DIR_SUBTITLE: Readonly<Record<string, string>> = Object.freeze({
+  tangentToWorld: 'Tan → World',
+  tangentToLocal: 'Tan → Local',
+  worldToTangent: 'World → Tan',
+  localToTangent: 'Local → Tan',
+})
+
 /**
  * 解析节点卡片、检查器与星河视图统一展示的简明副标题：
- * - `uniform` / `attribute` 节点直接展示已绑定的参数/属性名（未绑定时显示 `未绑定`）；
+ * - `uniform` / `attribute` 节点直接展示已绑定的自定义参数/属性名（未绑定时显示 `未绑定`）；
+ * - `spaceTransform` / `toClipSpace` / `tangentTransform` 节点动态展示起止空间方向；
  * - `varying` 节点在指定自定义插值变量名时直接展示变量名，否则显示 `Vert → Frag`；
  * - 数学/向量/矩阵/构造拆分节点统一展示简明计算公式；
  * - 其余节点展示精简后的短英文标识。
@@ -173,6 +188,45 @@ export function formatNodeSubtitle(
 ): string {
   if (node.kind === 'uniform' || node.kind === 'attribute' || node.kind === 'aggregateInput') {
     return boundMaterialDefName?.trim() || '未绑定'
+  }
+  if (node.kind === 'spaceTransform') {
+    const from = SPACE_LABEL_EN[String(node.params?.fromSpace ?? 'local')] ?? 'Local'
+    const to = SPACE_LABEL_EN[String(node.params?.toSpace ?? 'world')] ?? 'World'
+    return `${from} → ${to}`
+  }
+  if (node.kind === 'toClipSpace') {
+    const from = SPACE_LABEL_EN[String(node.params?.fromSpace ?? 'local')] ?? 'Local'
+    return `${from} → Clip`
+  }
+  if (node.kind === 'tangentTransform') {
+    return TANGENT_DIR_SUBTITLE[String(node.params?.direction ?? 'tangentToWorld')] ?? 'Tan → World'
+  }
+  if (node.kind === 'sampleTexture') {
+    const texShort: Record<string, string> = {
+      textureCube: 'Cube',
+      texture3d: '3D',
+      texture2dArray: '2D[]',
+    }
+    const modeShort: Record<string, string> = {
+      sample: 'Sample',
+      triplanar: 'Triplanar',
+      level: 'LOD',
+      bias: 'Bias',
+      grad: 'Grad',
+      load: 'Load',
+      bicubic: 'Bicubic',
+    }
+    const texTag = texShort[String(node.signature ?? '')] ?? '2D'
+    const modeKey = String(node.params?.mode ?? (node.params?.projection === 'triplanar' ? 'triplanar' : 'sample'))
+    return `${texTag} · ${modeShort[modeKey] ?? 'Sample'}`
+  }
+  if (node.kind === 'textureSize') {
+    const texShort: Record<string, string> = {
+      textureCube: 'Cube Size',
+      texture3d: '3D Size',
+      texture2dArray: '2D[] Size',
+    }
+    return texShort[String(node.signature ?? '')] ?? '2D Size'
   }
   if (node.kind === 'varying') {
     const rawIdent = typeof node.params?.name === 'string' ? node.params.name.trim() : ''

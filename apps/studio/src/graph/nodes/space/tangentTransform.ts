@@ -33,7 +33,7 @@ export const tangentTransformNode: NodeDefinition = defineNode({
         { value: 'worldToTangent', label: '世界 → 切线' },
         { value: 'localToTangent', label: '本地 → 切线' },
       ],
-      { description: '选择 TBN 正交变换与逆（转置）投影方向' },
+      { control: 'select', inline: true, description: '选择 TBN 正交变换与逆（转置）投影方向' },
     ),
   ],
   spatial: true,

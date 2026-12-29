@@ -17,7 +17,7 @@ import {
   type ScalarType,
 } from '../../../math'
 import { bindingDim, bindingScalar } from '../../../adapters/wgslTypeDomain'
-import type { NodeCompiler, NodeDefinition } from '../../GraphTypes'
+import { isMathPortType, type NodeCompiler, type NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { MATH_NODE_FORMULAS } from '../../NodeSubtitles'
 import { canonicalNodeGroup } from '../../NodeTaxonomy'
@@ -152,16 +152,18 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
     const mathSig = sigMap.get(signature.id)!
     const effectiveInputs: MathInput[] = mathSig.inputs.map((param, idx) => {
       const incoming = inputs.sourceType(param.key)
-      if (!incoming || incoming === param.type) return param
+      if (!incoming || !isMathPortType(incoming) || incoming === param.type) return param
       if (laneCount(incoming) !== 1 || laneCount(param.type) <= 1 || laneType(incoming) !== laneType(param.type)) {
         return param
       }
       // 若 WGSL 原生支持向量-标量直算则保留标量形参，否则由 `inputs.typed` 自动广播为同维向量
       let useNativeScalar = false
       if (spec.nativeScalarInputs === 'binary') {
-        useNativeScalar = mathSig.inputs.some(
-          (other, j) => j !== idx && laneCount(inputs.sourceType(other.key) ?? other.type) > 1,
-        )
+        useNativeScalar = mathSig.inputs.some((other, j) => {
+          if (j === idx) return false
+          const t = inputs.sourceType(other.key) ?? other.type
+          return isMathPortType(t) && laneCount(t) > 1
+        })
       } else if (Array.isArray(spec.nativeScalarInputs)) {
         useNativeScalar = spec.nativeScalarInputs.includes(idx)
       }
@@ -198,17 +200,18 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
       search: [...(spec.search ?? []), spec.name],
     },
     monomorph({ clause, bindings, inputs, outputs, id, pivot }) {
-      const outputType = outputs[0]?.type ?? 'scalar'
-      const fallbackTraits = typeTraits(pivot ?? outputType)
+      const outputType = (outputs[0]?.type ?? 'scalar') as MathType
+      const fallbackTraits = typeTraits((pivot ?? outputType) as MathType)
       const width: GenWidth = bindingDim(bindings, clause) ?? fallbackTraits.width
       const scalar: ScalarType = bindingScalar(bindings, clause) ?? fallbackTraits.scalar
 
       const mathInputs: MathInput[] = inputs.map(inp => {
+        const inpType = inp.type as MathType
         const info: TypedMathParamInfo = {
           key: inp.key,
-          type: inp.type,
+          type: inpType,
           width,
-          scalar: laneType(inp.type),
+          scalar: laneType(inpType),
           clauseIndex: bindings.clauseIndex,
           ...(inp.laneIndex !== undefined ? { laneIndex: inp.laneIndex } : {}),
         }
@@ -218,7 +221,7 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
           meta?.label ?? paramCfg?.label ?? resolveMathInputLabel(spec.kind, inp.key, inputs.length)
         const description = meta?.description ?? paramCfg?.description
         const defaultVal = meta?.default !== undefined ? meta.default : resolveTypedDefault(paramCfg, info)
-        return arg(inp.key, inp.type, defaultVal, label, description)
+        return arg(inp.key, inpType, defaultVal, label, description)
       })
 
       sigMap.set(id, {
@@ -226,7 +229,7 @@ export function defineTypedMathNode(spec: TypedMathNodeSpec): NodeDefinition {
         width,
         scalar,
         inputs: mathInputs,
-        rawInputs: inputs,
+        rawInputs: inputs.map(i => ({ ...i, type: i.type as MathType })),
         output: outputType,
       })
 

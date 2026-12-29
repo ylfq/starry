@@ -5,6 +5,13 @@
  */
 
 import { computed, onBeforeUnmount, ref } from 'vue'
+import type {
+  MaterialUniformDef,
+  MaterialUniformValue,
+  TextureColorSpace,
+  TextureFilterMode,
+  TextureWrapMode,
+} from '../../graph'
 import {
   meshOverrideKey,
   resolveMeshAssignment,
@@ -18,10 +25,12 @@ import {
   type SceneShaderOutputTarget,
   type SceneTransform,
   type ShaderRuntimeStatus,
+  type TextureAssetRecord,
 } from '../../gpu'
 import type { ProjectSummary } from '../../editor/document/ProjectStore'
 import Icon from '../common/Icon.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
+import UniformControlList from '../common/UniformControlList.vue'
 import { SHADER_REF_DRAG_MIME } from './SceneViewportCanvas.vue'
 
 const props = defineProps<{
@@ -30,6 +39,8 @@ const props = defineProps<{
   shaderProjects: readonly ProjectSummary[]
   shaderProjectById: ReadonlyMap<string, ProjectSummary>
   runtimeStatuses: Readonly<Record<string, { status: ShaderRuntimeStatus; error: string }>>
+  shaderUniformDefs: Readonly<Record<string, readonly MaterialUniformDef[]>>
+  shaderAssets: Readonly<Record<string, Readonly<Record<string, TextureAssetRecord>>>>
   diagnostics: readonly SceneDiagnostic[]
   modelAnimations: Readonly<Record<string, readonly SceneModelAnimationClipInfo[]>>
 }>()
@@ -43,6 +54,40 @@ const emit = defineEmits<{
   'set-ref-output': [refId: string, output: SceneShaderOutputTarget]
   'assign-slot': [modelId: string, slotKey: string, refId: string]
   'set-mesh-override': [modelId: string, meshPath: string, value: string]
+  'set-ref-uniform': [
+    refId: string,
+    uniformId: string,
+    patch: {
+      value?: MaterialUniformValue
+      colorSpace?: TextureColorSpace
+      wrap?: TextureWrapMode
+      filter?: TextureFilterMode
+    },
+    txKey?: string,
+  ]
+  'reset-ref-uniform': [refId: string, uniformId: string]
+  'reset-all-ref-uniforms': [refId: string]
+  'set-slot-uniform': [
+    modelId: string,
+    slotKey: string,
+    uniformId: string,
+    patch: {
+      value?: MaterialUniformValue
+      colorSpace?: TextureColorSpace
+      wrap?: TextureWrapMode
+      filter?: TextureFilterMode
+    },
+    txKey?: string,
+  ]
+  'reset-slot-uniform': [modelId: string, slotKey: string, uniformId: string]
+  'reset-all-slot-uniforms': [modelId: string, slotKey: string]
+  'upload-scene-uniform-asset': [
+    target:
+      | { readonly scope: 'ref'; readonly refId: string; readonly uniformId: string }
+      | { readonly scope: 'slot'; readonly modelId: string; readonly slotKey: string; readonly uniformId: string },
+    record: TextureAssetRecord,
+  ]
+  'finish-edit': []
   'update-transform': [modelId: string, patch: Partial<SceneTransform>, txKey?: string]
   'set-normalize': [modelId: string, normalize: boolean]
   'update-model-animation': [modelId: string, patch: Partial<SceneModelAnimationState>]
@@ -55,6 +100,7 @@ const emit = defineEmits<{
 }>()
 
 const relinkingRefId = ref<string | null>(null)
+const expandedUniformRefId = ref<string | null>(null)
 const draggingRefId = ref<string | null>(null)
 
 const availableToAddOptions = computed<readonly StudioSelectOption[]>(() => {
@@ -140,6 +186,51 @@ const selectedSlotAssignedRef = computed(() => {
   if (!selectedModel.value || !selectedSlot.value) return 'clay'
   return props.scene.slotAssignments[slotAssignmentKey(selectedModel.value.id, selectedSlot.value.key)] || 'clay'
 })
+
+/** 当前材质槽（或继承材质槽的选中网格）对应的材质槽键、引用着色器与 Uniform 覆盖上下文。 */
+const activeSlotUniformContext = computed(() => {
+  if (!selectedModel.value) return null
+  let slotKey: string | null = null
+  if (selectedSlot.value) {
+    slotKey = selectedSlot.value.key
+  } else if (selectedMesh.value && selectedMeshOverrideMode.value === 'inherit') {
+    slotKey = selectedMesh.value.slotKey
+  }
+  if (!slotKey) return null
+  const sKey = slotAssignmentKey(selectedModel.value.id, slotKey)
+  const refId = props.scene.slotAssignments[sKey]
+  if (!refId) return null
+  const uniforms = props.shaderUniformDefs[refId] ?? []
+  if (uniforms.length === 0) return null
+  const refEntry = props.scene.shaderRefs.find(r => r.refId === refId)
+  const slotOverrides = props.scene.slotUniformOverrides?.[sKey]
+  const overrideCount = slotOverrides ? Object.keys(slotOverrides).length : 0
+  return {
+    modelId: selectedModel.value.id,
+    slotKey,
+    refId,
+    uniforms,
+    refOverrides: refEntry?.uniformOverrides,
+    slotOverrides,
+    overrideCount,
+  }
+})
+
+function mergedAssetsForRef(refId: string): Readonly<Record<string, TextureAssetRecord>> | undefined {
+  const fromShader = props.shaderAssets[refId]
+  const fromScene = props.scene.assets
+  if (!fromShader && !fromScene) return undefined
+  return { ...(fromShader ?? {}), ...(fromScene ?? {}) }
+}
+
+function refOverrideCount(refId: string): number {
+  const refEntry = props.scene.shaderRefs.find(r => r.refId === refId)
+  return refEntry?.uniformOverrides ? Object.keys(refEntry.uniformOverrides).length : 0
+}
+
+function toggleRefUniforms(refId: string): void {
+  expandedUniformRefId.value = expandedUniformRefId.value === refId ? null : refId
+}
 
 const selectedMeshOverrideMode = computed<'inherit' | 'override' | 'clay'>(() => {
   if (!selectedModel.value || !selectedMesh.value) return 'inherit'
@@ -398,6 +489,21 @@ function onModelSpeedChange(rawSpeed: string): void {
             </div>
 
             <template v-if="shaderProjectById.has(refEntry.projectId)">
+              <button
+                v-if="(shaderUniformDefs[refEntry.refId]?.length ?? 0) > 0"
+                v-tip="`配置此着色器的 Uniform 覆盖（共 ${shaderUniformDefs[refEntry.refId]?.length ?? 0} 项）`"
+                type="button"
+                class="ref-icon-btn is-uni"
+                :class="{
+                  active: expandedUniformRefId === refEntry.refId,
+                  'has-override': refOverrideCount(refEntry.refId) > 0,
+                }"
+                :aria-expanded="expandedUniformRefId === refEntry.refId"
+                aria-label="配置着色器 Uniform 覆盖"
+                @click.stop="toggleRefUniforms(refEntry.refId)"
+              >
+                <Icon name="uniform" :size="12" />
+              </button>
               <StudioSelect
                 class="ref-output-select"
                 size="xs"
@@ -449,6 +555,48 @@ function onModelSpeedChange(rawSpeed: string): void {
               "
             />
           </div>
+
+          <div
+            v-if="
+              expandedUniformRefId === refEntry.refId &&
+              (shaderUniformDefs[refEntry.refId]?.length ?? 0) > 0
+            "
+            class="ref-uniform-panel"
+            draggable="false"
+            @pointerdown.stop
+            @mousedown.stop
+            @dragstart.stop.prevent
+          >
+            <div class="uni-override-head">
+              <span>Uniform 覆盖（作用于此着色器引用）</span>
+              <button
+                v-if="refOverrideCount(refEntry.refId) > 0"
+                type="button"
+                class="uni-reset-all"
+                @click="emit('reset-all-ref-uniforms', refEntry.refId)"
+              >
+                全部还原
+              </button>
+            </div>
+            <UniformControlList
+              :uniforms="shaderUniformDefs[refEntry.refId] ?? []"
+              :overrides="refEntry.uniformOverrides"
+              :assets="mergedAssetsForRef(refEntry.refId)"
+              override-badge-label="引用覆盖"
+              compact
+              @update-value="
+                (uid, val) =>
+                  emit('set-ref-uniform', refEntry.refId, uid, { value: val }, `ref-u:${refEntry.refId}:${uid}`)
+              "
+              @update-texture-meta="(uid, patch) => emit('set-ref-uniform', refEntry.refId, uid, patch)"
+              @upload-asset="
+                (uid, rec) =>
+                  emit('upload-scene-uniform-asset', { scope: 'ref', refId: refEntry.refId, uniformId: uid }, rec)
+              "
+              @reset-one="uid => emit('reset-ref-uniform', refEntry.refId, uid)"
+              @finish="emit('finish-edit')"
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -483,6 +631,67 @@ function onModelSpeedChange(rawSpeed: string): void {
               :options="shaderChoiceOptions"
               aria-label="选择材质槽着色器"
               @change="emit('assign-slot', selectedModel.id, selectedSlot.key, $event)"
+            />
+          </div>
+
+          <div v-if="activeSlotUniformContext" class="prop-block slot-uniform-card">
+            <div class="uni-override-head">
+              <span class="prop-label">材质槽 Uniform 覆盖</span>
+              <button
+                v-if="activeSlotUniformContext.overrideCount > 0"
+                type="button"
+                class="uni-reset-all"
+                @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+              >
+                全部还原
+              </button>
+            </div>
+            <UniformControlList
+              :uniforms="activeSlotUniformContext.uniforms"
+              :overrides="activeSlotUniformContext.slotOverrides"
+              :inherited-overrides="activeSlotUniformContext.refOverrides"
+              :assets="mergedAssetsForRef(activeSlotUniformContext.refId)"
+              override-badge-label="槽位覆盖"
+              compact
+              @update-value="
+                (uid, val) =>
+                  emit(
+                    'set-slot-uniform',
+                    activeSlotUniformContext!.modelId,
+                    activeSlotUniformContext!.slotKey,
+                    uid,
+                    { value: val },
+                    `slot-u:${activeSlotUniformContext!.modelId}:${activeSlotUniformContext!.slotKey}:${uid}`,
+                  )
+              "
+              @update-texture-meta="
+                (uid, patch) =>
+                  emit(
+                    'set-slot-uniform',
+                    activeSlotUniformContext!.modelId,
+                    activeSlotUniformContext!.slotKey,
+                    uid,
+                    patch,
+                  )
+              "
+              @upload-asset="
+                (uid, rec) =>
+                  emit(
+                    'upload-scene-uniform-asset',
+                    {
+                      scope: 'slot',
+                      modelId: activeSlotUniformContext!.modelId,
+                      slotKey: activeSlotUniformContext!.slotKey,
+                      uniformId: uid,
+                    },
+                    rec,
+                  )
+              "
+              @reset-one="
+                uid =>
+                  emit('reset-slot-uniform', activeSlotUniformContext!.modelId, activeSlotUniformContext!.slotKey, uid)
+              "
+              @finish="emit('finish-edit')"
             />
           </div>
         </template>
@@ -533,6 +742,67 @@ function onModelSpeedChange(rawSpeed: string): void {
           </div>
 
           <p class="effective-note">当前生效：<strong>{{ selectedMeshEffectiveName }}</strong></p>
+
+          <div v-if="activeSlotUniformContext" class="prop-block slot-uniform-card">
+            <div class="uni-override-head">
+              <span class="prop-label">所属材质槽 Uniform 覆盖</span>
+              <button
+                v-if="activeSlotUniformContext.overrideCount > 0"
+                type="button"
+                class="uni-reset-all"
+                @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+              >
+                全部还原
+              </button>
+            </div>
+            <UniformControlList
+              :uniforms="activeSlotUniformContext.uniforms"
+              :overrides="activeSlotUniformContext.slotOverrides"
+              :inherited-overrides="activeSlotUniformContext.refOverrides"
+              :assets="mergedAssetsForRef(activeSlotUniformContext.refId)"
+              override-badge-label="槽位覆盖"
+              compact
+              @update-value="
+                (uid, val) =>
+                  emit(
+                    'set-slot-uniform',
+                    activeSlotUniformContext!.modelId,
+                    activeSlotUniformContext!.slotKey,
+                    uid,
+                    { value: val },
+                    `slot-u:${activeSlotUniformContext!.modelId}:${activeSlotUniformContext!.slotKey}:${uid}`,
+                  )
+              "
+              @update-texture-meta="
+                (uid, patch) =>
+                  emit(
+                    'set-slot-uniform',
+                    activeSlotUniformContext!.modelId,
+                    activeSlotUniformContext!.slotKey,
+                    uid,
+                    patch,
+                  )
+              "
+              @upload-asset="
+                (uid, rec) =>
+                  emit(
+                    'upload-scene-uniform-asset',
+                    {
+                      scope: 'slot',
+                      modelId: activeSlotUniformContext!.modelId,
+                      slotKey: activeSlotUniformContext!.slotKey,
+                      uniformId: uid,
+                    },
+                    rec,
+                  )
+              "
+              @reset-one="
+                uid =>
+                  emit('reset-slot-uniform', activeSlotUniformContext!.modelId, activeSlotUniformContext!.slotKey, uid)
+              "
+              @finish="emit('finish-edit')"
+            />
+          </div>
         </template>
 
         <!-- 模型 Transform 与归一化 -->
@@ -856,6 +1126,60 @@ function onModelSpeedChange(rawSpeed: string): void {
   border-radius: 4px;
   color: var(--text-3);
   flex: none;
+}
+.ref-icon-btn.is-uni {
+  position: relative;
+}
+.ref-icon-btn.is-uni:hover,
+.ref-icon-btn.is-uni.active {
+  color: #dcf8ff;
+  background: var(--accent-bg);
+}
+.ref-icon-btn.is-uni.has-override::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #38e8ff;
+  box-shadow: 0 0 6px #38e8ff;
+}
+.ref-uniform-panel {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: default;
+}
+.uni-override-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.uni-reset-all {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10px;
+}
+.uni-reset-all:hover {
+  background: var(--raised);
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+.slot-uniform-card {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 .ref-icon-btn.is-edit:hover {
   color: #dcf8ff;

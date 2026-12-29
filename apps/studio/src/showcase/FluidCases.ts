@@ -321,8 +321,9 @@ export function moltenCausticsCase(): ShowcasePayload {
   const outerGraph = withScopedAggregates([aggregate], () => {
     const outer = new GraphBuilder()
 
-    const pos = outer.node('position', 0, 0)
-    const clock = outer.node('time', 0, 1.0, { params: { speed: 0.56 } })
+    const pos = outer.node('geometry', 0, 0)
+    const clock = outer.node('time', -0.95, 1.0)
+    const clockScaled = outer.node('product', 0, 1.0, { params: { b: 0.56 } })
     const aggNode = outer.node(aggregateKindOf(aggregate.id), 1.05, 0.15, {
       id: `${aggregate.id}-1`,
       preview: true,
@@ -365,14 +366,15 @@ export function moltenCausticsCase(): ShowcasePayload {
       params: { toneMapped: true },
     })
 
-    outer.link(pos, aggNode, 'coord')
-    outer.link(clock, aggNode, 'time')
+    outer.link(pos, aggNode, 'coord', 'position')
+    outer.link(clock, clockScaled, 'a', 'time')
+    outer.link(clockScaled, aggNode, 'time')
 
     outer.link(aggNode, roughMap, 'a', 'height')
     outer.link(aggNode, coatMask, 'a', 'height')
     outer.link(aggNode, fissureNormal, 'height', 'height')
 
-    outer.link(pos, microPos, 'a')
+    outer.link(pos, microPos, 'a', 'position')
     outer.link(microPos, microGrain, 'coord')
     outer.link(microGrain, microNormal, 'height')
     outer.link(fissureNormal, rnmNormal, 'base')

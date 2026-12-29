@@ -6,7 +6,7 @@
 
 import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
-import type { Kind, Param, ParamValue } from '../../graph'
+import { resolveEnumControlStyle, type Kind, type Param, type ParamValue } from '../../graph'
 import { BUILTIN_TEXTURE_ASSETS, type TextureAssetRecord } from '../../gpu/types'
 import { laneCount, laneType, matrixSize } from '../../math'
 import { drivenRangeFill, drivenRangeText, formatTupleLane, type DrivenParamState } from '../../editor/inspector/DrivenValues'
@@ -207,7 +207,7 @@ async function onAssetFileChosen(event: Event): Promise<void> {
     </template>
 
     <template v-else-if="param.type === 'enum'">
-      <div v-if="param.segmented" class="enum-param-row">
+      <div v-if="resolveEnumControlStyle(param, 'inspector') === 'segmented'" class="enum-param-row">
         <span class="enum-label">{{ param.label }}</span>
         <div class="enum-pills" role="group" :aria-label="param.label">
           <button

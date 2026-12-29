@@ -3,6 +3,32 @@
  * 供 `gpu/scene/`、`editor/scene/` 与 `components/scene/` 共享，遵循分层依赖边界。
  */
 
+import {
+  adaptUniformValueForType,
+  cloneMaterialUniformDef,
+  DEFAULT_TEXTURE_FILTER,
+  DEFAULT_TEXTURE_WRAP,
+  defaultTextureColorSpaceFor,
+  isTextureColorSpace,
+  isTextureFilterMode,
+  isTextureUniformType,
+  isTextureWrapMode,
+  type MaterialUniformDef,
+  type MaterialUniformValue,
+  type TextureColorSpace,
+  type TextureFilterMode,
+  type TextureWrapMode,
+} from '../../graph'
+import type { TextureAssetRecord } from '../types'
+
+/** 场景内对某条自定义 Uniform 的覆盖配置（支持 19 种 WGSL 数值/方阵类型与 4 种 WebGPU 纹理类型）。 */
+export interface SceneUniformOverride {
+  value: MaterialUniformValue
+  colorSpace?: TextureColorSpace | undefined
+  wrap?: TextureWrapMode | undefined
+  filter?: TextureFilterMode | undefined
+}
+
 /** 场景中单个模型的空间变换（位置、欧拉角弧度、统一缩放）。 */
 export interface SceneTransform {
   position: [number, number, number]
@@ -96,6 +122,8 @@ export interface SceneShaderRef {
   output: SceneShaderOutputTarget
   /** 大纲与分配标记色（十六进制）。 */
   labelColor: string
+  /** 可选：该着色器引用在当前场景下的 Uniform 覆盖表（键为 `MaterialUniformDef.id`）。 */
+  uniformOverrides?: Record<string, SceneUniformOverride> | undefined
 }
 
 /** 场景轨道相机状态。 */
@@ -116,6 +144,10 @@ export interface SceneDocument {
   slotAssignments: Record<string, string>
   /** 键为 `meshOverrideKey(modelId, meshPath)`，值为 `refId` 或 `'clay'`（强制灰模）。 */
   meshOverrides: Record<string, string>
+  /** 可选：按材质槽（`slotAssignmentKey(modelId, slotKey)`）覆盖已分配着色器的 Uniform 值。 */
+  slotUniformOverrides?: Record<string, Record<string, SceneUniformOverride>> | undefined
+  /** 可选：在场景内直接上传的贴图覆盖资产元数据（二进制内容托管于 IndexedDB `AssetBlobStore`）。 */
+  assets?: Record<string, TextureAssetRecord> | undefined
   camera: SceneCameraState
 }
 
@@ -197,6 +229,32 @@ export function slotAssignmentKey(modelId: string, slotKey: string): string {
 /** 构造单网格覆盖字典键。 */
 export function meshOverrideKey(modelId: string, meshPath: string): string {
   return `${modelId}::${meshPath}`
+}
+
+/** 按优先级叠加多层场景 Uniform 覆盖（着色器默认 → 着色器引用覆盖 → 材质槽覆盖），自动做类型兼容规整。 */
+export function applySceneUniformOverrides(
+  baseUniforms: readonly MaterialUniformDef[] | undefined,
+  ...layers: readonly (Readonly<Record<string, SceneUniformOverride>> | undefined)[]
+): MaterialUniformDef[] {
+  if (!baseUniforms || baseUniforms.length === 0) return []
+  return baseUniforms.map(base => {
+    const out = cloneMaterialUniformDef(base)
+    for (const layer of layers) {
+      if (!layer) continue
+      const ov = layer[out.id]
+      if (!ov) continue
+      out.value = adaptUniformValueForType(ov.value, out.type, out.type)
+      if (isTextureUniformType(out.type)) {
+        if (isTextureColorSpace(ov.colorSpace)) out.colorSpace = ov.colorSpace
+        else if (!out.colorSpace) out.colorSpace = defaultTextureColorSpaceFor(out.type)
+        if (isTextureWrapMode(ov.wrap)) out.wrap = ov.wrap
+        else if (!out.wrap) out.wrap = DEFAULT_TEXTURE_WRAP
+        if (isTextureFilterMode(ov.filter)) out.filter = ov.filter
+        else if (!out.filter) out.filter = DEFAULT_TEXTURE_FILTER
+      }
+    }
+    return out
+  })
 }
 
 /** 按优先级（网格覆盖 > 材质槽分配 > 灰模兜底）解析指定网格最终应使用的着色器引用 ID 或 `'clay'`。 */

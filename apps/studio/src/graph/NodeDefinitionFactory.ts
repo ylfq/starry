@@ -5,7 +5,6 @@
 
 import type { ConcreteBindings, GenericClause, TypeScheme } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
-import type { MathType } from '../math'
 import type {
   InputPort,
   Kind,
@@ -32,10 +31,10 @@ export interface NodeSpec {
   icon?: string | undefined
   /** 类 TS 泛型签名列表或已解析的 `TypeScheme`；省略时由静态 `inputs`/`outputs` 自动合成。 */
   types?: readonly string[] | TypeScheme<PortType> | undefined
-  /** 多态节点签名 ID 风格：`'pivot'` 以主类型作为 ID，`'default'` 为单签名节点。 */
-  idStyle?: 'pivot' | 'default' | undefined
-  /** 可选默认首态主类型（例如 `wgsl.value` 优先 `int` 以兼容旧存档）。 */
-  preferredFirst?: MathType | undefined
+  /** 多态节点签名 ID 风格：`'pivot'` 以主类型作为 ID，`'default'` 为单签名节点，`'uniform'` 为兼容别名。 */
+  idStyle?: 'pivot' | 'default' | 'uniform' | undefined
+  /** 可选默认首态主类型（例如 `wgsl.value` 优先 `scalar`、`sampleTexture` 优先 `texture2d`）。 */
+  preferredFirst?: PortType | undefined
   /** 按具体绑定按需构建该实例的端口、参数与编译实现（多态节点提供）。 */
   monomorph?: (info: {
     clause: GenericClause

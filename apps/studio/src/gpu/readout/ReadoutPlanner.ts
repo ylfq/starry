@@ -7,7 +7,7 @@
 import {
   AGGREGATE_INPUT_KIND,
   definitionOf,
-  isAnimatedBuiltinUniformId,
+  isTexturePortType,
   nodeSignature,
   outputTypeOf,
   paramsOf,
@@ -134,6 +134,7 @@ export function planGraphReadouts(
     }
 
     const def = definitionOf(node.kind)
+    const sig = nodeSignature(node)
     const connectedInputs = new Set(inputs?.keys() ?? [])
     // 在纯运算聚合节点上下文中禁用未连线隐式 UV 空间回退，空间性仅沿聚合输入端口传播
     const localSpatial = activeAggregate
@@ -142,12 +143,10 @@ export function planGraphReadouts(
         ? def.spatial(connectedInputs)
         : Boolean(def.spatial)
     const spatial = localSpatial || deps.some(d => d.spatial)
-    const localAnimated =
-      Boolean(def.animated) ||
-      (node.kind === 'uniform' && isAnimatedBuiltinUniformId(String(node.params.refId ?? '')))
+    const localAnimated = Boolean(def.animated)
     const animated = localAnimated || deps.some(d => d.animated)
 
-    const output = nodeSignature(node).output
+    const output = sig.output
     const scalarOutput =
       output === 'scalar' || output === 'int' || output === 'uint' || output === 'bool' ? output : null
     const readoutType = !spatial && scalarOutput && def.readout ? scalarOutput : null
@@ -191,7 +190,7 @@ export function planGraphReadouts(
       const sourceInfo = evaluate(edge.from)
       if (sourceInfo.spatial) continue
       const sourceType = outputTypeOf(index.nodes.get(edge.from), edge.output)
-      if (!sourceType) continue
+      if (!sourceType || isTexturePortType(sourceType)) continue
       const key = readoutPortKey(edge.from, edge.output)
       if (!itemMap.has(key)) {
         itemMap.set(key, {

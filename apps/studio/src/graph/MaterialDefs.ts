@@ -1,8 +1,8 @@
 /**
- * 材质级（文档级）预先定义的 `Uniform` 与 `Attribute` 数据模型、Three.js 内置默认项注册表及类型转换辅助。
- * - 默认内置 Three.js / TSL 标准模型、相机、时间/视口 Uniform 与标准网格 BufferGeometry 顶点属性 Attribute；
- * - 用户可在「材质配置」中额外定义自定义 Uniform / Attribute；
- * - 节点图中的 `uniform` 与 `attribute` 节点仅通过 `refId` 选择内置或自定义条目，节点输出端口类型由所选定义的 `type` 自动推断。
+ * 材质级（文档级）自定义 `Uniform` 与 `Attribute` 数据模型、Three.js 内置编译数据源注册表及类型转换辅助。
+ * - 内置 Three.js / TSL 标准时间、视口、相机、模型 Uniform 与标准网格 BufferGeometry 顶点属性由对应具名纯输出节点直接提供；
+ * - 内部保留 `BUILTIN_MATERIAL_UNIFORMS` 与 `BUILTIN_MATERIAL_ATTRIBUTES` 注册表，专供具名节点编译、重名冲突校验与旧存档迁移复用；
+ * - 节点图中的 `uniform`（自定义输入）与 `attribute`（自定义几何属性）节点仅通过 `refId` 绑定用户在「材质定义」中声明的自定义条目。
  */
 
 import {
@@ -14,7 +14,49 @@ import {
   normalizeLane,
   type MathType,
 } from '../math'
+import type { TextureColorSpace, TextureFilterMode, TextureWrapMode } from './compile/ShaderOperations'
+import { isTexturePortType, TEXTURE_PORT_TYPES, type TexturePortType } from './GraphTypes'
 import { sanitizeShaderIdent, uniqueIdentifier } from './ShaderIdent'
+
+/** 材质级纹理 Uniform 类型标识（2D / 立方体 / 3D 体纹理 / 2D 纹理数组）。 */
+export type UniformTextureType = TexturePortType
+
+/** 全部材质级纹理 Uniform 类型有序列表。 */
+export const UNIFORM_TEXTURE_TYPES: readonly UniformTextureType[] = TEXTURE_PORT_TYPES
+
+/** 材质级 `Uniform` 支持的全部类型（19 种 WGSL 数学类型 + 4 种 WebGPU 纹理类型）。 */
+export type MaterialUniformType = MathType | UniformTextureType
+
+/** 各类纹理 Uniform 的默认内置程序化测试纹理 ID。 */
+export const DEFAULT_TEXTURE_UNIFORM_ASSET = 'builtin:checker' as const
+export const DEFAULT_CUBE_TEXTURE_ASSET = 'builtin:cube:studio' as const
+export const DEFAULT_3D_TEXTURE_ASSET = 'builtin:3d:clouds' as const
+export const DEFAULT_ARRAY_TEXTURE_ASSET = 'builtin:array:materials' as const
+/** 贴图类 Uniform 的默认色彩空间。 */
+export const DEFAULT_TEXTURE_COLOR_SPACE: TextureColorSpace = 'srgb'
+/** 贴图类 Uniform 的默认边缘包裹模式。 */
+export const DEFAULT_TEXTURE_WRAP: TextureWrapMode = 'repeat'
+/** 贴图类 Uniform 的默认硬件过滤模式。 */
+export const DEFAULT_TEXTURE_FILTER: TextureFilterMode = 'linear'
+
+/** 按纹理类型返回对应的默认内置测试贴图 ID。 */
+export function defaultTextureAssetFor(type: UniformTextureType): string {
+  switch (type) {
+    case 'textureCube':
+      return DEFAULT_CUBE_TEXTURE_ASSET
+    case 'texture3d':
+      return DEFAULT_3D_TEXTURE_ASSET
+    case 'texture2dArray':
+      return DEFAULT_ARRAY_TEXTURE_ASSET
+    default:
+      return DEFAULT_TEXTURE_UNIFORM_ASSET
+  }
+}
+
+/** 按纹理类型返回对应纹理 Uniform 的推荐默认色彩空间（3D 体数据默认 linear，其余默认 srgb）。 */
+export function defaultTextureColorSpaceFor(type: UniformTextureType): TextureColorSpace {
+  return type === 'texture3d' ? 'linear' : DEFAULT_TEXTURE_COLOR_SPACE
+}
 
 /** 材质级 `Uniform` 支持的全部 19 种 WGSL 标量、向量与方阵类型（按语义分组排列）。 */
 export const UNIFORM_MATH_TYPES: readonly MathType[] = [
@@ -39,6 +81,12 @@ export const UNIFORM_MATH_TYPES: readonly MathType[] = [
   'mat4',
 ] as const
 
+/** 材质级 `Uniform` 支持的全部 23 种类型（19 种 WGSL 数学类型 + 4 种纹理类型）。 */
+export const UNIFORM_VALUE_TYPES: readonly MaterialUniformType[] = [
+  ...UNIFORM_MATH_TYPES,
+  ...UNIFORM_TEXTURE_TYPES,
+] as const
+
 /** 材质级 `Attribute` 支持的全部 12 种 WGSL 数值标量与向量类型（WebGPU 顶点缓冲区合法类型）。 */
 export const ATTRIBUTE_MATH_TYPES: readonly MathType[] = [
   'scalar',
@@ -58,9 +106,34 @@ export const ATTRIBUTE_MATH_TYPES: readonly MathType[] = [
 const UNIFORM_TYPE_SET = new Set<string>(UNIFORM_MATH_TYPES)
 const ATTRIBUTE_TYPE_SET = new Set<string>(ATTRIBUTE_MATH_TYPES)
 
-/** 判断字符串是否为合法的材质级 `Uniform` 类型。 */
+/** 判断字符串是否为合法的材质级 WGSL 数值/方阵 `Uniform` 类型。 */
 export function isUniformMathType(raw: unknown): raw is MathType {
   return typeof raw === 'string' && UNIFORM_TYPE_SET.has(raw)
+}
+
+/** 判断字符串是否为受支持的纹理 `Uniform` 类型（`texture2d` / `textureCube` / `texture3d` / `texture2dArray`）。 */
+export function isTextureUniformType(raw: unknown): raw is UniformTextureType {
+  return isTexturePortType(raw)
+}
+
+/** 判断字符串是否为合法的材质级 `Uniform` 类型（含 19 种 WGSL 数学类型与 4 种纹理类型）。 */
+export function isUniformValueType(raw: unknown): raw is MaterialUniformType {
+  return isUniformMathType(raw) || isTextureUniformType(raw)
+}
+
+/** 判断字符串是否为合法的贴图色彩空间配置。 */
+export function isTextureColorSpace(raw: unknown): raw is TextureColorSpace {
+  return raw === 'srgb' || raw === 'linear'
+}
+
+/** 判断字符串是否为合法的贴图边缘包裹模式配置。 */
+export function isTextureWrapMode(raw: unknown): raw is TextureWrapMode {
+  return raw === 'repeat' || raw === 'clamp' || raw === 'mirror'
+}
+
+/** 判断字符串是否为合法的纹理采样器过滤模式配置。 */
+export function isTextureFilterMode(raw: unknown): raw is TextureFilterMode {
+  return raw === 'linear' || raw === 'nearest'
 }
 
 /** 判断字符串是否为合法的材质级 `Attribute` 顶点属性类型。 */
@@ -68,15 +141,24 @@ export function isAttributeMathType(raw: unknown): raw is MathType {
   return typeof raw === 'string' && ATTRIBUTE_TYPE_SET.has(raw)
 }
 
-/** 材质级 `Uniform` 默认值形态：标量为 `number` 或 `boolean`，向量与列主序方阵为 `number[]`。 */
-export type MaterialUniformValue = number | boolean | number[]
+/** 材质级数值/布尔/方阵 `Uniform` 值形态。 */
+export type MaterialUniformMathValue = number | boolean | number[]
+
+/** 材质级 `Uniform` 默认值形态：数值标量为 `number`/`boolean`，向量与方阵为 `number[]`，二维贴图为资产 ID `string`。 */
+export type MaterialUniformValue = MaterialUniformMathValue | string
 
 /** 用户在材质上自定义的具名外部 `Uniform` 参数声明。 */
 export interface MaterialUniformDef {
   id: string
   name: string
-  type: MathType
+  type: MaterialUniformType
   value: MaterialUniformValue
+  /** 仅纹理类 Uniform 有效：贴图源色彩空间（2D/Cube/Array 默认 `'srgb'`，3D 默认 `'linear'`）。 */
+  colorSpace?: TextureColorSpace | undefined
+  /** 仅 2D / 3D / 2D 数组纹理有效：纹理边缘包裹模式（默认 `'repeat'`）。 */
+  wrap?: TextureWrapMode | undefined
+  /** 仅纹理类 Uniform 有效：采样器过滤模式（`'linear'` 线性插值 / `'nearest'` 邻近像素风，默认 `'linear'`）。 */
+  filter?: TextureFilterMode | undefined
   builtin?: false | undefined
 }
 
@@ -411,8 +493,9 @@ export function defaultUniformLanesFor(type: MathType): number[] {
   return [0.5, 0.5]
 }
 
-/** 生成指定 WGSL 类型的材质级 `Uniform` 默认值。 */
-export function defaultUniformValueForType(type: MathType): MaterialUniformValue {
+/** 生成指定类型的材质级 `Uniform` 默认值（各类纹理默认使用各自对应的内置程序化测试纹理）。 */
+export function defaultUniformValueForType(type: MaterialUniformType): MaterialUniformValue {
+  if (isTextureUniformType(type)) return defaultTextureAssetFor(type)
   if (type === 'bool') return false
   const lanes = defaultUniformLanesFor(type)
   if (isScalarType(type)) return lanes[0] ?? 0
@@ -440,9 +523,20 @@ export function uniformValueToLanes(value: MaterialUniformValue | undefined, typ
 /** 在用户修改已定义 `Uniform` 的 `type` 时平滑迁移其当前默认值（方阵间切换保留左上角子块，向量间切换保留已有分量）。 */
 export function adaptUniformValueForType(
   prevValue: MaterialUniformValue | undefined,
-  nextType: MathType,
-  prevType?: MathType,
+  nextType: MaterialUniformType,
+  prevType?: MaterialUniformType,
 ): MaterialUniformValue {
+  if (isTextureUniformType(nextType)) {
+    const raw = typeof prevValue === 'string' ? prevValue.trim() : ''
+    if (raw.startsWith('asset:')) return raw
+    if (raw && prevType === nextType) return raw
+    if (raw && prevType === undefined) return raw
+    return defaultTextureAssetFor(nextType)
+  }
+  if ((prevType && isTextureUniformType(prevType)) || typeof prevValue === 'string') {
+    return defaultUniformValueForType(nextType)
+  }
+
   if (nextType === 'bool') {
     if (typeof prevValue === 'boolean') return prevValue
     const first = Array.isArray(prevValue) ? prevValue[0] : prevValue
@@ -517,6 +611,13 @@ export function cloneMaterialUniformDef(def: MaterialUniformDef): MaterialUnifor
     name: def.name,
     type: def.type,
     value: Array.isArray(def.value) ? [...def.value] : def.value,
+    ...(isTextureUniformType(def.type)
+      ? {
+          colorSpace: isTextureColorSpace(def.colorSpace) ? def.colorSpace : defaultTextureColorSpaceFor(def.type),
+          wrap: isTextureWrapMode(def.wrap) ? def.wrap : DEFAULT_TEXTURE_WRAP,
+          filter: isTextureFilterMode(def.filter) ? def.filter : DEFAULT_TEXTURE_FILTER,
+        }
+      : {}),
   }
 }
 
@@ -539,12 +640,19 @@ export function uniqueMaterialDefName(
 }
 
 /**
- * 计算材质级定义的编译期结构指纹（不含 `Uniform.value`，因 `Uniform` 数值通过共享 `UniformStore` 零重编译实时热更新）。
- * 当新增/删除定义、修改 `Uniform.type` 或修改 `Attribute` 的 `name`/`type` 时指纹变化，驱动 GPU 着色器缓存刷新。
+ * 计算材质级定义的编译期结构指纹：
+ * - 数值/布尔/方阵 `Uniform.value` 走共享 `UniformStore` 零重编译实时热更新，不纳入指纹；
+ * - 各类纹理 Uniform 的绑定资产 ID、色彩空间、边缘包裹与过滤模式纳入指纹，切换贴图或采样配置时驱动后台无闪烁重建。
  */
 export function materialDefsStructuralStamp(defs: MaterialDefinitions | undefined): string {
   if (!defs) return ''
-  const uPart = (defs.uniforms ?? []).map(u => `${u.id}:${u.type}`).join(',')
+  const uPart = (defs.uniforms ?? [])
+    .map(u =>
+      isTextureUniformType(u.type)
+        ? `${u.id}:${u.type}:${String(u.value)}:${u.colorSpace ?? defaultTextureColorSpaceFor(u.type)}:${u.wrap ?? DEFAULT_TEXTURE_WRAP}:${u.filter ?? DEFAULT_TEXTURE_FILTER}`
+        : `${u.id}:${u.type}`,
+    )
+    .join(',')
   const aPart = (defs.attributes ?? []).map(a => `${a.id}:${a.name}:${a.type}`).join(',')
   if (!uPart && !aPart) return ''
   return `U[${uPart}]A[${aPart}]`

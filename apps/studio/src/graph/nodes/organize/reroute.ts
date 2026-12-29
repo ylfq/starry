@@ -1,6 +1,6 @@
 /**
  * 「中继点（Reroute）」透明多态直通节点定义。
- * 覆盖全部 19 种 WGSL 标量、向量与方阵类型，前向跟随上游类型，编译时恒等透传不产生额外中间变量。
+ * 覆盖全部 19 种 WGSL 标量、向量、方阵及 4 种 WebGPU 纹理句柄类型，前向跟随上游类型，编译时恒等透传不产生额外中间变量。
  */
 
 import type { NodeDefinition } from '../../GraphTypes'
@@ -14,8 +14,16 @@ export const rerouteNode: NodeDefinition = defineNode({
   group: '组织',
   color: '#94a3b8',
   icon: 'reroute',
-  description: '用于整理连线走向与一分多扇出的透明中继点；自动跟随上游类型，编译与导出零开销。Alt + 单击连线可快捷插入。',
-  types: ['<N extends GenDim, T>(in: gen<N, T>): gen<N, T>', '<N>(in: mat<N>): mat<N>'],
+  description:
+    '用于整理连线走向与一分多扇出的透明中继点；自动跟随上游类型（含 2D / 立方体 / 3D / 2D 数组纹理句柄），编译与导出零开销。Alt + 单击连线可快捷插入。',
+  types: [
+    '<N extends GenDim, T>(in: gen<N, T>): gen<N, T>',
+    '<N>(in: mat<N>): mat<N>',
+    '(in: texture2d): texture2d',
+    '(in: textureCube): textureCube',
+    '(in: texture3d): texture3d',
+    '(in: texture2dArray): texture2dArray',
+  ],
   overloadable: true,
   signatureSelectable: false,
   wrapOutput: false,

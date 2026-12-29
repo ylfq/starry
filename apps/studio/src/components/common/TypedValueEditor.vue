@@ -13,13 +13,19 @@ import { axisLabel } from '../../editor/utils/ui'
 import ScrubNumberField from './ScrubNumberField.vue'
 import TupleField from './TupleField.vue'
 
-const props = defineProps<{
-  type: MathType
-  value: MaterialUniformValue | undefined
-  label: string
-  matrixDescription: string
-  tipOf: (laneIndex?: number) => PortTipContent
-}>()
+const props = withDefaults(
+  defineProps<{
+    type: MathType
+    value: MaterialUniformValue | undefined
+    label: string
+    valueLabel?: string
+    matrixDescription: string
+    tipOf: (laneIndex?: number) => PortTipContent
+  }>(),
+  {
+    valueLabel: '默认值',
+  },
+)
 
 const emit = defineEmits<{
   change: [next: MaterialUniformValue]
@@ -79,7 +85,7 @@ function editColorSwatch(event: Event): void {
         :aria-pressed="Boolean(value)"
         @click="toggleBool"
       >
-        <span class="bar-left"><span>默认值</span></span>
+        <span class="bar-left"><span>{{ valueLabel }}</span></span>
         <span class="bar-value">{{ value ? 'true' : 'false' }}</span>
       </button>
     </template>
@@ -88,8 +94,8 @@ function editColorSwatch(event: Event): void {
       <div v-port-tip="tipOf()" class="blender-prop-bar">
         <ScrubNumberField
           :value="typeof value === 'number' ? value : 0"
-          :label="label + ' 默认值'"
-          inline-label="默认值"
+          :label="label + ' ' + valueLabel"
+          :inline-label="valueLabel"
           :value-type="type"
           :step="type === 'scalar' ? 0.01 : 1"
           soft-range
@@ -104,8 +110,8 @@ function editColorSwatch(event: Event): void {
         <TupleField
           :type="type as MatrixType"
           :value="lanes"
-          :label="label + ' 默认矩阵'"
-          inline-label="默认矩阵"
+          :label="label + ' ' + valueLabel"
+          :inline-label="valueLabel === '默认值' ? '默认矩阵' : '矩阵值'"
           :description="matrixDescription"
           @change="commitMatrix"
         />
@@ -114,7 +120,7 @@ function editColorSwatch(event: Event): void {
 
     <template v-else>
       <div v-port-tip="tipOf()" class="def-vec-head">
-        <span>默认值</span>
+        <span>{{ valueLabel }}</span>
         <input
           v-if="type === 'color'"
           type="color"

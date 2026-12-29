@@ -37,24 +37,29 @@ import {
   isKind,
   isOutputAnchorKind,
   isOutputKind,
-  isUniformMathType,
+  isTextureColorSpace,
+  isTextureFilterMode,
+  isTextureWrapMode,
+  isUniformValueType,
   isValidParamValue,
   makeNode,
   nodeLabel,
   nodeSignature,
   paramsOf,
-  resolveAttributeDef,
   resolveGraphDetailed,
-  resolveUniformDef,
   tryConnectEdges,
   wouldAggregateCreateCycle,
   type AggregatePreviewSource,
   type Edge,
   type GNode,
   type Graph,
+  type MaterialUniformType,
   type MaterialUniformValue,
   type OutputKind,
   type ParamValue,
+  type TextureColorSpace,
+  type TextureFilterMode,
+  type TextureWrapMode,
 } from '../../graph'
 import type { MathType } from '../../math'
 import { sanitizeFileStem } from '../../utils/download'
@@ -66,7 +71,7 @@ import {
   type DocumentState,
 } from '../document/DocumentCodec'
 import { MAX_AGGREGATES } from '../document/DocumentLimits'
-import { applyLockedNodeSignature } from '../state/helpers'
+import { applyLockedNodeSignature, syncUniformNodeParams } from '../state/helpers'
 import type { GraphEditorState } from '../state/useGraphEditor'
 import { computeGraphAutoLayout } from './GraphAutoLayout'
 import {
@@ -121,11 +126,15 @@ function resolveUniformRefInput(
   customUniforms: readonly { id: string; name: string }[],
 ): string | undefined {
   if (!raw) return undefined
-  if (resolveUniformDef(raw, customUniforms as never)) return raw
+  if (customUniforms.some(u => u.id === raw)) return raw
   const byCustomName = customUniforms.find(u => u.name === raw)
   if (byCustomName) return byCustomName.id
-  const byBuiltinName = BUILTIN_MATERIAL_UNIFORMS.find(u => u.name === raw)
-  if (byBuiltinName) return byBuiltinName.id
+  const builtinHit = BUILTIN_MATERIAL_UNIFORMS.find(u => u.id === raw || u.name === raw)
+  if (builtinHit) {
+    throw new Error(
+      `「${raw}」属于引擎内置参数，uniform（自定义输入）节点仅支持绑定自定义输入；请改用对应具名纯输出节点（time / viewportInfo / cameraInfo / modelInfo）。`,
+    )
+  }
   return raw
 }
 
@@ -134,11 +143,15 @@ function resolveAttributeRefInput(
   customAttributes: readonly { id: string; name: string }[],
 ): string | undefined {
   if (!raw) return undefined
-  if (resolveAttributeDef(raw, customAttributes as never)) return raw
+  if (customAttributes.some(a => a.id === raw)) return raw
   const byCustomName = customAttributes.find(a => a.name === raw)
   if (byCustomName) return byCustomName.id
-  const byBuiltinName = BUILTIN_MATERIAL_ATTRIBUTES.find(a => a.name === raw)
-  if (byBuiltinName) return byBuiltinName.id
+  const builtinHit = BUILTIN_MATERIAL_ATTRIBUTES.find(a => a.id === raw || a.name === raw)
+  if (builtinHit) {
+    throw new Error(
+      `「${raw}」属于内置网格顶点属性，attribute（自定义几何属性）节点仅支持绑定自定义几何属性；请改用「geometry（网格几何）」或「uv（UV 坐标）」节点。`,
+    )
+  }
   return raw
 }
 
@@ -662,26 +675,50 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
         const p = params as BridgeMethodMap['manage_material_uniform']['params']
         let id = p.id
         if (p.action === 'add') {
-          if (p.type !== undefined && !isUniformMathType(p.type)) {
+          if (p.type !== undefined && !isUniformValueType(p.type)) {
             throw new Error(`不支持的 Uniform 类型「${p.type}」`)
+          }
+          if (p.colorSpace !== undefined && !isTextureColorSpace(p.colorSpace)) {
+            throw new Error(`不支持的贴图色彩空间「${p.colorSpace}」`)
+          }
+          if (p.wrap !== undefined && !isTextureWrapMode(p.wrap)) {
+            throw new Error(`不支持的贴图包裹模式「${p.wrap}」`)
+          }
+          if (p.filter !== undefined && !isTextureFilterMode(p.filter)) {
+            throw new Error(`不支持的贴图过滤模式「${p.filter}」`)
           }
           id = editor.addMaterialUniform({
             ...(p.name !== undefined ? { name: p.name } : {}),
-            ...(p.type !== undefined ? { type: p.type as MathType } : {}),
+            ...(p.type !== undefined ? { type: p.type as MaterialUniformType } : {}),
             ...(p.value !== undefined ? { value: p.value as MaterialUniformValue } : {}),
+            ...(p.colorSpace !== undefined ? { colorSpace: p.colorSpace as TextureColorSpace } : {}),
+            ...(p.wrap !== undefined ? { wrap: p.wrap as TextureWrapMode } : {}),
+            ...(p.filter !== undefined ? { filter: p.filter as TextureFilterMode } : {}),
           })
           if (!id) throw new Error('无法新增材质 Uniform：已达到项目上限')
         } else if (p.action === 'update') {
           if (!id || !editor.materialUniforms.value.some(u => u.id === id)) {
             throw new Error(`找不到要更新的自定义 Uniform「${id ?? ''}」`)
           }
-          if (p.type !== undefined && !isUniformMathType(p.type)) {
+          if (p.type !== undefined && !isUniformValueType(p.type)) {
             throw new Error(`不支持的 Uniform 类型「${p.type}」`)
+          }
+          if (p.colorSpace !== undefined && !isTextureColorSpace(p.colorSpace)) {
+            throw new Error(`不支持的贴图色彩空间「${p.colorSpace}」`)
+          }
+          if (p.wrap !== undefined && !isTextureWrapMode(p.wrap)) {
+            throw new Error(`不支持的贴图包裹模式「${p.wrap}」`)
+          }
+          if (p.filter !== undefined && !isTextureFilterMode(p.filter)) {
+            throw new Error(`不支持的贴图过滤模式「${p.filter}」`)
           }
           editor.updateMaterialUniform(id, {
             ...(p.name !== undefined ? { name: p.name } : {}),
-            ...(p.type !== undefined ? { type: p.type as MathType } : {}),
+            ...(p.type !== undefined ? { type: p.type as MaterialUniformType } : {}),
             ...(p.value !== undefined ? { value: p.value as MaterialUniformValue } : {}),
+            ...(p.colorSpace !== undefined ? { colorSpace: p.colorSpace as TextureColorSpace } : {}),
+            ...(p.wrap !== undefined ? { wrap: p.wrap as TextureWrapMode } : {}),
+            ...(p.filter !== undefined ? { filter: p.filter as TextureFilterMode } : {}),
           })
         } else {
           if (!id || !editor.materialUniforms.value.some(u => u.id === id)) {
@@ -1049,18 +1086,15 @@ export function createMcpCommandHandler(deps: McpCommandHandlerDeps) {
         const refInput = spec.refId ?? (typeof spec.params?.refId === 'string' ? spec.params.refId : undefined)
         const resolvedRef = resolveUniformRefInput(refInput, editor.materialUniforms.value)
         const targetDef =
-          (resolvedRef ? resolveUniformDef(resolvedRef, editor.materialUniforms.value) : undefined) ??
-          editor.materialUniforms.value[0] ??
-          BUILTIN_MATERIAL_UNIFORMS[0]
-        node.params = { refId: targetDef ? targetDef.id : '' }
-        applyLockedNodeSignature(node, targetDef ? targetDef.type : 'scalar')
+          (resolvedRef ? editor.materialUniforms.value.find(u => u.id === resolvedRef) : undefined) ??
+          editor.materialUniforms.value[0]
+        syncUniformNodeParams(node, targetDef ? targetDef.type : 'scalar', targetDef ? targetDef.id : '')
       } else if (spec.kind === 'attribute') {
         const refInput = spec.refId ?? (typeof spec.params?.refId === 'string' ? spec.params.refId : undefined)
         const resolvedRef = resolveAttributeRefInput(refInput, editor.materialAttributes.value)
         const targetDef =
-          (resolvedRef ? resolveAttributeDef(resolvedRef, editor.materialAttributes.value) : undefined) ??
-          editor.materialAttributes.value[0] ??
-          BUILTIN_MATERIAL_ATTRIBUTES[0]
+          (resolvedRef ? editor.materialAttributes.value.find(a => a.id === resolvedRef) : undefined) ??
+          editor.materialAttributes.value[0]
         node.params = { refId: targetDef ? targetDef.id : '' }
         applyLockedNodeSignature(node, targetDef ? targetDef.type : 'color')
       } else if (spec.kind === AGGREGATE_INPUT_KIND) {

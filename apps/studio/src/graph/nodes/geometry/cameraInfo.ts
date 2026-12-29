@@ -1,10 +1,10 @@
 /**
- * 相机参数聚合便捷节点（`cameraInfo`）。
+ * 相机参数聚合纯输出节点（`cameraInfo`）。
  * 统一聚合所有相机相关数据（位置、世界/观察视线方向、近远裁剪面及视图/投影/世界/法线矩阵），
- * 底层相机参数 100% 直接复用内置 `Uniform`（`builtin:uni:camera*`）单一数据源。
+ * 底层相机参数 100% 直接复用内置 `Uniform`（`builtin:uni:camera*`）单一数据源，并按端口惰性求值。
  */
 
-import { splitOutput } from '../../compile/ShaderOperations'
+import { lazySplitOutput } from '../../compile/ShaderOperations'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 
@@ -31,27 +31,18 @@ export const cameraInfoNode: NodeDefinition = defineNode({
   previewType: 'color',
   spatial: true,
   compile({ ops }) {
-    const position = ops.let(ops.uniform('builtin:uni:cameraPosition', 'color'))
-    const viewDir = ops.let(ops.normalize(ops.sub(position, ops.builtin('positionWorld'))))
-    const viewDirView = ops.let(ops.builtin('viewDirectionView'))
-    const near = ops.let(ops.uniform('builtin:uni:cameraNear', 'scalar'))
-    const far = ops.let(ops.uniform('builtin:uni:cameraFar', 'scalar'))
-    const viewMatrix = ops.let(ops.uniform('builtin:uni:cameraViewMatrix', 'mat4'))
-    const projectionMatrix = ops.let(ops.uniform('builtin:uni:cameraProjectionMatrix', 'mat4'))
-    const projectionInverse = ops.let(ops.uniform('builtin:uni:cameraProjectionMatrixInverse', 'mat4'))
-    const worldMatrix = ops.let(ops.uniform('builtin:uni:cameraWorldMatrix', 'mat4'))
-    const normalMatrix = ops.let(ops.uniform('builtin:uni:cameraNormalMatrix', 'mat3'))
-    return splitOutput(viewDir, {
-      position,
-      viewDir,
-      viewDirView,
-      near,
-      far,
-      viewMatrix,
-      projectionMatrix,
-      projectionInverse,
-      worldMatrix,
-      normalMatrix,
+    return lazySplitOutput('viewDir', {
+      position: () => ops.let(ops.uniform('builtin:uni:cameraPosition', 'color')),
+      viewDir: () =>
+        ops.let(ops.normalize(ops.sub(ops.uniform('builtin:uni:cameraPosition', 'color'), ops.builtin('positionWorld')))),
+      viewDirView: () => ops.let(ops.builtin('viewDirectionView')),
+      near: () => ops.let(ops.uniform('builtin:uni:cameraNear', 'scalar')),
+      far: () => ops.let(ops.uniform('builtin:uni:cameraFar', 'scalar')),
+      viewMatrix: () => ops.let(ops.uniform('builtin:uni:cameraViewMatrix', 'mat4')),
+      projectionMatrix: () => ops.let(ops.uniform('builtin:uni:cameraProjectionMatrix', 'mat4')),
+      projectionInverse: () => ops.let(ops.uniform('builtin:uni:cameraProjectionMatrixInverse', 'mat4')),
+      worldMatrix: () => ops.let(ops.uniform('builtin:uni:cameraWorldMatrix', 'mat4')),
+      normalMatrix: () => ops.let(ops.uniform('builtin:uni:cameraNormalMatrix', 'mat3')),
     })
   },
 })

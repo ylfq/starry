@@ -19,7 +19,6 @@ import {
   type NodeMaterial,
 } from 'three/webgpu'
 import {
-  BUILTIN_MATERIAL_ATTRIBUTES,
   aggregateDefsStructuralStamp,
   cloneAggregateDef,
   cloneMaterialAttributeDef,
@@ -297,15 +296,22 @@ export class ShaderRuntime {
     this.usesTime = result.animated
     this.requiredAttributes = nextDefs.attributes
     const builtinRefs = new Map<string, MaterialAttributeDef['type']>()
-    for (const node of result.resolved.nodes) {
-      if (node.kind !== 'attribute') continue
-      const refId = String(node.params.refId ?? '')
-      if (!refId.startsWith('builtin:attr:')) continue
-      const def = BUILTIN_MATERIAL_ATTRIBUTES.find(a => a.id === refId)
-      if (!def || def.name === 'position' || def.name === 'normal' || def.name === 'uv' || def.name === 'tangent') {
-        continue
+    for (const edge of result.resolved.edges) {
+      const fromNode = result.index.nodes.get(edge.from)
+      if (!fromNode) continue
+      if (fromNode.kind === 'geometry') {
+        if (edge.output === 'vertexColor' || edge.output === 'vertexAlpha') {
+          builtinRefs.set('color', 'color')
+        } else if (edge.output === 'skinIndex') {
+          builtinRefs.set('skinIndex', 'uvec4')
+        } else if (edge.output === 'skinWeight') {
+          builtinRefs.set('skinWeight', 'vec4')
+        }
+      } else if (fromNode.kind === 'uv') {
+        if (edge.output === 'uv1' || edge.output === 'uv2' || edge.output === 'uv3') {
+          builtinRefs.set(edge.output, 'uv')
+        }
       }
-      builtinRefs.set(def.name, def.type)
     }
     this.requiredBuiltinAttributes = [...builtinRefs.entries()].map(([name, type]) => ({ name, type }))
 

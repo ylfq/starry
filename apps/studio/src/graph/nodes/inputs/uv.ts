@@ -1,10 +1,10 @@
 /** 「UV 坐标（UV）」网格多通道纹理坐标输入节点定义。 */
 
-import { splitOutput } from '../../compile/ShaderOperations'
+import { lazySplitOutput } from '../../compile/ShaderOperations'
 import { defineNode } from '../../NodeDefinitionFactory'
 import type { NodeDefinition } from '../../GraphTypes'
 
-/** 输出网格 `uv` / `uv1` / `uv2` / `uv3` 四通道二维纹理坐标的节点。 */
+/** 输出网格 `uv` / `uv1` / `uv2` / `uv3` 四通道二维纹理坐标与 `pointUV` 的纯输出节点。 */
 export const uvNode: NodeDefinition = defineNode({
   kind: 'uv',
   label: 'UV 坐标',
@@ -22,11 +22,12 @@ export const uvNode: NodeDefinition = defineNode({
   previewType: 'uv',
   spatial: true,
   compile({ ops }) {
-    const uv0 = ops.let(ops.attribute('builtin:attr:uv', 'uv'))
-    const uv1 = ops.let(ops.attribute('builtin:attr:uv1', 'uv'))
-    const uv2 = ops.let(ops.attribute('builtin:attr:uv2', 'uv'))
-    const uv3 = ops.let(ops.attribute('builtin:attr:uv3', 'uv'))
-    const pointUV = ops.let(ops.builtin('pointUV'))
-    return splitOutput(uv0, { uv0, uv1, uv2, uv3, pointUV })
+    return lazySplitOutput('uv0', {
+      uv0: () => ops.let(ops.attribute('builtin:attr:uv', 'uv')),
+      uv1: () => ops.let(ops.attribute('builtin:attr:uv1', 'uv')),
+      uv2: () => ops.let(ops.attribute('builtin:attr:uv2', 'uv')),
+      uv3: () => ops.let(ops.attribute('builtin:attr:uv3', 'uv')),
+      pointUV: () => ops.let(ops.builtin('pointUV')),
+    })
   },
 })

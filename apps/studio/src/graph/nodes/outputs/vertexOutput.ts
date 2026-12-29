@@ -30,7 +30,9 @@ const vertexOutputParams: ParamSpec[] = [
     ],
     {
       section: '裁剪空间管线',
-      segmented: true,
+      control: 'segmented',
+      inlineStyle: 'select',
+      inline: true,
       description:
         '裁剪空间顶点变形后自动同步更新片元光照法线：「平滑重算」经顶点切平面微差分逆投影精确求解平滑曲面法线；「切面偏导」按变形后片元偏导求折面法线；「保持原法线」不更新法线',
     },

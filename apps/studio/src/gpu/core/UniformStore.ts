@@ -7,6 +7,7 @@
 import { uint, uniform } from 'three/tsl'
 import type { Node, UniformNode } from 'three/webgpu'
 import {
+  isTextureUniformType,
   uniformValueToLanes,
   type AggregateNodeDef,
   type GNode,
@@ -212,7 +213,7 @@ export class UniformStore {
       const defId = entry.materialDefId
       if (defId === undefined) continue
       const def = defMap.get(defId)
-      if (!def) continue
+      if (!def || isTextureUniformType(def.type)) continue
       let lanes = lanesCache.get(defId)
       if (!lanes) {
         lanes = uniformValueToLanes(def.value, def.type)

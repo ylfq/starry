@@ -4,7 +4,7 @@
  * 将 19 种原生 WGSL 类型分配到色轮中清晰区分的色相区间。
  */
 
-import type { PortType } from '../graph'
+import { UNIFORM_TEXTURE_TYPES, type MaterialUniformType, type PortType, type TexturePortType } from '../graph'
 import { typeName, type MathType } from '../math'
 
 /** 单个端口类型的展示元数据。 */
@@ -19,14 +19,45 @@ export interface PortStyle {
   short: string
 }
 
-const typed = (type: PortType, color: string, name: string, short: string = typeName(type)): PortStyle => ({
+const typed = (type: MathType, color: string, name: string, short: string = typeName(type)): PortStyle => ({
   color,
   name,
   shader: typeName(type),
   short,
 })
 
-/** 全部 19 种端口类型的统一视觉样式表。 */
+/** 四类 WebGPU 纹理句柄端口与 Uniform 的展示样式元数据。 */
+export const TEXTURE_PORT_STYLES: Record<TexturePortType, PortStyle> = {
+  texture2d: {
+    color: '#D4956A',
+    name: '二维纹理',
+    shader: 'texture_2d<f32>',
+    short: 'tex2d',
+  },
+  textureCube: {
+    color: '#5AB8F0',
+    name: '立方体贴图',
+    shader: 'texture_cube<f32>',
+    short: 'texCube',
+  },
+  texture3d: {
+    color: '#A986F5',
+    name: '三维体纹理',
+    shader: 'texture_3d<f32>',
+    short: 'tex3d',
+  },
+  texture2dArray: {
+    color: '#E09F5A',
+    name: '二维纹理数组',
+    shader: 'texture_2d_array<f32>',
+    short: 'tex2d[]',
+  },
+}
+
+/** 二维纹理句柄展示样式兼容别名。 */
+export const TEXTURE_UNIFORM_STYLE: PortStyle = TEXTURE_PORT_STYLES.texture2d
+
+/** 全部 23 种端口类型（19 种 WGSL 数学类型 + 4 种 WebGPU 纹理句柄）的统一视觉样式表。 */
 export const portTypes: Record<PortType, PortStyle> = {
   // 浮点类型（高辨识度主色：青 / 翠绿 / 暖金橙 / 洋红）
   scalar: typed('scalar', '#48D8E8', '浮点标量', 'f32'),
@@ -52,13 +83,23 @@ export const portTypes: Record<PortType, PortStyle> = {
   mat2: typed('mat2', '#D2B5FF', '2 × 2 矩阵', 'mat2'),
   mat3: typed('mat3', '#B68EFF', '3 × 3 矩阵', 'mat3'),
   mat4: typed('mat4', '#9E6EFF', '4 × 4 矩阵', 'mat4'),
+  // 纹理资源句柄
+  texture2d: TEXTURE_PORT_STYLES.texture2d,
+  textureCube: TEXTURE_PORT_STYLES.textureCube,
+  texture3d: TEXTURE_PORT_STYLES.texture3d,
+  texture2dArray: TEXTURE_PORT_STYLES.texture2dArray,
+}
+
+/** 查询材质级 Uniform 类型（含 19 种 WGSL 数学类型与 `texture2d`）对应的视觉展示样式。 */
+export function uniformTypeStyle(type: MaterialUniformType): PortStyle {
+  return portTypes[type]
 }
 
 /** 分组下拉菜单兼容结构（避免适配器层反向依赖 Vue 组件类型）。 */
-export interface TypeSelectGroup {
+export interface TypeSelectGroup<TValue extends string = MathType> {
   readonly label: string
   readonly options: readonly {
-    readonly value: MathType
+    readonly value: TValue
     readonly label: string
     readonly badge: string
     readonly dotColor: string
@@ -75,7 +116,7 @@ const RAW_WGSL_TYPE_GROUPS: readonly { readonly label: string; readonly types: r
 
 function buildTypeSelectGroups(
   groups: readonly { readonly label: string; readonly types: readonly MathType[] }[],
-): readonly TypeSelectGroup[] {
+): readonly TypeSelectGroup<MathType>[] {
   return groups.map(grp => ({
     label: grp.label,
     options: grp.types.map(t => ({
@@ -87,10 +128,24 @@ function buildTypeSelectGroups(
   }))
 }
 
-/** 全部 19 种 WGSL 类型的标准分组选项表（供自定义节点端口与材质 Uniform 共用）。 */
-export const WGSL_ALL_TYPE_SELECT_GROUPS: readonly TypeSelectGroup[] = buildTypeSelectGroups(RAW_WGSL_TYPE_GROUPS)
+/** 全部 19 种 WGSL 数学类型的标准分组选项表（供自定义节点纯运算端口使用）。 */
+export const WGSL_ALL_TYPE_SELECT_GROUPS: readonly TypeSelectGroup<MathType>[] = buildTypeSelectGroups(RAW_WGSL_TYPE_GROUPS)
+
+/** 材质级 Uniform 支持的全部 23 种类型分组选项表（19 种 WGSL 数学类型 + 4 种 WebGPU 纹理类型）。 */
+export const WGSL_UNIFORM_TYPE_SELECT_GROUPS: readonly TypeSelectGroup<MaterialUniformType>[] = [
+  ...WGSL_ALL_TYPE_SELECT_GROUPS,
+  {
+    label: '纹理贴图',
+    options: UNIFORM_TEXTURE_TYPES.map(t => ({
+      value: t,
+      label: TEXTURE_PORT_STYLES[t].name,
+      badge: TEXTURE_PORT_STYLES[t].shader,
+      dotColor: TEXTURE_PORT_STYLES[t].color,
+    })),
+  },
+]
 
 /** 顶点属性支持的 12 种浮点与整数 WGSL 类型分组选项表（供材质 Attribute 使用）。 */
-export const WGSL_ATTRIBUTE_TYPE_SELECT_GROUPS: readonly TypeSelectGroup[] = buildTypeSelectGroups(
+export const WGSL_ATTRIBUTE_TYPE_SELECT_GROUPS: readonly TypeSelectGroup<MathType>[] = buildTypeSelectGroups(
   RAW_WGSL_TYPE_GROUPS.slice(0, 3),
 )

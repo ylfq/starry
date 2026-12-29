@@ -52,9 +52,9 @@ export const NODE_DOMAIN_BY_ID: Readonly<Record<NodeDomainId, NodeDomainSpec>> =
   Object.fromEntries(NODE_DOMAINS.map(d => [d.id, d])) as Record<NodeDomainId, NodeDomainSpec>,
 )
 
-/** 全量 168 节点在 21 个正交子分类中的权威归属表。 */
+/** 全量内建节点在 21 个正交子分类中的权威归属表。 */
 export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
-  // ── 1. 接口（数据输入、节点接口、几何流与管线终点，17 节点） ──
+  // ── 1. 接口（数据输入、节点接口、几何流与管线终点） ──
   {
     id: 'io-input',
     domain: 'io',
@@ -62,7 +62,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     shortName: '输入',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: ['uv', 'time', 'value', 'wgsl.value', 'uniform'],
+    kinds: ['uv', 'time', 'viewportInfo', 'wgsl.value', 'uniform'],
   },
   {
     id: 'io-geometry',
@@ -71,7 +71,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     shortName: '几何',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: ['position', 'normal', 'tangent', 'vertexColor', 'vertexIndex', 'attribute', 'varying'],
+    kinds: ['geometry', 'attribute', 'varying'],
   },
   {
     id: 'io-output',
@@ -101,15 +101,15 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     kinds: ['reroute'],
   },
 
-  // ── 2. 空间（视角朝向、空间矩阵变换、向量线性代数与构造拆分，29 节点） ──
+  // ── 2. 空间（视角与模型上下文、空间矩阵变换、向量线性代数与构造拆分） ──
   {
     id: 'space-view',
     domain: 'space',
-    name: '视角与表面',
-    shortName: '视角',
+    name: '视角与模型',
+    shortName: '视角模型',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: ['cameraInfo', 'frontFacing', 'fresnel'],
+    kinds: ['cameraInfo', 'modelInfo', 'fresnel'],
   },
   {
     id: 'space-transform',
@@ -118,17 +118,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     shortName: '变换',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: [
-      'transform',
-      'transformMatrix',
-      'localToWorld',
-      'worldToLocal',
-      'localToView',
-      'worldToView',
-      'viewToWorld',
-      'toClipSpace',
-      'tangentTransform',
-    ],
+    kinds: ['transform', 'transformMatrix', 'spaceTransform', 'toClipSpace', 'tangentTransform'],
   },
   {
     id: 'space-vector',
@@ -345,7 +335,7 @@ export const NODE_CATEGORIES: readonly NodeCategorySpec[] = [
     shortName: '纹理法线',
     layout: 'list',
     defaultFoldedInAll: false,
-    kinds: ['imageTexture', 'parallaxUV', 'triplanarCoord', 'triplanarBlend', 'heightToNormal', 'normalBlend'],
+    kinds: ['sampleTexture', 'textureSize', 'parallaxUV', 'triplanarCoord', 'triplanarBlend', 'heightToNormal', 'normalBlend'],
   },
   {
     id: 'surface-color',
@@ -386,9 +376,13 @@ for (const cat of NODE_CATEGORIES) {
 const INPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set([
   'uv',
   'time',
-  'value',
+  'viewportInfo',
+  'geometry',
+  'modelInfo',
+  'cameraInfo',
   'wgsl.value',
   'uniform',
+  'attribute',
   'aggregateInput',
 ])
 const OUTPUT_ANCHOR_KINDS: ReadonlySet<string> = new Set([
@@ -427,7 +421,6 @@ const PURE_AGGREGATE_CATEGORIES: ReadonlySet<string> = new Set([
 
 /** 聚合节点内部严格允许使用的零散纯计算内建节点白名单（常量、仿射变换矩阵、纯数学法线/三平面混合）。 */
 const PURE_AGGREGATE_EXTRA_KINDS: ReadonlySet<string> = new Set([
-  'value',
   'wgsl.value',
   'reroute',
   'transform',

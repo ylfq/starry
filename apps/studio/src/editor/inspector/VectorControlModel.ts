@@ -6,13 +6,15 @@
 
 import {
   definitionOf,
+  isMathPortType,
   isMatrixTransformKind,
   isNoiseKind,
+  portTypeName,
   signaturePivot,
   type GNode,
   type NodeSignature,
 } from '../../graph'
-import { scalarTypes, scalarWgsl, typeName, typeTraits, type ScalarType, type Width } from '../../math'
+import { scalarTypes, scalarWgsl, typeTraits, type ScalarType, type Width } from '../../math'
 
 /** 「维度 N × 标量类型 T」独立药丸切换控件模型。 */
 export interface VectorControlModel {
@@ -47,14 +49,14 @@ export function buildVectorControls(
 
   const entries = sigs.map(sig => {
     const pivot = signaturePivot(sig)
-    return pivot ? { sig, traits: typeTraits(pivot) } : null
+    return pivot && isMathPortType(pivot) ? { sig, traits: typeTraits(pivot) } : null
   })
   if (entries.some(e => e === null || e.traits.shape === 'mat')) return null
   const typed = entries as { sig: NodeSignature; traits: ReturnType<typeof typeTraits> }[]
   if (!typed.some(e => e.traits.shape === 'vec')) return null
 
   const activePivot = signaturePivot(activeSig)
-  if (!activePivot) return null
+  if (!activePivot || !isMathPortType(activePivot)) return null
   const activeTraits = typeTraits(activePivot)
 
   const presentWidths = widthOrder.filter(w => typed.some(e => e.traits.width === w))
@@ -113,13 +115,13 @@ export function buildSelectableSignatures(
   return sigs.map(sig => {
     const label = isMatrixTransformKind(node.kind)
       ? sig.id === 'mat3' || sig.id === 'uv'
-        ? `二维空间 · ${typeName(sig.output ?? 'uv')}`
-        : `三维空间 · ${typeName(sig.output ?? 'color')}`
+        ? `二维空间 · ${portTypeName(sig.output ?? 'uv')}`
+        : `三维空间 · ${portTypeName(sig.output ?? 'color')}`
       : isNoiseKind(node.kind)
         ? sig.id === 'uv'
           ? '二维 · vec2<f32>'
           : '三维 · vec3<f32>'
-        : typeName(sig.output ?? sig.previewType ?? 'scalar')
+        : portTypeName(sig.output ?? sig.previewType ?? 'scalar')
     return {
       id: sig.id,
       label,

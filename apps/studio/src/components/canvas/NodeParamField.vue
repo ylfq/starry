@@ -8,8 +8,7 @@
 import { computed } from 'vue'
 import {
   nodeLabel,
-  resolveAttributeDef,
-  resolveUniformDef,
+  resolveEnumControlStyle,
   type AggregatePortDef,
   type GNode,
   type MaterialAttributeDef,
@@ -81,9 +80,9 @@ const selectedMaterialDef = computed(() => {
   const refId = typeof current.value === 'string' ? current.value : ''
   if (!refId) return undefined
   return props.node.kind === 'uniform'
-    ? resolveUniformDef(refId, customUniformOptions.value)
+    ? customUniformOptions.value.find(u => u.id === refId)
     : props.node.kind === 'attribute'
-      ? resolveAttributeDef(refId, customAttributeOptions.value)
+      ? customAttributeOptions.value.find(a => a.id === refId)
       : undefined
 })
 
@@ -116,6 +115,31 @@ const aggregateInputSelectOptions = computed<readonly StudioSelectOption[]>(() =
 
 function commitAggregateInputRef(portKey: string): void {
   emit('change', portKey)
+  emit('finish')
+}
+
+const enumSelectOptions = computed<readonly StudioSelectOption[]>(() =>
+  props.param.type === 'enum'
+    ? props.param.options.map(opt => ({
+        value: opt.value,
+        label: opt.label,
+      }))
+    : [],
+)
+
+/** 按参数显式配置的 `inlineStyle` / `control` / `segmented` 决定卡片行内渲染为横向菜单还是下拉选择。 */
+const useInlineSegmentedEnum = computed(
+  () => props.param.type === 'enum' && resolveEnumControlStyle(props.param, 'inline') === 'segmented',
+)
+
+function commitEnum(nextVal: string): void {
+  if (String(current.value ?? '') === nextVal) return
+  emit('change', nextVal)
+  emit('finish')
+}
+
+function commitBoolean(): void {
+  emit('change', !Boolean(current.value))
   emit('finish')
 }
 </script>
@@ -192,6 +216,57 @@ function commitAggregateInputRef(portKey: string): void {
         search-placeholder="搜索输入端口…"
         @change="commitAggregateInputRef"
       />
+    </template>
+
+    <template v-else-if="param.type === 'enum'">
+      <span v-if="useInlineSegmentedEnum" class="inline-enum-seg" role="group" :aria-label="name">
+        <span class="inline-enum-label">{{ displayLabel }}</span>
+        <span class="inline-seg-pills">
+          <button
+            v-for="opt in param.options"
+            :key="opt.value"
+            type="button"
+            :title="opt.label"
+            :class="{ active: String(current) === opt.value }"
+            :aria-pressed="String(current) === opt.value"
+            @click="commitEnum(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </span>
+      </span>
+      <span v-else class="inline-enum-select">
+        <span class="inline-enum-label">{{ displayLabel }}</span>
+        <StudioSelect
+          class="inline-enum-trigger"
+          :model-value="String(current ?? '')"
+          :options="enumSelectOptions"
+          :aria-label="name"
+          size="xs"
+          align="right"
+          :menu-min-width="148"
+          @change="commitEnum"
+        />
+      </span>
+    </template>
+
+    <template v-else-if="param.type === 'boolean'">
+      <button
+        type="button"
+        class="inline-bool-bar"
+        :class="{ active: Boolean(current) }"
+        :aria-pressed="Boolean(current)"
+        :aria-label="name"
+        @click="commitBoolean"
+      >
+        <span class="bar-left">
+          <span>{{ displayLabel }}</span>
+        </span>
+        <span class="inline-bool-pill">
+          <i />
+          <span>{{ current ? '开' : '关' }}</span>
+        </span>
+      </button>
     </template>
 
     <template v-else>
@@ -372,5 +447,138 @@ function commitAggregateInputRef(portKey: string): void {
 .inline-def-select {
   width: 100%;
   height: 100%;
+}
+.inline-enum-seg,
+.inline-enum-select {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 174, 214, 0.16);
+  background: #131c2c;
+}
+.inline-enum-seg {
+  padding: 0 2px 0 7px;
+}
+.inline-enum-select {
+  padding: 0 0 0 7px;
+}
+.inline-enum-label {
+  font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  font-size: 10.5px;
+  color: #b4c6de;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.inline-seg-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  height: 16px;
+  max-width: 72%;
+  min-width: 0;
+  padding: 1px;
+  border-radius: 3px;
+  background: #080d16;
+  border: 1px solid rgba(148, 174, 214, 0.12);
+  flex-shrink: 1;
+}
+.inline-seg-pills button {
+  min-width: 0;
+  height: 100%;
+  padding: 0 4.5px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: #879cb8;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background-color 0.1s ease,
+    color 0.1s ease;
+}
+.inline-seg-pills button:hover {
+  color: #e2efff;
+  background: rgba(148, 174, 214, 0.1);
+}
+.inline-seg-pills button.active {
+  background: rgba(56, 232, 255, 0.2);
+  color: #ebfcff;
+  font-weight: 580;
+  box-shadow: inset 0 0 0 1px rgba(56, 232, 255, 0.46);
+}
+.inline-enum-trigger {
+  flex: 0 1 60%;
+  min-width: 82px;
+  height: 20px;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0 3px 3px 0;
+}
+.inline-bool-bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 174, 214, 0.16);
+  background: #131c2c;
+  color: #b4c6de;
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.1s ease,
+    border-color 0.1s ease,
+    color 0.1s ease;
+}
+.inline-bool-bar:hover {
+  background: #1a263b;
+  border-color: rgba(148, 174, 214, 0.3);
+  color: #e2efff;
+}
+.inline-bool-bar.active {
+  background: rgba(56, 232, 255, 0.11);
+  border-color: rgba(56, 232, 255, 0.38);
+  color: #e8fcff;
+}
+.inline-bool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 10px/1 var(--canvas-mono, monospace);
+  color: #7c92ad;
+  flex-shrink: 0;
+}
+.inline-bool-pill i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #53667f;
+}
+.inline-bool-bar.active .inline-bool-pill {
+  color: #4eeeff;
+}
+.inline-bool-bar.active .inline-bool-pill i {
+  background: #38e8ff;
+  box-shadow: 0 0 6px rgba(56, 232, 255, 0.85);
 }
 </style>

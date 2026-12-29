@@ -96,6 +96,7 @@ export interface StudioEditorContext {
     readonly remove: (hardDelete?: boolean) => void
     readonly resetCurrent: () => void
     readonly uploadAsset: (nodeId: string, paramKey: string, record: TextureAssetRecord) => void
+    readonly uploadUniformAsset: (uniformId: string, record: TextureAssetRecord) => void
     readonly createAggregate: () => void
     readonly enterAggregate: (id: string) => void
     readonly exitAggregate: (toDepth?: number) => void

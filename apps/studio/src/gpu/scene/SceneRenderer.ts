@@ -40,6 +40,7 @@ import {
   type NodeMaterial,
   type Skeleton,
 } from 'three/webgpu'
+import { cloneMaterialUniformDef, type MaterialUniformDef } from '../../graph'
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
 import { getModelBlob } from '../assets/ModelBlobStore'
 import { TextureAssetStore } from '../assets/TextureAssetStore'
@@ -63,10 +64,13 @@ import {
   type RestPoseNodeSnapshot,
 } from './ModelImporter'
 import {
+  applySceneUniformOverrides,
   createDefaultSceneCamera,
+  meshOverrideKey,
   resolveDragAffectedMeshes,
   resolveMeshAssignment,
   resolveModelAnimationState,
+  slotAssignmentKey,
   type SceneCameraState,
   type SceneDiagnostic,
   type SceneDocument,
@@ -160,6 +164,11 @@ export class SceneRenderer {
     shallowRef({})
   readonly runtimeStatuses: Ref<Readonly<Record<string, { status: ShaderRuntimeStatus; error: string }>>> =
     shallowRef({})
+  /** 各引用着色器（按 `refId` 索引）声明的自定义 Uniform 定义清单，供场景检查器渲染控制面板。 */
+  readonly shaderUniformDefs: Ref<Readonly<Record<string, readonly MaterialUniformDef[]>>> = shallowRef({})
+  /** 各引用着色器（按 `refId` 索引）自带的项目贴图资产元数据，供贴图 Uniform 覆盖下拉复用。 */
+  readonly shaderAssets: Ref<Readonly<Record<string, Readonly<Record<string, TextureAssetRecord>>>>> =
+    shallowRef({})
   readonly diagnostics: Ref<readonly SceneDiagnostic[]> = shallowRef([])
 
   private readonly ctx: GPUContext
@@ -182,6 +191,11 @@ export class SceneRenderer {
   private readonly loadingModelBlobs = new Map<string, Promise<void>>()
   private readonly missingBlobModels = new Set<string>()
   private readonly runtimes = new Map<string, ShaderRuntime>()
+  /** 仅当某个材质槽设置了独立 `slotUniformOverrides` 时按需创建的槽位专属运行时（键为 `${slotKey}::${refId}`）。 */
+  private readonly slotRuntimes = new Map<string, ShaderRuntime>()
+  /** 每个引用着色器最新加载的原始负载（未叠加场景 Uniform 覆盖），供引用级与槽位级覆盖实时合并。 */
+  private readonly basePayloads = new Map<string, ShaderProjectPayload>()
+  private readonly shaderAssetsByRef = new Map<string, Readonly<Record<string, TextureAssetRecord>>>()
   private readonly combinedAssets: Record<string, TextureAssetRecord> = {}
   private readonly missingAttrDiagnostics = new Map<string, SceneDiagnostic[]>()
 
@@ -260,7 +274,7 @@ export class SceneRenderer {
         this.activeSurface.target = this.ctx.attach(this.activeSurface.canvas)
       }
       this.ensureBuiltinMaterials()
-      for (const rt of this.runtimes.values()) {
+      for (const rt of this.allRuntimes()) {
         rt.handleDeviceRecovered(this.toneMapping)
       }
       this.reapplyAllMeshMaterials()
@@ -271,7 +285,7 @@ export class SceneRenderer {
       if (status === 'ready') {
         this.scene.background = this.ctx.envBackgroundTexture
         this.ensureBuiltinMaterials()
-        for (const rt of this.runtimes.values()) {
+        for (const rt of this.allRuntimes()) {
           if (rt.status === 'idle' || (!rt.material && rt.status !== 'missing' && rt.status !== 'error')) {
             rt.recompile(this.toneMapping)
           }
@@ -281,6 +295,11 @@ export class SceneRenderer {
         this.markDirty()
       }
     })
+  }
+
+  private *allRuntimes(): IterableIterator<ShaderRuntime> {
+    yield* this.runtimes.values()
+    yield* this.slotRuntimes.values()
   }
 
   /** 注册按项目 ID 加载着色器数据的异步读取器（由 `editor/scene/` 注入）。 */
@@ -350,7 +369,7 @@ export class SceneRenderer {
     if (this.toneMapping === mode) return
     this.toneMapping = mode
     this.ensureBuiltinMaterials()
-    for (const rt of this.runtimes.values()) {
+    for (const rt of this.allRuntimes()) {
       rt.recompile(mode)
     }
     this.syncCompileProgress()
@@ -367,7 +386,7 @@ export class SceneRenderer {
   setPlayback(playing: boolean, seconds: number): void {
     this.playing = playing
     this.seconds = seconds
-    for (const rt of this.runtimes.values()) {
+    for (const rt of this.allRuntimes()) {
       rt.setSeconds(seconds)
     }
     this.markDirty()
@@ -376,7 +395,7 @@ export class SceneRenderer {
   setSeconds(seconds: number): void {
     if (Object.is(this.seconds, seconds)) return
     this.seconds = seconds
-    for (const rt of this.runtimes.values()) {
+    for (const rt of this.allRuntimes()) {
       rt.setSeconds(seconds)
     }
     if (this.hasAnimatedShader.value) {
@@ -486,8 +505,12 @@ export class SceneRenderer {
     }
 
     this.ensureBuiltinMaterials()
+    if (doc.assets) {
+      this.mergeTextureAssets(doc.assets)
+    }
     this.reconcileModels(doc.models)
     this.reconcileShaderRefs(doc)
+    this.reconcileSlotRuntimes(doc)
     this.reapplyAllMeshMaterials()
     this.rebuildHighlightOverlay()
     this.rebuildDiagnostics()
@@ -530,9 +553,20 @@ export class SceneRenderer {
     for (const rt of this.runtimes.values()) {
       if (rt.projectId !== projectId) continue
       matched = true
-      rt.syncPayload(payload, this.toneMapping, { alreadyResolved: true })
+      this.basePayloads.set(rt.refId, payload)
+      if (assets) this.shaderAssetsByRef.set(rt.refId, { ...assets })
+      const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
+      const effectivePayload: ShaderProjectPayload = {
+        ...payload,
+        uniforms: applySceneUniformOverrides(payload.uniforms, refEntry?.uniformOverrides),
+      }
+      rt.syncPayload(effectivePayload, this.toneMapping, { alreadyResolved: true })
     }
     if (matched) {
+      this.syncShaderMetaRefs()
+      if (this.activeDoc) {
+        this.reconcileSlotRuntimes(this.activeDoc, true)
+      }
       this.syncCompileProgress()
       this.markDirty()
     }
@@ -549,11 +583,29 @@ export class SceneRenderer {
     for (const rt of matching) {
       if (this.runtimes.get(rt.refId) !== rt) continue
       if (!loaded.ok) {
+        this.basePayloads.delete(rt.refId)
+        this.shaderAssetsByRef.delete(rt.refId)
         rt.markMissing(loaded.reason)
       } else {
-        if (loaded.assets) this.mergeTextureAssets(loaded.assets)
-        rt.syncPayload(loaded.payload, this.toneMapping)
+        if (loaded.assets) {
+          this.mergeTextureAssets(loaded.assets)
+          this.shaderAssetsByRef.set(rt.refId, { ...loaded.assets })
+        } else {
+          this.shaderAssetsByRef.delete(rt.refId)
+        }
+        this.basePayloads.set(rt.refId, loaded.payload)
+        const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
+        const effectivePayload: ShaderProjectPayload = {
+          ...loaded.payload,
+          uniforms: applySceneUniformOverrides(loaded.payload.uniforms, refEntry?.uniformOverrides),
+        }
+        rt.syncPayload(effectivePayload, this.toneMapping)
       }
+    }
+    this.syncShaderMetaRefs()
+    if (this.activeDoc) {
+      this.reconcileSlotRuntimes(this.activeDoc)
+      this.reapplyAllMeshMaterials()
     }
     this.syncCompileProgress()
     this.markDirty()
@@ -1038,12 +1090,30 @@ export class SceneRenderer {
     inst.meshes.clear()
   }
 
+  private syncShaderMetaRefs(): void {
+    const nextDefs: Record<string, readonly MaterialUniformDef[]> = {}
+    for (const [refId, payload] of this.basePayloads) {
+      nextDefs[refId] = (payload.uniforms ?? []).map(cloneMaterialUniformDef)
+    }
+    this.shaderUniformDefs.value = nextDefs
+
+    const nextAssets: Record<string, Readonly<Record<string, TextureAssetRecord>>> = {}
+    for (const [refId, recMap] of this.shaderAssetsByRef) {
+      nextAssets[refId] = recMap
+    }
+    this.shaderAssets.value = nextAssets
+  }
+
   private reconcileShaderRefs(doc: SceneDocument): void {
     const keepRefIds = new Set(doc.shaderRefs.map(r => r.refId))
+    let metaChanged = false
     for (const [refId, rt] of this.runtimes) {
       if (!keepRefIds.has(refId)) {
         rt.dispose()
         this.runtimes.delete(refId)
+        this.basePayloads.delete(refId)
+        this.shaderAssetsByRef.delete(refId)
+        metaChanged = true
       }
     }
 
@@ -1055,7 +1125,23 @@ export class SceneRenderer {
         if (projectChanged || outputChanged) {
           existing.projectId = refEntry.projectId
           existing.output = refEntry.output
+          if (projectChanged) {
+            this.basePayloads.delete(refEntry.refId)
+            this.shaderAssetsByRef.delete(refEntry.refId)
+            metaChanged = true
+          }
           void this.loadShaderIntoRuntime(existing)
+        } else {
+          const basePayload = this.basePayloads.get(refEntry.refId)
+          if (basePayload) {
+            existing.syncPayload(
+              {
+                ...basePayload,
+                uniforms: applySceneUniformOverrides(basePayload.uniforms, refEntry.uniformOverrides),
+              },
+              this.toneMapping,
+            )
+          }
         }
         continue
       }
@@ -1076,6 +1162,69 @@ export class SceneRenderer {
       this.runtimes.set(refEntry.refId, rt)
       void this.loadShaderIntoRuntime(rt)
     }
+
+    if (metaChanged) {
+      this.syncShaderMetaRefs()
+    }
+  }
+
+  /** 为设置了材质槽级 Uniform 覆盖的槽位按需创建、同步或回收独立 `ShaderRuntime`。 */
+  private reconcileSlotRuntimes(doc: SceneDocument, alreadyResolved = false): void {
+    const neededKeys = new Set<string>()
+    const refById = new Map(doc.shaderRefs.map(r => [r.refId, r]))
+    const allSlotOverrides = doc.slotUniformOverrides ?? {}
+
+    for (const [sKey, slotOvMap] of Object.entries(allSlotOverrides)) {
+      if (!slotOvMap || Object.keys(slotOvMap).length === 0) continue
+      const refId = doc.slotAssignments[sKey]
+      if (!refId) continue
+      const refEntry = refById.get(refId)
+      if (!refEntry) continue
+      const basePayload = this.basePayloads.get(refId)
+      if (!basePayload || !basePayload.uniforms || basePayload.uniforms.length === 0) continue
+
+      const hasMatchingOverride = basePayload.uniforms.some(u => Object.hasOwn(slotOvMap, u.id))
+      if (!hasMatchingOverride) continue
+
+      const rtKey = `${sKey}::${refId}`
+      neededKeys.add(rtKey)
+      let slotRt = this.slotRuntimes.get(rtKey)
+      if (!slotRt) {
+        slotRt = new ShaderRuntime(rtKey, refEntry.projectId, refEntry.output, this.ctx, this.sharedAssets, {
+          onMaterialSwapped: () => {
+            this.reapplyAllMeshMaterials()
+            this.rebuildDiagnostics()
+            this.syncCompileProgress()
+            this.markDirty()
+          },
+          onUniformUpdated: () => {
+            this.syncCompileProgress()
+            this.markDirty()
+          },
+        })
+        slotRt.setSeconds(this.seconds)
+        this.slotRuntimes.set(rtKey, slotRt)
+      } else {
+        slotRt.projectId = refEntry.projectId
+        slotRt.output = refEntry.output
+      }
+
+      slotRt.syncPayload(
+        {
+          ...basePayload,
+          uniforms: applySceneUniformOverrides(basePayload.uniforms, refEntry.uniformOverrides, slotOvMap),
+        },
+        this.toneMapping,
+        { alreadyResolved },
+      )
+    }
+
+    for (const [rtKey, rt] of this.slotRuntimes) {
+      if (!neededKeys.has(rtKey)) {
+        rt.dispose()
+        this.slotRuntimes.delete(rtKey)
+      }
+    }
   }
 
   private async loadShaderIntoRuntime(rt: ShaderRuntime): Promise<void> {
@@ -1084,11 +1233,32 @@ export class SceneRenderer {
     const loaded = await this.shaderLoader(projectId)
     if (this.disposed || this.runtimes.get(rt.refId) !== rt || rt.projectId !== projectId) return
     if (!loaded.ok) {
+      this.basePayloads.delete(rt.refId)
+      this.shaderAssetsByRef.delete(rt.refId)
+      this.syncShaderMetaRefs()
       rt.markMissing(loaded.reason)
       return
     }
-    if (loaded.assets) this.mergeTextureAssets(loaded.assets)
-    rt.syncPayload(loaded.payload, this.toneMapping)
+    if (loaded.assets) {
+      this.mergeTextureAssets(loaded.assets)
+      this.shaderAssetsByRef.set(rt.refId, { ...loaded.assets })
+    } else {
+      this.shaderAssetsByRef.delete(rt.refId)
+    }
+    this.basePayloads.set(rt.refId, loaded.payload)
+    this.syncShaderMetaRefs()
+    const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
+    rt.syncPayload(
+      {
+        ...loaded.payload,
+        uniforms: applySceneUniformOverrides(loaded.payload.uniforms, refEntry?.uniformOverrides),
+      },
+      this.toneMapping,
+    )
+    if (this.activeDoc) {
+      this.reconcileSlotRuntimes(this.activeDoc)
+      this.reapplyAllMeshMaterials()
+    }
     this.syncCompileProgress()
   }
 
@@ -1107,12 +1277,16 @@ export class SceneRenderer {
       const inst = this.loadedModels.get(model.id)
       if (!inst) continue
       for (const m of inst.meshes.values()) {
+        const meshOv = doc.meshOverrides[meshOverrideKey(model.id, m.path)]
         const target = resolveMeshAssignment(doc, model.id, m.path, m.slotKey)
         if (target === 'clay') {
           m.mesh.material = clay
           continue
         }
-        const rt = this.runtimes.get(target)
+        const slotKey = slotAssignmentKey(model.id, m.slotKey)
+        const slotRt = !meshOv ? this.slotRuntimes.get(`${slotKey}::${target}`) : undefined
+        const baseRt = this.runtimes.get(target)
+        const rt = slotRt ?? baseRt
         if (!rt || rt.status === 'missing') {
           m.mesh.material = missing
           continue
@@ -1134,9 +1308,11 @@ export class SceneRenderer {
           }
         }
         if (rt.usesTime) anyAssignedAnimated = true
-        // 编译期间保持旧材质或灰模兜底，杜绝画面闪烁
+        // 编译期间优先保留槽位材质或回退至基础着色器材质，杜绝画面闪烁
         if (rt.material) {
           m.mesh.material = rt.material
+        } else if (slotRt && baseRt?.material) {
+          m.mesh.material = baseRt.material
         } else if (m.mesh.material === missing) {
           m.mesh.material = clay
         }
@@ -1263,6 +1439,13 @@ export class SceneRenderer {
         else done++
       }
     }
+    for (const rt of this.slotRuntimes.values()) {
+      if (rt.status !== 'missing') {
+        total++
+        if (rt.status === 'compiling') anyCompiling = true
+        else done++
+      }
+    }
     this.runtimeStatuses.value = statusMap
     this.compilingTotal.value = total
     this.compilingDone.value = done
@@ -1317,7 +1500,7 @@ export class SceneRenderer {
         const dt = Math.min(0.05, Math.max(0, (now - this.lastAnimTime) / 1000))
         if (shaderAnimated) {
           this.seconds += dt
-          for (const rt of this.runtimes.values()) {
+          for (const rt of this.allRuntimes()) {
             rt.setSeconds(this.seconds)
           }
         }
@@ -1381,6 +1564,14 @@ export class SceneRenderer {
       rt.dispose()
     }
     this.runtimes.clear()
+    for (const rt of this.slotRuntimes.values()) {
+      rt.dispose()
+    }
+    this.slotRuntimes.clear()
+    this.basePayloads.clear()
+    this.shaderAssetsByRef.clear()
+    this.shaderUniformDefs.value = {}
+    this.shaderAssets.value = {}
     this.disposeBuiltinMaterials()
     this.highlightMaterial.dispose()
     this.dragPreviewMaterial.dispose()

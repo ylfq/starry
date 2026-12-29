@@ -8,6 +8,7 @@ import type { NodeCompiler, NodeDefinition } from '../../GraphTypes'
 
 const mapRangeParams = [
   booleanParam('clamp', '钳制输出区间', true, {
+    inline: true,
     description: '开启后将映射结果严格限制在目标最小值与最大值之间',
   }),
   rangeParam('fromMin', '源最小值', 0, -2, 2, 0.01, { softRange: true }),

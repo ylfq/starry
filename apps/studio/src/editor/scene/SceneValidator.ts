@@ -2,13 +2,17 @@
  * 3D 预览场景文档严格校验与编解码模块（纯只读、零副作用，遵循与 `DocumentValidator` 一致的严格校验策略）。
  */
 
+import { isTextureColorSpace, isTextureFilterMode, isTextureWrapMode } from '../../graph'
 import type {
   SceneCameraState,
   SceneDocument,
   SceneModelEntry,
   SceneShaderOutputTarget,
   SceneShaderRef,
+  SceneUniformOverride,
+  TextureAssetRecord,
 } from '../../gpu'
+import { validateAssetsStrict } from '../document/DocumentValidator'
 import { DOCUMENT_SCHEMA_VERSION, formatVersionLabel } from '../document/VersionMigration'
 
 export type SceneValidationResult = { readonly ok: true } | { readonly ok: false; readonly reason: string }
@@ -33,6 +37,56 @@ function isVec3(v: unknown): v is [number, number, number] {
     typeof v[2] === 'number' &&
     Number.isFinite(v[0] + v[1] + v[2])
   )
+}
+
+function isValidSceneUniformValue(v: unknown): boolean {
+  if (typeof v === 'boolean') return true
+  if (typeof v === 'number') return Number.isFinite(v)
+  if (typeof v === 'string') return v.length > 0 && v.length <= 128
+  if (Array.isArray(v) && v.length >= 1 && v.length <= 16) {
+    return v.every(n => typeof n === 'number' && Number.isFinite(n))
+  }
+  return false
+}
+
+function validateUniformOverrideMap(raw: unknown, scope: string): SceneValidationResult {
+  if (!isRecord(raw)) return { ok: false, reason: `${scope} Uniform 覆盖格式无效` }
+  for (const [uid, entry] of Object.entries(raw)) {
+    if (!uid || uid.length > 128 || FORBIDDEN_KEYS.has(uid) || !isRecord(entry)) {
+      return { ok: false, reason: `${scope} Uniform 覆盖条目「${uid}」无效` }
+    }
+    if (!isValidSceneUniformValue(entry.value)) {
+      return { ok: false, reason: `${scope} Uniform 覆盖「${uid}」数值无效` }
+    }
+    if (entry.colorSpace !== undefined && !isTextureColorSpace(entry.colorSpace)) {
+      return { ok: false, reason: `${scope} Uniform 覆盖「${uid}」色彩空间无效` }
+    }
+    if (entry.wrap !== undefined && !isTextureWrapMode(entry.wrap)) {
+      return { ok: false, reason: `${scope} Uniform 覆盖「${uid}」边缘包裹模式无效` }
+    }
+    if (entry.filter !== undefined && !isTextureFilterMode(entry.filter)) {
+      return { ok: false, reason: `${scope} Uniform 覆盖「${uid}」过滤模式无效` }
+    }
+  }
+  return { ok: true }
+}
+
+function cloneOverrideMap(
+  raw: Readonly<Record<string, SceneUniformOverride>> | undefined,
+): Record<string, SceneUniformOverride> | undefined {
+  if (!raw) return undefined
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return undefined
+  const out: Record<string, SceneUniformOverride> = {}
+  for (const [k, v] of entries) {
+    out[k] = {
+      value: Array.isArray(v.value) ? [...v.value] : v.value,
+      ...(v.colorSpace !== undefined ? { colorSpace: v.colorSpace } : {}),
+      ...(v.wrap !== undefined ? { wrap: v.wrap } : {}),
+      ...(v.filter !== undefined ? { filter: v.filter } : {}),
+    }
+  }
+  return out
 }
 
 /** 严格校验场景文档对象（全部检查通过才允许加载）。 */
@@ -179,6 +233,10 @@ export function validateSceneDocumentStrict(value: unknown): SceneValidationResu
     if (typeof rawRef.labelColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(rawRef.labelColor)) {
       return { ok: false, reason: `着色器引用「${rawRef.refId}」标记色格式无效` }
     }
+    if (rawRef.uniformOverrides !== undefined) {
+      const ovRes = validateUniformOverrideMap(rawRef.uniformOverrides, `着色器引用「${rawRef.refId}」`)
+      if (!ovRes.ok) return ovRes
+    }
   }
 
   // 校验 slotAssignments 与 meshOverrides
@@ -197,6 +255,22 @@ export function validateSceneDocumentStrict(value: unknown): SceneValidationResu
     if (FORBIDDEN_KEYS.has(k) || typeof v !== 'string' || (v !== 'clay' && !refIds.has(v))) {
       return { ok: false, reason: `网格覆盖「${k}」指向了未知着色器引用「${String(v)}」` }
     }
+  }
+  if (value.slotUniformOverrides !== undefined) {
+    if (!isRecord(value.slotUniformOverrides)) {
+      return { ok: false, reason: '场景 slotUniformOverrides 字典格式无效' }
+    }
+    for (const [sKey, mapVal] of Object.entries(value.slotUniformOverrides)) {
+      if (FORBIDDEN_KEYS.has(sKey)) {
+        return { ok: false, reason: `材质槽 Uniform 覆盖键「${sKey}」无效` }
+      }
+      const ovRes = validateUniformOverrideMap(mapVal, `材质槽「${sKey}」`)
+      if (!ovRes.ok) return ovRes
+    }
+  }
+  if (value.assets !== undefined) {
+    const assetRes = validateAssetsStrict(value.assets)
+    if (!assetRes.ok) return assetRes
   }
 
   // 校验 camera
@@ -256,14 +330,44 @@ export function parseSceneDocument(rawJson: string): ParseSceneResult {
           }
         : {}),
     })),
-    shaderRefs: raw.shaderRefs.map((r: SceneShaderRef) => ({
-      refId: r.refId,
-      projectId: r.projectId,
-      output: r.output,
-      labelColor: r.labelColor,
-    })),
+    shaderRefs: raw.shaderRefs.map((r: SceneShaderRef) => {
+      const overrides = cloneOverrideMap(r.uniformOverrides)
+      return {
+        refId: r.refId,
+        projectId: r.projectId,
+        output: r.output,
+        labelColor: r.labelColor,
+        ...(overrides ? { uniformOverrides: overrides } : {}),
+      }
+    }),
     slotAssignments: { ...raw.slotAssignments },
     meshOverrides: { ...raw.meshOverrides },
+    ...(raw.slotUniformOverrides
+      ? (() => {
+          const out: Record<string, Record<string, SceneUniformOverride>> = {}
+          for (const [k, mapVal] of Object.entries(raw.slotUniformOverrides)) {
+            const cloned = cloneOverrideMap(mapVal)
+            if (cloned) out[k] = cloned
+          }
+          return Object.keys(out).length > 0 ? { slotUniformOverrides: out } : {}
+        })()
+      : {}),
+    ...(raw.assets && Object.keys(raw.assets).length > 0
+      ? {
+          assets: Object.fromEntries(
+            Object.entries(raw.assets).map(([id, rec]: [string, TextureAssetRecord]) => [
+              id,
+              {
+                name: rec.name,
+                ...(rec.width !== undefined ? { width: rec.width } : {}),
+                ...(rec.height !== undefined ? { height: rec.height } : {}),
+                ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
+                ...(rec.dataUrl !== undefined ? { dataUrl: rec.dataUrl } : {}),
+              },
+            ]),
+          ),
+        }
+      : {}),
     camera: {
       target: [...(raw.camera as SceneCameraState).target] as [number, number, number],
       yaw: raw.camera.yaw,

@@ -7,13 +7,12 @@ import type { PortTipContent } from '@starry/node-canvas'
 import {
   aggregateIdFromKind,
   definitionOf,
-  findBuiltinAttributeDef,
-  findBuiltinUniformDef,
   getActiveAggregateInterface,
   getAggregateDef,
   isAggregateInputKind,
   isAggregateKind,
   isAggregateOutputKind,
+  isTexturePortType,
   nodeLabel,
   type GNode,
   type InputPort,
@@ -23,7 +22,7 @@ import {
   type PortType,
 } from '../graph'
 import { laneType } from '../math'
-import { portTypes } from './PortTypes'
+import { portTypes, uniformTypeStyle } from './PortTypes'
 
 /** 多输出节点各具名输出通道的语义说明字典。 */
 const multiOutputDescriptions: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -56,22 +55,51 @@ const multiOutputDescriptions: Readonly<Record<string, Readonly<Record<string, s
     worldMatrix: '相机自身在世界空间中的 4×4 位姿变换矩阵（cameraWorldMatrix）',
     normalMatrix: '相机观察变换对应的 3×3 法线旋转矩阵（cameraNormalMatrix）',
   },
-  tangent: {
-    tangent: '网格本地空间的 MikkTSpace 单位切线向量 T',
-    bitangent: '由法线、切线与手性符号叉乘求得的本地空间单位副切线向量 B',
-    sign: '切线空间手性符号 W（+1 或 -1，决定副切线镜像朝向）',
+  time: {
+    time: '全局连续运行时间（秒），受预览播放、暂停与重置控制',
+    deltaTime: '当前渲染帧与上一帧之间的时间间隔（秒，deltaTime）',
+    frameId: '渲染管线自启动以来累计的当前帧序号（u32，frameId）',
   },
-  vertexColor: {
-    color: '网格顶点属性携带的线性 RGB 颜色分量（无顶点色属性时回退为纯白）',
-    alpha: '网格顶点属性携带的 Alpha 不透明度分量（无顶点色属性时回退为 1）',
+  viewportInfo: {
+    size: '当前渲染缓冲区的物理像素宽高尺寸 (width, height)（screenSize）',
+    dpr: '当前显示设备的物理像素比（devicePixelRatio / screenDPR）',
+    rect: '当前渲染视口的像素矩形区域 (x, y, width, height)（viewport）',
   },
-  vertexIndex: {
-    vertex: '当前顶点的 WebGPU 硬件内建索引 @builtin(vertex_index)',
-    instance: '当前实例化网格绘制的硬件内建实例索引 @builtin(instance_index)',
+  modelInfo: {
+    position: '当前网格实例原点在世界空间中的三维坐标（modelPosition）',
+    scale: '当前网格实例在世界空间中的三轴缩放比例（modelScale）',
+    direction: '当前网格实例在世界空间中的局部前向朝向向量（modelDirection）',
+    viewPosition: '当前网格实例原点在相机观察空间中的三维坐标（modelViewPosition）',
+    radius: '当前网格几何体包围球半径（modelRadius）',
+    worldMatrix: '将模型本地空间变换至世界空间的 4×4 矩阵（modelWorldMatrix）',
+    worldMatrixInverse: '将世界空间反变换回模型本地空间的 4×4 逆矩阵（modelWorldMatrixInverse）',
+    viewMatrix: '将模型本地空间直接变换至相机观察空间的 4×4 矩阵（modelViewMatrix）',
+    normalMatrix: '将本地法线变换至世界空间的 3×3 逆转置法线矩阵（modelNormalMatrix）',
   },
-  imageTexture: {
-    color: '位图贴图在当前坐标采样得到的 RGB 颜色（sRGB 贴图自动解码至线性空间）',
-    alpha: '位图贴图在当前坐标采样得到的第四通道 Alpha 不透明度',
+  geometry: {
+    position: '三维网格顶点在模型本地空间中的三维坐标（positionLocal）',
+    normal: '三维网格表面在模型本地空间中的单位几何法线（normalLocal）',
+    tangent: '网格本地空间的 MikkTSpace 单位切线向量 T（tangentLocal）',
+    bitangent: '由法线、切线与手性符号叉乘求得的本地空间单位副切线向量 B（bitangentLocal）',
+    tangentSign: '切线空间手性符号 W（+1 或 -1，决定副切线镜像朝向，tangent.w）',
+    frontFacing: '判断当前渲染片元是否朝向相机正面（@builtin(front_facing)，适合双面材质正反面区分）',
+    vertexColor: '网格顶点属性携带的线性 RGB 颜色分量（无顶点色属性时回退为纯白）',
+    vertexAlpha: '网格顶点属性携带的 Alpha 不透明度分量（无顶点色属性时回退为 1）',
+    vertexIndex: '当前顶点的 WebGPU 硬件内建索引 @builtin(vertex_index)',
+    instanceIndex: '当前实例化网格绘制的硬件内建实例索引 @builtin(instance_index)',
+    skinIndex: '骨骼蒙皮网格的 4 通道骨骼关节索引（uvec4，skinIndex）',
+    skinWeight: '骨骼蒙皮网格对应的 4 通道骨骼影响权重（vec4，skinWeight）',
+  },
+  sampleTexture: {
+    color: '对输入纹理按当前坐标与采样方式采样得到的 RGB 颜色（sRGB 纹理已自动解码至线性空间）',
+    alpha: '对输入纹理采样得到的第四通道 Alpha 不透明度',
+  },
+  textureSize: {
+    size: '目标 Mip 层级下的纹素像素维度向量（2D / 立方体 / 2D 数组为 uvec2，3D 体纹理为 uvec3）',
+    width: '目标 Mip 层级下的 X 方向纹素宽度（u32）',
+    height: '目标 Mip 层级下的 Y 方向纹素高度（u32）',
+    depth: '目标 Mip 层级下的三维体纹理 Z 方向深度（u32）',
+    layers: '二维纹理数组总层数（u32）',
   },
   triplanarCoord: {
     uvX: '沿 X 轴正交投射（采样 YZ 平面）生成的二维纹理坐标',
@@ -127,9 +155,20 @@ const fallbackInputDescriptions: Readonly<Record<string, Readonly<Record<string,
     z: 'Z 轴投射平面采样得到的颜色或标量值',
     weights: '控制 X / Y / Z 三轴采样结果混合比例的三维权重向量（可接「三平面坐标 · 混合权重」）',
   },
-  imageTexture: {
-    coord: '贴图采样使用的二维 UV 坐标（开启三平面投射时自动改用世界坐标，未连线默认取 UV 0）',
-    wrap: 'UV 超出 [0, 1] 范围时的纹理寻址包裹方式（重复平铺、镜像对称或边缘拉伸）',
+  sampleTexture: {
+    texture: '待采样的纹理句柄（支持二维纹理、立方体贴图、三维体纹理与二维纹理数组）',
+    coord: '采样坐标或方向向量（2D / 数组为 UV vec2，立方体为 3D 方向，3D 体纹理为 UVW vec3）',
+    layer: '二维纹理数组层索引（从 0 起，支持常数或着色器表达式驱动）',
+    lod: '显式 Mip LOD 层级（0 为基础原图；兼容顶点着色器；直读模式下自动取整）',
+    bias: '在自动 Mip 层级上叠加的偏移量（正值模糊，负值锐化）',
+    ddx: '屏幕 X 方向 UV 偏导向量（未连线时自动取片元 dpdx）',
+    ddy: '屏幕 Y 方向 UV 偏导向量（未连线时自动取片元 dpdy）',
+    texel: '无过滤纹素直读使用的整数坐标（2D / 数组为 ivec2，3D 为 ivec3）',
+    mode: '选择纹理采样方式（常规过滤 / 三平面 / 显式 LOD / Mip 偏移 / 偏导梯度 / 纹素直读 / 双三次平滑）',
+  },
+  textureSize: {
+    texture: '待查询尺寸的纹理句柄（支持 2D / 立方体 / 3D / 2D 数组）',
+    lod: '要查询的 Mip 层级（0 为基础分辨率）',
   },
   transform: {
     coord: '待施加齐次矩阵仿射变换的二维或三维空间坐标（未连线时默认取网格 UV 0）',
@@ -149,6 +188,10 @@ const fallbackInputDescriptions: Readonly<Record<string, Readonly<Record<string,
   },
   toClipSpace: {
     fromSpace: '指定输入三维坐标所处的来源坐标系（模型本地空间、世界空间或相机观察空间）',
+  },
+  spaceTransform: {
+    fromSpace: '指定输入三维向量所处的来源坐标系（本地 / 世界 / 观察）',
+    toSpace: '指定输出三维向量转换后的目标坐标系（本地 / 世界 / 观察）',
   },
   physicalMaterial: {
     enableClearcoat: '启用表层透明清漆车漆/亮油涂层反射计算',
@@ -193,15 +236,15 @@ export function resolveOutputPortDescription(
   }
 
   if (node.kind === 'uniform') {
-    const refId = typeof node.params.refId === 'string' ? node.params.refId : ''
-    const builtin = refId ? findBuiltinUniformDef(refId) : undefined
-    if (builtin) return `输出内置 Uniform「${builtin.name}」：${builtin.description}`
-    if (boundMaterialName) return `输出材质配置中预定义 Uniform「${boundMaterialName}」的实时值（多处引用共享同一底层数据源）`
+    if (boundMaterialName) {
+      return `输出材质定义中自定义输入「${boundMaterialName}」的实时值（多处引用共享同一底层数据源）`
+    }
+    return '尚未绑定自定义输入，请先在「材质定义」中创建自定义输入并绑定'
   } else if (node.kind === 'attribute') {
-    const refId = typeof node.params.refId === 'string' ? node.params.refId : ''
-    const builtin = refId ? findBuiltinAttributeDef(refId) : undefined
-    if (builtin) return `读取内置顶点属性「${builtin.name}」：${builtin.description}`
-    if (boundMaterialName) return `读取网格预定义顶点属性 Attribute「${boundMaterialName}」（片元阶段自动插值传递）`
+    if (boundMaterialName) {
+      return `读取网格自定义几何属性「${boundMaterialName}」（片元阶段自动插值传递）`
+    }
+    return '尚未绑定自定义几何属性，请先在「材质定义」中创建自定义几何属性并绑定'
   }
 
   if (isAggregateInputKind(node.kind)) {
@@ -300,17 +343,12 @@ export function resolveInputPortDescription(
   boundMaterialName?: string,
 ): string {
   if (port.key === 'refId' && (node.kind === 'uniform' || node.kind === 'attribute')) {
-    const refId = typeof node.params.refId === 'string' ? node.params.refId : ''
     if (node.kind === 'uniform') {
-      const builtin = refId ? findBuiltinUniformDef(refId) : undefined
-      if (builtin) return `当前绑定内置 Uniform「${builtin.name}」：${builtin.description}`
-      if (boundMaterialName) return `当前绑定自定义 Uniform「${boundMaterialName}」，输出端口类型随所选定义自动推断`
-      return '下拉选择在「材质定义」中声明的内置或自定义 Uniform 参数，自动推断输出类型'
+      if (boundMaterialName) return `当前绑定自定义输入「${boundMaterialName}」，输出端口类型随所选定义自动推断`
+      return '下拉选择在「材质定义」中创建的自定义输入，输出端口类型自动推断'
     }
-    const builtin = refId ? findBuiltinAttributeDef(refId) : undefined
-    if (builtin) return `当前绑定内置网格属性「${builtin.name}」：${builtin.description}`
-    if (boundMaterialName) return `当前绑定自定义顶点属性「${boundMaterialName}」，输出端口类型随所选定义自动推断`
-    return '下拉选择在「材质定义」中声明的内置或自定义网格顶点属性 Attribute，自动推断输出类型'
+    if (boundMaterialName) return `当前绑定自定义几何属性「${boundMaterialName}」，输出端口类型随所选定义自动推断`
+    return '下拉选择在「材质定义」中创建的自定义几何属性，输出端口类型自动推断'
   }
   if (port.key === 'portKey' && isAggregateInputKind(node.kind)) {
     const portKey = typeof node.params.portKey === 'string' ? node.params.portKey : ''
@@ -435,9 +473,11 @@ export function buildCustomPropertyTip(options: {
   description: string
 }): PortTipContent {
   const knownStyle =
-    options.typeId && Object.hasOwn(portTypes, options.typeId)
-      ? portTypes[options.typeId as PortType]
-      : undefined
+    isTexturePortType(options.typeId)
+      ? uniformTypeStyle(options.typeId)
+      : options.typeId && Object.hasOwn(portTypes, options.typeId)
+        ? portTypes[options.typeId as PortType]
+        : undefined
   return {
     label: options.label,
     typeId: options.typeId ?? 'scalar',

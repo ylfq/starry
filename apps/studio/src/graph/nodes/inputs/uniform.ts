@@ -1,24 +1,31 @@
 /**
- * 材质预定义外部 `Uniform` 引用节点（`uniform`）。
- * 1:1 对应 Three.js TSL 原生 `uniform(...)`（`UniformNode`）：
- * - 用户须先在「材质配置」中定义 Uniform 的 `name`、`type` 与默认值；
- * - 节点自身仅允许下拉选择已定义的 Uniform（不可自由填写名称或手动改类型），节点输出端口类型按所选定义自动推断；
- * - 多个引用同一预定义 Uniform 的节点共享同一个底层 `UniformNode` 与导出 `uniforms.<name>` 句柄。
+ * 材质自定义外部输入纯输出节点（`uniform`）。
+ * 1:1 对应 Three.js TSL 原生 `uniform(...)`（`UniformNode`）以及四类 WebGPU 纹理句柄传递：
+ * - 用户须先在「材质定义」中创建自定义输入的 `name`、`type` 与默认值（19 种 WGSL 数值/方阵或 `texture2d` / `textureCube` / `texture3d` / `texture2dArray`）；
+ * - 节点严格作为纯输出源，不允许任何连线输入；绑定纹理类型时原样输出对应纹理句柄，需连接「纹理采样」或「纹理尺寸」节点使用；
+ * - 多个引用同一自定义输入的节点共享同一个底层 `UniformNode` / 贴图资产与导出句柄。
  */
 
-import type { NodeDefinition } from '../../GraphTypes'
+import { isTexturePortType, type NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { stringParam } from '../../ParamSpecs'
 
-/** 引用材质级内置或自定义外部参数（`Uniform`）的动态类型节点。 */
+/** 纯输出材质级用户自定义外部输入（19 种 WGSL 数值/方阵及 4 种 WebGPU 纹理句柄）的动态类型节点。 */
 export const uniformInputNode: NodeDefinition = defineNode({
   kind: 'uniform',
-  label: 'Uniform',
-  en: 'Uniform',
+  label: '自定义输入',
+  en: 'Custom Input',
   color: '#7fc29b',
   description:
-    '引用在「材质配置」中预先定义的具名 Uniform 参数（Three.js UniformNode）。节点仅允许选择已声明项，输出类型由材质配置自动推断。',
-  types: ['<N extends GenDim, T>(): gen<N, T>', '<N>(): mat<N>'],
+    '纯输出在「材质定义」中用户自定义的外部输入（支持 19 种 WGSL 数值/方阵与 2D / 立方体 / 3D / 2D 数组纹理句柄）。不允许连线输入；纹理句柄请接入「纹理采样」或「纹理尺寸」节点。',
+  types: [
+    '<N extends GenDim, T>(): gen<N, T>',
+    '<N>(): mat<N>',
+    '(): texture2d',
+    '(): textureCube',
+    '(): texture3d',
+    '(): texture2dArray',
+  ],
   idStyle: 'pivot',
   preferredFirst: 'scalar',
   overloadable: false,
@@ -28,12 +35,30 @@ export const uniformInputNode: NodeDefinition = defineNode({
   outputLabel: '参数值',
   monomorph({ outputs }) {
     const outType = outputs[0]?.type ?? 'scalar'
+    if (isTexturePortType(outType)) {
+      return {
+        output: outType,
+        outputLabel: '纹理',
+        previewType: outType,
+        params: [
+          stringParam('refId', '选择自定义输入', '', {
+            compileTime: true,
+            description: '绑定「材质定义」中自定义的纹理条目 ID',
+          }),
+        ],
+        compile({ node, ops }) {
+          return ops.textureUniform(String(node.params.refId ?? ''), outType)
+        },
+      }
+    }
+
     return {
       output: outType,
+      outputLabel: '参数值',
       params: [
-        stringParam('refId', '选择 Uniform', '', {
+        stringParam('refId', '选择自定义输入', '', {
           compileTime: true,
-          description: '绑定「材质配置」中预先定义的 Uniform 条目 ID',
+          description: '绑定「材质定义」中自定义的外部输入条目 ID',
         }),
       ],
       compile({ node, ops }) {
