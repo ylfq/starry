@@ -1,23 +1,24 @@
 /**
- * 材质预定义网格顶点属性读取节点（`attribute`）。
+ * 材质自定义网格顶点属性读取节点（`attribute`）。
  * 1:1 对应 Three.js TSL 原生 `attribute(name, type)`（`AttributeNode`）：
- * - 用户须先在「材质配置」中定义顶点属性 `Attribute` 的 `name` 与 `type`；
- * - 节点自身仅允许下拉选择已定义的 Attribute（不可自由填写名称或手动改类型），节点输出端口类型按所选定义自动推断；
+ * - 用户须先在「材质定义」中创建自定义几何属性的 `name` 与 `type`；
+ * - 节点自身仅显示并允许下拉选择用户在当前材质中声明的自定义几何属性（内置位置/法线/切线/UV/顶点色/骨骼属性统一由「网格几何」与「UV 坐标」节点提供）；
  * - 在顶点阶段直接绑定网格 `BufferGeometry` 的 `@location` 顶点输入缓冲区，在片元阶段由 Three.js 自动生成 Varying 插值传递。
  */
 
+import type { MathType } from '../../../math'
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineNode } from '../../NodeDefinitionFactory'
 import { stringParam } from '../../ParamSpecs'
 
-/** 引用材质级内置或自定义顶点属性（`Attribute`）的动态类型节点。 */
+/** 引用材质级用户自定义顶点属性（`Attribute`）的动态类型节点。 */
 export const attributeNode: NodeDefinition = defineNode({
   kind: 'attribute',
-  label: 'Attribute',
-  en: 'Attribute',
+  label: '自定义几何属性',
+  en: 'Custom Attribute',
   color: '#6fa8d2',
   description:
-    '引用在「材质配置」中预先定义的网格顶点属性（Three.js AttributeNode）。节点仅允许选择已声明项，输出类型由材质配置自动推断。',
+    '引用在「材质定义」中用户自定义的网格顶点属性（Three.js AttributeNode）。内置位置、法线、切线、UV、顶点色与骨骼蒙皮属性请直接使用「网格几何」或「UV 坐标」节点。',
   types: ['<N extends GenDim, T extends Num>(): gen<N, T>'],
   idStyle: 'pivot',
   preferredFirst: 'color',
@@ -27,13 +28,13 @@ export const attributeNode: NodeDefinition = defineNode({
   wrapOutput: true,
   outputLabel: '属性值',
   monomorph({ outputs }) {
-    const outType = outputs[0]?.type ?? 'color'
+    const outType = (outputs[0]?.type ?? 'color') as MathType
     return {
       output: outType,
       params: [
-        stringParam('refId', '选择 Attribute', '', {
+        stringParam('refId', '选择自定义几何属性', '', {
           compileTime: true,
-          description: '绑定「材质配置」中预先定义的顶点属性条目 ID',
+          description: '绑定「材质定义」中自定义的网格几何属性条目 ID',
         }),
       ],
       compile({ node, ops }) {

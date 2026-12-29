@@ -36,6 +36,7 @@ import {
   AGGREGATE_OUTPUT_KIND,
   definitionOf,
   isOutputKind,
+  isTexturePortType,
   nodeSignature,
   type AggregateNodeDef,
   type GNode,
@@ -43,9 +44,10 @@ import {
   type GraphIndex,
   type MaterialDefinitions,
   type NodeInputs,
+  type PortType,
   type ThumbShape,
 } from '../../graph'
-import { laneCount, laneType, matrixSize, type MathType } from '../../math'
+import { laneCount, laneType, matrixSize } from '../../math'
 import type { TextureAssetStore } from '../assets/TextureAssetStore'
 import { applyToneMappingTsl } from '../core/ToneMapping'
 import type { UniformStore } from '../core/UniformStore'
@@ -88,11 +90,14 @@ export interface SurfaceMaterialHandle {
 export function valueToRGB(
   value: Node,
   node: { kind: string; signature?: string | undefined } | undefined,
-  explicitType?: MathType | undefined,
+  explicitType?: PortType | undefined,
 ): Node<'vec3'> {
   const sig = node ? nodeSignature(node) : undefined
   const def = node ? definitionOf(node.kind) : undefined
-  const previewType: MathType = explicitType ?? sig?.previewType ?? def?.previewType ?? sig?.output ?? 'color'
+  const previewType: PortType = explicitType ?? sig?.previewType ?? def?.previewType ?? sig?.output ?? 'color'
+  if (isTexturePortType(previewType)) {
+    return split(value, 'xyz') as Node<'vec3'>
+  }
   const mSize = matrixSize(previewType)
   if (mSize === 2) {
     const m = new VarNode(value, null, true)

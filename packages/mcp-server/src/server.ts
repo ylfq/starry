@@ -218,7 +218,7 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
         signature: z.string().optional().describe('可选初始重载签名 ID'),
         x: z.number().optional().describe('画布世界 X 坐标（缺省则放在当前视口中心并自动错位）'),
         y: z.number().optional().describe('画布世界 Y 坐标'),
-        refId: z.string().optional().describe('uniform 或 attribute 节点绑定的定义 ID 或名称'),
+        refId: z.string().optional().describe('uniform（自定义输入）或 attribute（自定义几何属性）节点绑定的自定义定义 ID 或名称'),
         portKey: z.string().optional().describe('aggregateInput 节点绑定的聚合输入端口键'),
         params: z.record(z.unknown()).optional().describe('可选初始参数键值对覆盖'),
         select: z.boolean().optional().describe('添加后是否选中该节点（默认 true）'),
@@ -322,7 +322,7 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
               signature: z.string().optional().describe('可选重载签名 ID'),
               x: z.number().optional().describe('可选显式 X 坐标'),
               y: z.number().optional().describe('可选显式 Y 坐标'),
-              refId: z.string().optional().describe('uniform/attribute 绑定的定义 ID 或名称'),
+              refId: z.string().optional().describe('uniform（自定义输入）或 attribute（自定义几何属性）绑定的自定义定义 ID 或名称'),
               portKey: z.string().optional().describe('aggregateInput 绑定的输入端口键'),
               params: z.record(z.unknown()).optional().describe('节点参数覆盖'),
               preview: z.boolean().optional().describe('是否显示节点缩略图'),
@@ -473,8 +473,9 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
   server.registerTool(
     'list_material_defs',
     {
-      title: '列出材质级 Uniform 与 Attribute',
-      description: '列出全部 23 个内置引擎 Uniform、10 个内置网格顶点 Attribute、内置测试贴图 ID 以及当前项目自定义的 Uniform 与 Attribute。',
+      title: '列出材质自定义输入与自定义几何属性',
+      description:
+        '列出当前项目自定义的外部输入（Uniform）与自定义顶点属性（Attribute）以及内置测试贴图 ID（引擎内置的时间、视口、相机、模型与网格几何数据统一由 time / viewportInfo / cameraInfo / modelInfo / geometry / uv 具名节点提供）。',
       inputSchema: {
         sessionId: sessionIdField,
       },
@@ -486,27 +487,42 @@ export function createStarryMcpServer(bridge: StudioBridge): McpServer {
   server.registerTool(
     'manage_material_uniform',
     {
-      title: '管理自定义材质 Uniform',
-      description: '新增（add）、修改（update）或删除（remove）项目自定义材质级 Uniform（支持全部 19 种 WGSL 数学类型）。',
+      title: '管理自定义输入（Uniform）',
+      description:
+        '新增（add）、修改（update）或删除（remove）项目自定义输入（支持全部 19 种 WGSL 数学类型与 4 种纹理类型：texture2d / textureCube / texture3d / texture2dArray）。',
       inputSchema: {
         action: z.enum(['add', 'update', 'remove']).describe('操作类型'),
         id: z.string().optional().describe('update / remove 时必填：目标 Uniform ID'),
-        name: z.string().optional().describe('Uniform 标识符名称（如 uRimStrength）'),
-        type: z.string().optional().describe('类型键（如 scalar/vec2/color/vec4/int/uint/bool/mat2/mat3/mat4 等）'),
-        value: z.unknown().optional().describe('Uniform 默认值（标量、布尔或对应维度数值数组）'),
+        name: z.string().optional().describe('Uniform 标识符名称（如 uRimStrength、uAlbedoMap、uEnvCube）'),
+        type: z
+          .string()
+          .optional()
+          .describe('类型键（如 scalar/uv/color/vec4/int/uint/bool/mat2/mat3/mat4/texture2d/textureCube/texture3d/texture2dArray 等）'),
+        value: z
+          .unknown()
+          .optional()
+          .describe('Uniform 默认值（标量、布尔、数值数组，或纹理类型时的内置/项目贴图 ID）'),
+        colorSpace: z.enum(['srgb', 'linear']).optional().describe('仅纹理类型有效：色彩空间（默认 srgb，3D 默认 linear）'),
+        wrap: z.enum(['repeat', 'mirror', 'clamp']).optional().describe('仅 2D / 3D / 2D 数组纹理有效：边缘包裹模式（默认 repeat）'),
+        filter: z.enum(['linear', 'nearest']).optional().describe('仅纹理类型有效：采样过滤方式（linear 线性 / nearest 邻近像素风，默认 linear）'),
         sessionId: sessionIdField,
       },
       annotations: { destructiveHint: false },
     },
-    async ({ action, id, name, type, value, sessionId }) =>
-      runBridgeTool(bridge, 'manage_material_uniform', { action, id, name, type, value }, { sessionId }),
+    async ({ action, id, name, type, value, colorSpace, wrap, sessionId }) =>
+      runBridgeTool(
+        bridge,
+        'manage_material_uniform',
+        { action, id, name, type, value, colorSpace, wrap },
+        { sessionId },
+      ),
   )
 
   server.registerTool(
     'manage_material_attribute',
     {
-      title: '管理自定义材质 Attribute',
-      description: '新增（add）、修改（update）或删除（remove）项目自定义顶点 Attribute（支持 12 种 WGSL 顶点属性类型）。',
+      title: '管理自定义几何属性（Attribute）',
+      description: '新增（add）、修改（update）或删除（remove）项目自定义几何属性（支持 12 种 WGSL 顶点属性类型）。',
       inputSchema: {
         action: z.enum(['add', 'update', 'remove']).describe('操作类型'),
         id: z.string().optional().describe('update / remove 时必填：目标 Attribute ID'),

@@ -190,6 +190,7 @@ export function useGraphEditor() {
     bindNodeAggregateInput: aggregates.bindNodeAggregateInput,
     addMaterialUniform: materialDefs.addMaterialUniform,
     updateMaterialUniform: materialDefs.updateMaterialUniform,
+    uploadMaterialUniformAsset: materialDefs.uploadMaterialUniformAsset,
     removeMaterialUniform: materialDefs.removeMaterialUniform,
     addMaterialAttribute: materialDefs.addMaterialAttribute,
     updateMaterialAttribute: materialDefs.updateMaterialAttribute,

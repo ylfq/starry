@@ -7,6 +7,7 @@ import type {
   AssetParam,
   BooleanParam,
   ColorParam,
+  EnumControlStyle,
   EnumOption,
   EnumParam,
   Param,
@@ -94,13 +95,13 @@ export const tupleParam = (
   default: initial,
 })
 
-/** 声明非连线离散枚举配置参数（默认 `port: false, compileTime: true`）。 */
+/** 声明非连线离散枚举配置参数（默认 `port: false, compileTime: true`；支持通过 `control` / `inlineStyle` 配置下拉选择或横向排列菜单）。 */
 export const enumParam = (
   key: string,
   label: string,
   initial: string,
   options: readonly EnumOption[],
-  extra?: Pick<EnumParam, 'description' | 'section' | 'segmented' | 'compileTime'>,
+  extra?: Pick<EnumParam, 'description' | 'section' | 'control' | 'inlineStyle' | 'segmented' | 'compileTime' | 'inline'>,
 ): ParamSpec => ({
   key,
   label,
@@ -110,16 +111,29 @@ export const enumParam = (
   compileTime: extra?.compileTime ?? true,
   ...(extra?.description !== undefined ? { description: extra.description } : {}),
   ...(extra?.section !== undefined ? { section: extra.section } : {}),
+  ...(extra?.control !== undefined ? { control: extra.control } : {}),
+  ...(extra?.inlineStyle !== undefined ? { inlineStyle: extra.inlineStyle } : {}),
   ...(extra?.segmented !== undefined ? { segmented: extra.segmented } : {}),
+  ...(extra?.inline !== undefined ? { inline: extra.inline } : {}),
   default: initial,
 })
 
-/** 声明非连线布尔开关配置参数（默认 `port: false, compileTime: true`）。 */
+/** 解析离散枚举选择器在属性面板或画布节点内联行的生效展示形态（`'select'` 下拉选择 / `'segmented'` 横向排列菜单）。 */
+export function resolveEnumControlStyle(
+  param: Pick<EnumParam, 'control' | 'inlineStyle' | 'segmented'>,
+  target: 'inspector' | 'inline',
+): EnumControlStyle {
+  if (target === 'inline' && param.inlineStyle) return param.inlineStyle
+  if (param.control) return param.control
+  return param.segmented ? 'segmented' : 'select'
+}
+
+/** 声明非连线布尔开关配置参数（默认 `port: false, compileTime: true`；设 `inline: true` 可在画布节点卡片上直接展示与切换）。 */
 export const booleanParam = (
   key: string,
   label: string,
   initial: boolean,
-  extra?: Pick<BooleanParam, 'description' | 'section' | 'compileTime'>,
+  extra?: Pick<BooleanParam, 'description' | 'section' | 'compileTime' | 'inline'>,
 ): ParamSpec => ({
   key,
   label,
@@ -128,6 +142,7 @@ export const booleanParam = (
   compileTime: extra?.compileTime ?? true,
   ...(extra?.description !== undefined ? { description: extra.description } : {}),
   ...(extra?.section !== undefined ? { section: extra.section } : {}),
+  ...(extra?.inline !== undefined ? { inline: extra.inline } : {}),
   default: initial,
 })
 

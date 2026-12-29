@@ -31,14 +31,37 @@ import {
   type ScalarType,
 } from '../math'
 
+/** 与 `graph/GraphTypes.TexturePortType` 结构等价的纹理句柄具体类型。 */
+type WgslTextureType = 'texture2d' | 'textureCube' | 'texture3d' | 'texture2dArray'
+
+/** 与 `graph/GraphTypes.PortType` 结构等价的端口具体类型（避免 `adapters -> graph` 反向依赖循环）。 */
+type WgslPortType = MathType | WgslTextureType
+
 /** 离散轴下标常量：维度轴（取值 `1 | 2 | 3 | 4`）。 */
 export const WGSL_AXIS_DIM = 0
 /** 离散轴下标常量：标量族轴（取值 `f32 | i32 | u32 | bool`）。 */
 export const WGSL_AXIS_SCALAR = 1
 
-/** 类型族常量：0 = 标量/向量值族，1 = 浮点方阵族。 */
+/** 类型族常量：0 = 标量/向量值族，1 = 浮点方阵族，2..5 = 四种互不兼容的 WebGPU 纹理句柄族。 */
 const FAMILY_VALUE = 0
 const FAMILY_MAT = 1
+const FAMILY_TEX_2D = 2
+const FAMILY_TEX_CUBE = 3
+const FAMILY_TEX_3D = 4
+const FAMILY_TEX_2D_ARRAY = 5
+
+const TEXTURE_TYPE_META: Readonly<
+  Record<WgslTextureType, { readonly family: number; readonly wgsl: string; readonly weight: number }>
+> = {
+  texture2d: { family: FAMILY_TEX_2D, wgsl: 'texture_2d<f32>', weight: 8 },
+  textureCube: { family: FAMILY_TEX_CUBE, wgsl: 'texture_cube<f32>', weight: 8.1 },
+  texture3d: { family: FAMILY_TEX_3D, wgsl: 'texture_3d<f32>', weight: 8.2 },
+  texture2dArray: { family: FAMILY_TEX_2D_ARRAY, wgsl: 'texture_2d_array<f32>', weight: 8.3 },
+}
+
+function isWgslTextureType(type: WgslPortType): type is WgslTextureType {
+  return type === 'texture2d' || type === 'textureCube' || type === 'texture3d' || type === 'texture2dArray'
+}
 
 /** 维度位掩码（bit0=1 标量，bit1=2，bit2=3，bit3=4）。 */
 const DIM_1 = 1
@@ -78,8 +101,8 @@ const NUMERIC_RANK: Record<ScalarType, number> = {
   bool: -1,
 }
 
-/** 全部 19 种具体 WGSL 端口数学类型（顺序稳定，启动期编码为 TypeId 0..18）。 */
-const WGSL_CONCRETE_TYPES: readonly MathType[] = [
+/** 全部 23 种具体 WGSL 端口类型（19 种数学类型 + 4 种 WebGPU 纹理句柄，启动期编码为 TypeId 0..22）。 */
+const WGSL_CONCRETE_TYPES: readonly WgslPortType[] = [
   'scalar',
   'int',
   'uint',
@@ -99,6 +122,10 @@ const WGSL_CONCRETE_TYPES: readonly MathType[] = [
   'mat2',
   'mat3',
   'mat4',
+  'texture2d',
+  'textureCube',
+  'texture3d',
+  'texture2dArray',
 ]
 
 /** 将维度位掩码展开为有序的维度值数组。 */
@@ -178,8 +205,20 @@ function hasGenBroadcastUnion(clause: GenericClause): boolean {
   )
 }
 
-/** 构造源类型在前向合一阶段的隐式可达类型表达式（方阵禁转、向量禁缩维、标量可向任意维扩展、bool 禁转数值）。 */
-function wgslImplicitExpr(type: MathType): TypeExpr {
+/** 构造源类型在前向合一阶段的隐式可达类型表达式（纹理与方阵禁转、向量禁缩维、标量可向任意维扩展、bool 禁转数值）。 */
+function wgslImplicitExpr(type: WgslPortType): TypeExpr {
+  if (isWgslTextureType(type)) {
+    return {
+      kind: 'product',
+      ctor: type,
+      family: TEXTURE_TYPE_META[type].family,
+      axes: [
+        { kind: 'axisConst', axis: WGSL_AXIS_DIM, valueIndex: 0, bit: DIM_1 },
+        { kind: 'axisConst', axis: WGSL_AXIS_SCALAR, valueIndex: 0, bit: SCALAR_F32 },
+      ],
+      guards: [DIM_1, SCALAR_F32],
+    }
+  }
   const { shape, width: dim, scalar } = typeTraits(type)
   if (shape === 'mat') {
     const dimIdx = dim - 1
@@ -221,7 +260,7 @@ function wgslImplicitExpr(type: MathType): TypeExpr {
 }
 
 /** WGSL 完整类型领域规则规格。 */
-const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
+const wgslTypeDomainSpec: TypeDomainSpec<WgslPortType> = {
   id: 'wgsl',
   defaultFallbackAxis: WGSL_AXIS_SCALAR,
   bareValueAxis: WGSL_AXIS_SCALAR,
@@ -353,11 +392,46 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
       syntax: 'shorthand',
       unionPriority: 3,
     },
+    {
+      name: 'texture2d',
+      family: FAMILY_TEX_2D,
+      fixedGuards: [DIM_1, SCALAR_F32],
+      fixedAxisValues: [0, 0],
+      syntax: 'shorthand',
+      unionPriority: 4,
+    },
+    {
+      name: 'textureCube',
+      family: FAMILY_TEX_CUBE,
+      fixedGuards: [DIM_1, SCALAR_F32],
+      fixedAxisValues: [0, 0],
+      syntax: 'shorthand',
+      unionPriority: 4,
+    },
+    {
+      name: 'texture3d',
+      family: FAMILY_TEX_3D,
+      fixedGuards: [DIM_1, SCALAR_F32],
+      fixedAxisValues: [0, 0],
+      syntax: 'shorthand',
+      unionPriority: 4,
+    },
+    {
+      name: 'texture2dArray',
+      family: FAMILY_TEX_2D_ARRAY,
+      fixedGuards: [DIM_1, SCALAR_F32],
+      fixedAxisValues: [0, 0],
+      syntax: 'shorthand',
+      unionPriority: 4,
+    },
   ],
 
   concreteTypes: WGSL_CONCRETE_TYPES,
 
   encodeConcrete: type => {
+    if (isWgslTextureType(type)) {
+      return { family: TEXTURE_TYPE_META[type].family, axisValues: [0, 0] }
+    }
     const { shape, width: dim, scalar } = typeTraits(type)
     return {
       family: shape === 'mat' ? FAMILY_MAT : FAMILY_VALUE,
@@ -366,15 +440,22 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   },
 
   decodeConcrete: (family, axisValues) => {
+    if (family === FAMILY_TEX_2D) return 'texture2d'
+    if (family === FAMILY_TEX_CUBE) return 'textureCube'
+    if (family === FAMILY_TEX_3D) return 'texture3d'
+    if (family === FAMILY_TEX_2D_ARRAY) return 'texture2dArray'
     const dim = ALL_DIMS[axisValues[WGSL_AXIS_DIM]!]!
     const scalar = ALL_SCALARS[axisValues[WGSL_AXIS_SCALAR]!]!
     if (family === FAMILY_MAT) return makeMathType('mat', dim, 'scalar')
     return makeMathType(dim === 1 ? 'scalar' : 'vec', dim, scalar)
   },
 
-  /** 隐式转换代价评估：精确匹配 0，标量扩展 +100，数值族转换 +10000，窄化转换额外 +100000。 */
+  /** 隐式转换代价评估：精确匹配 0，标量扩展 +100，数值族转换 +10000，窄化转换额外 +100000；纹理与方阵严格禁止隐式转换。 */
   evaluateConversion: (from, to) => {
     if (from === to) return { ok: true, exact: true, penalty: 0 }
+    if (isWgslTextureType(from) || isWgslTextureType(to)) {
+      return { ok: false, exact: false, penalty: Number.POSITIVE_INFINITY }
+    }
     const f = typeTraits(from)
     const t = typeTraits(to)
 
@@ -402,9 +483,15 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
 
   buildImplicitExpr: wgslImplicitExpr,
 
-  preferenceDistance: (candidate, preferred) => aggregateDistance(candidate, preferred),
+  preferenceDistance: (candidate, preferred) => {
+    if (candidate === preferred) return 0
+    if (isWgslTextureType(candidate) && isWgslTextureType(preferred)) return 2
+    if (isWgslTextureType(candidate) || isWgslTextureType(preferred)) return 6
+    return aggregateDistance(candidate, preferred)
+  },
 
   tieBreakWeight: type => {
+    if (isWgslTextureType(type)) return TEXTURE_TYPE_META[type].weight
     const traits = typeTraits(type)
     const shapeRank = traits.shape === 'scalar' ? 0 : traits.shape === 'vec' ? 1 : 2
     const scalarRank = SCALAR_TO_INDEX[traits.scalar]
@@ -451,9 +538,11 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
       const vectorCapablePorts = clause.inputs.filter(p => !isStrictlyScalarInEnv(p.type, env))
       const allWiredStrictlyScalar =
         vectorCapablePorts.length > 0 &&
-        vectorCapablePorts.every(
-          p => p.key !== undefined && concreteInputs.has(p.key) && isScalarType(concreteInputs.get(p.key)!),
-        )
+        vectorCapablePorts.every(p => {
+          if (p.key === undefined) return false
+          const actual = concreteInputs.get(p.key)
+          return actual !== undefined && !isWgslTextureType(actual) && isScalarType(actual)
+        })
       if (!allWiredStrictlyScalar) return { action: 'keep' }
       const out = clause.outputs[0]!.type
       if (out.kind === 'product' && out.ctor === 'gen') {
@@ -477,6 +566,7 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   },
 
   formatConcrete: type => {
+    if (isWgslTextureType(type)) return TEXTURE_TYPE_META[type].wgsl
     const { shape, width: dim, scalar } = typeTraits(type)
     if (shape === 'mat') return `mat<${dim}>`
     if (shape === 'vec') return `vec<${dim}, ${scalarWgsl[scalar]}>`
@@ -484,6 +574,14 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
   },
 
   formatProductExpr: (expr, env, helpers) => {
+    if (
+      expr.ctor === 'texture2d' ||
+      expr.ctor === 'textureCube' ||
+      expr.ctor === 'texture3d' ||
+      expr.ctor === 'texture2dArray'
+    ) {
+      return TEXTURE_TYPE_META[expr.ctor].wgsl
+    }
     const dimExpr = expr.axes[WGSL_AXIS_DIM]!
     const scalarExpr = expr.axes[WGSL_AXIS_SCALAR]!
     const dimText = helpers.formatAxis(dimExpr, env)
@@ -506,7 +604,7 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
     return `vec<${dimText}, ${scalarText}>`
   },
 
-  /** 主类型（pivot）选取策略：拆分看输入、合并看输出、向量规约标量（如 dot/length）以首个向量/矩阵输入为主类型。 */
+  /** 主类型（pivot）选取策略：纹理操作节点以首个纹理输入为主类型，拆分看输入、合并看输出、向量规约标量看首个向量/矩阵输入。 */
   computePivot: (clause, bindings, inputs, outputs, evaluateExpr) => {
     if (clause.variadicOutputs && clause.inputs[0]) {
       return evaluateExpr(clause.inputs[0].type, bindings)
@@ -514,11 +612,37 @@ const wgslTypeDomainSpec: TypeDomainSpec<MathType> = {
     if (clause.variadicInputs && outputs[0]) {
       return outputs[0].type
     }
-    const hasVecOrMatInput = inputs.find(p => typeTraits(p.type).shape !== 'scalar')
-    if (outputs.length > 0 && outputs.every(o => typeTraits(o.type).shape === 'scalar') && hasVecOrMatInput) {
+    const textureInput = inputs.find(p => isWgslTextureType(p.type))
+    if (textureInput) return textureInput.type
+    const hasVecOrMatInput = inputs.find(p => !isWgslTextureType(p.type) && typeTraits(p.type).shape !== 'scalar')
+    if (
+      outputs.length > 0 &&
+      outputs.every(o => !isWgslTextureType(o.type) && typeTraits(o.type).shape === 'scalar') &&
+      hasVecOrMatInput
+    ) {
       return hasVecOrMatInput.type
     }
     return outputs[0]?.type ?? inputs[0]?.type
+  },
+
+  /** 构造稳定签名 ID（`pivot` 风格覆盖含 `texture2d` 在内的全量单输出/直通签名）。 */
+  canonicalSignatureId: ({ clause, totalClauses, inputs, outputs, pivot, style }) => {
+    if (style === 'uniform') {
+      return pivot ?? 'scalar'
+    }
+    if (style === 'default' || (totalClauses === 1 && clause.typeParams.length === 0)) {
+      return 'default'
+    }
+    if (style === 'pivot' && pivot !== undefined) return pivot
+    if (clause.variadicInputs || clause.variadicOutputs) {
+      return pivot ?? outputs[0]?.type ?? inputs[0]?.type ?? 'default'
+    }
+    const out = outputs[0]?.type
+    if (out !== undefined && inputs.length > 0 && inputs.every(p => p.type === out)) {
+      return out
+    }
+    if (outputs.length > 1 && pivot !== undefined) return pivot
+    return `${inputs.map(p => p.type).join(',')}->${out ?? 'void'}`
   },
 }
 

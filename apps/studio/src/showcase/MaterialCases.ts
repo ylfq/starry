@@ -14,8 +14,10 @@ import { GraphBuilder } from './GraphBuilder'
 export function moltenObsidianGraph(): Graph {
   const g = new GraphBuilder()
 
-  const pos = g.node('position', -1, 0)
-  const worldPos = g.node('localToWorld', 0, 0)
+  const pos = g.node('geometry', -1, 0)
+  const worldPos = g.node('spaceTransform', 0, 0, {
+    params: { fromSpace: 'local', toSpace: 'world', mode: 'point' },
+  })
   const scalePos = g.node('product', 1, 0, { params: { b: 2.35 } })
   const warpNoise = g.node('simplexNoise', 2, -0.9, { signature: 'color', params: { seed: 19 } })
   const warpedPos = g.node('add', 3, 0)
@@ -25,7 +27,8 @@ export function moltenObsidianGraph(): Graph {
   const crackMask = g.node('wgsl.smoothstep', 6, 0.95, { params: { a: 0.16, b: 0.018 } })
   const rockNormal = g.node('heightToNormal', 6, 0.0, { params: { strength: 1.55 } })
 
-  const clock = g.node('time', 4, 2.0, { params: { speed: 1.8 } })
+  const clock = g.node('time', 3, 2.0)
+  const clockScaled = g.node('product', 4, 2.0, { params: { b: 1.8 } })
   const pulse = g.node('sin', 5, 2.0)
   const pulseBias = g.node('mapRange', 6, 2.0, {
     params: { fromMin: -1, fromMax: 1, toMin: 0.45, toMax: 1.0 },
@@ -75,7 +78,7 @@ export function moltenObsidianGraph(): Graph {
     },
   })
 
-  g.link(pos, worldPos, 'coord')
+  g.link(pos, worldPos, 'coord', 'position')
   g.link(worldPos, scalePos, 'a')
   g.link(scalePos, warpNoise, 'coord')
   g.link(scalePos, warpedPos, 'a')
@@ -90,7 +93,8 @@ export function moltenObsidianGraph(): Graph {
   g.link(edgeGap, rockNormal, 'height')
   g.link(edgeGap, crackMask, 'c')
 
-  g.link(clock, pulse, 'a')
+  g.link(clock, clockScaled, 'a', 'time')
+  g.link(clockScaled, pulse, 'a')
   g.link(pulse, pulseBias, 'value')
   g.link(crackMask, hotGlow, 'a')
   g.link(pulseBias, hotGlow, 'b')
@@ -198,7 +202,7 @@ export function damascusSteelGraph(): Graph {
     },
   })
 
-  const patternPos = g.node('position', -0.15, 0.66, { x: -49, y: 145 })
+  const patternPos = g.node('geometry', -0.15, 0.66, { x: -49, y: 145 })
 
   g.link(baseFlow, waveInput, 'a')
   g.link(fineGrain, waveInput, 'c')
@@ -216,8 +220,8 @@ export function damascusSteelGraph(): Graph {
 
   g.link(mixedBlade, matOut, 'color')
 
-  g.link(patternPos, baseFlow, 'coord')
-  g.link(patternPos, fineGrain, 'coord')
+  g.link(patternPos, baseFlow, 'coord', 'position')
+  g.link(patternPos, fineGrain, 'coord', 'position')
 
   return g.build()
 }
@@ -229,7 +233,7 @@ export function damascusSteelGraph(): Graph {
 export function celadonJadeGraph(): Graph {
   const g = new GraphBuilder()
 
-  const pos = g.node('position', 1, 0.5, {
+  const pos = g.node('geometry', 1, 0.5, {
     x: 285,
     y: 106,
   })
@@ -283,7 +287,7 @@ export function celadonJadeGraph(): Graph {
 
   const matOut = g.node('materialOutput', 8, 0.1, { x: 2480, y: 22 })
 
-  g.link(pos, clouds, 'coord')
+  g.link(pos, clouds, 'coord', 'position')
   g.link(clouds, jadeTint, 'factor')
   g.link(clouds, transRange, 'value')
   g.link(fresnel, rimGlow, 'factor')

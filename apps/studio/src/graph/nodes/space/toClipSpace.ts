@@ -37,7 +37,7 @@ export const toClipSpaceNode: NodeDefinition = defineNode({
         { value: 'world', label: '世界' },
         { value: 'view', label: '观察' },
       ],
-      { segmented: true },
+      { control: 'segmented', inline: true },
     ),
   ],
   previewType: 'uv',

@@ -17,8 +17,8 @@ function initialNode(kind: Kind, x: number, y: number, overrides?: Params, signa
 function buildDefaultMaterialBase(): { nodes: GNode[]; edges: Edge[] } {
   return {
     nodes: [
-      initialNode('position', -260, 50),
-      initialNode('localToWorld', 0, 50),
+      initialNode('geometry', -260, 50),
+      initialNode('spaceTransform', 0, 50, { fromSpace: 'local', toSpace: 'world', mode: 'point' }),
       initialNode('product', 250, 50, { b: 2.8 }),
       initialNode('voronoiNoise', 510, 50, { jitter: 0.92, seed: 7 }, 'color'),
       initialNode('ramp', 820, -90, {
@@ -35,8 +35,8 @@ function buildDefaultMaterialBase(): { nodes: GNode[]; edges: Edge[] } {
       }),
     ],
     edges: [
-      { from: 'position-1', to: 'localToWorld-1', input: 'coord' },
-      { from: 'localToWorld-1', to: 'product-1', input: 'a' },
+      { from: 'geometry-1', output: 'position', to: 'spaceTransform-1', input: 'coord' },
+      { from: 'spaceTransform-1', to: 'product-1', input: 'a' },
       { from: 'product-1', to: 'voronoiNoise-1', input: 'coord' },
       { from: 'voronoiNoise-1', output: 'f1', to: 'ramp-1', input: 'factor' },
       { from: 'voronoiNoise-1', output: 'f1', to: 'heightToNormal-1', input: 'height' },

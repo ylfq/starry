@@ -4,7 +4,7 @@
  * 并直接依赖纯逻辑模块 `ReadoutPlanner`，避免在轻量子组件中引入 WebGPU 依赖。
  */
 
-import { outputTypeOf, paramsOf, type GNode, type Graph, type Param, type RangeParam } from '../../graph'
+import { isTexturePortType, outputTypeOf, paramsOf, type GNode, type Graph, type Param, type RangeParam } from '../../graph'
 import {
   formatScalarReadout,
   formatTypedScalar,
@@ -61,7 +61,7 @@ export function resolveDrivenParam(
     return { kind: 'spatial' }
   }
   const sourceType = outputTypeOf(sourceNode, sourceOutput)
-  if (!sourceType) return { kind: 'pending' }
+  if (!sourceType || isTexturePortType(sourceType)) return { kind: 'pending' }
 
   const readout = portReadouts[readoutPortKey(sourceNode.id, sourceOutput)]
   if (!readout || readout.type !== sourceType || readout.lanes.length !== laneCount(sourceType)) {

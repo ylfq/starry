@@ -7,7 +7,7 @@
 
 import { vPortTip } from '@starry/node-canvas'
 import { computed } from 'vue'
-import { signaturePivot, type GNode, type NodeSignature } from '../../graph'
+import { isMathPortType, signaturePivot, type GNode, type NodeSignature } from '../../graph'
 import { typeTraits, type ScalarType, type Width } from '../../math'
 import { buildCustomPropertyTip } from '../../adapters/PortDescriptions'
 import { buildSelectableSignatures, buildVectorControls } from '../../editor/inspector/VectorControlModel'
@@ -65,7 +65,7 @@ function selectVectorWidth(width: 1 | Width): void {
   const ctrl = vectorControls.value
   if (!active || !ctrl) return
   const pivot = signaturePivot(active)
-  const currentScalar = pivot ? typeTraits(pivot).scalar : 'scalar'
+  const currentScalar = pivot && isMathPortType(pivot) ? typeTraits(pivot).scalar : 'scalar'
   const nextId = ctrl.findSignature(width, currentScalar)
   if (nextId) emit('change', nextId)
 }
@@ -75,7 +75,7 @@ function selectVectorScalar(scalar: ScalarType): void {
   const ctrl = vectorControls.value
   if (!active || !ctrl) return
   const pivot = signaturePivot(active)
-  const currentWidth = pivot ? typeTraits(pivot).width : 2
+  const currentWidth = pivot && isMathPortType(pivot) ? typeTraits(pivot).width : 2
   const nextId = ctrl.findSignature(currentWidth, scalar)
   if (nextId) emit('change', nextId)
 }

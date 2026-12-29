@@ -166,7 +166,27 @@ function generateTslModuleCodeInner(
     }
   }
 
-  if (ctx.textureParams.size > 0 || ctx.acceptsEnvMapOption) {
+  const tsTextureType = (kind: string): string => {
+    switch (kind) {
+      case 'textureCube':
+        ctx.webgpuImports.add('type CubeTexture')
+        return 'CubeTexture'
+      case 'texture3d':
+        ctx.webgpuImports.add('type Data3DTexture')
+        return 'Data3DTexture'
+      case 'texture2dArray':
+        ctx.webgpuImports.add('type DataArrayTexture')
+        return 'DataArrayTexture'
+      default:
+        ctx.webgpuImports.add('type Texture')
+        return 'Texture'
+    }
+  }
+
+  for (const kind of ctx.textureParams.values()) {
+    tsTextureType(kind)
+  }
+  if (ctx.acceptsEnvMapOption) {
     ctx.webgpuImports.add('type Texture')
   }
 
@@ -190,9 +210,10 @@ function generateTslModuleCodeInner(
 
   const optionFields: string[] = []
   if (ctx.textureParams.size > 0) {
-    optionFields.push(
-      `textures?: Partial<Record<${[...ctx.textureParams].map(k => `'${k}'`).join(' | ')}, Texture>>`,
-    )
+    const texFields = [...ctx.textureParams.entries()]
+      .map(([k, kind]) => `${k}?: ${tsTextureType(kind)}`)
+      .join('; ')
+    optionFields.push(`textures?: { ${texFields} }`)
   }
   if (ctx.acceptsEnvMapOption) {
     optionFields.push(`envMap?: Texture`, `envMapIntensity?: number`)

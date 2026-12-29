@@ -1,21 +1,32 @@
-/** 「类型常量（Typed Value）」全 WGSL 标量/向量多态常量节点定义。 */
+/** 「常量（Constant）」全 WGSL 标量/向量多态常量节点定义（默认 f32 标量）。 */
 
 import type { NodeDefinition } from '../../GraphTypes'
 import { defineTypedMathNode } from '../math/TypedMathNodeFactory'
 
-/** 支持手动切换任意标量或 2~4 维向量类型并编辑默认分量的多态常量节点。 */
+/** 支持默认 f32 标量以及任意 2~4 维浮点/整数/布尔向量切换的多态常量节点。 */
 export const typedValueNode: NodeDefinition = defineTypedMathNode({
   kind: 'wgsl.value',
-  label: '类型常量',
-  en: 'value: gen<N, T>',
+  label: '常量',
+  en: 'Constant',
   name: 'value',
   libraryName: 'value',
-  description: '输出任意标量或向量常量，可在属性面板切换目标维度 N 与元素类型 T。',
+  color: '#8db5a6',
+  icon: 'value',
+  description: '输出任意标量或向量常量（默认 f32 标量），可在属性面板切换目标维度 N 与元素类型 T。',
   types: ['<N extends GenDim, T>(a: gen<N, T>): gen<N, T>'],
   overloadable: true,
   signatureSelectable: true,
-  preferredFirst: 'int',
+  preferredFirst: 'scalar',
+  params: {
+    a: { f32: 0.5, i32: 1, u32: 1, bool: 1, label: '数值', description: '输出的常数值' },
+  },
   search: [
+    '数值',
+    '常量',
+    '浮点',
+    'float',
+    'scalar',
+    'constant',
     '构造与转换',
     'vecN',
     'vec<N, T>',

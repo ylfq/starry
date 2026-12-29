@@ -8,8 +8,6 @@ import {
   AGGREGATE_OUTPUT_KIND,
   adaptParamsForSignature,
   aggregateIdFromKind,
-  BUILTIN_MATERIAL_ATTRIBUTES,
-  BUILTIN_MATERIAL_UNIFORMS,
   collectTransitiveAggregateIds,
   compatiblePortsFor,
   compatibleSignatures,
@@ -27,10 +25,8 @@ import {
   makeNode,
   nodeSignature,
   pruneInvalidEdges,
-  resolveAttributeDef,
   resolveGraph,
   resolveThumbShapeFromIndex,
-  resolveUniformDef,
   signatureOf,
   tryConnectEdges,
   wouldAggregateCreateCycle,
@@ -54,6 +50,7 @@ import {
   initialSelection,
   pruneUnusedAssetsInDoc,
   sameParamValue,
+  syncUniformNodeParams,
   type AddNodeOutcome,
   type ConnectOutcome,
 } from './helpers'
@@ -256,16 +253,13 @@ export function useGraphCommands({
     const node = makeNode(kind, x, y, signature)
     if (kind === 'uniform') {
       const targetDef =
-        (initialRefId ? resolveUniformDef(initialRefId, materialUniforms.value) : undefined) ??
-        materialUniforms.value[0] ??
-        BUILTIN_MATERIAL_UNIFORMS[0]
-      node.params = { refId: targetDef ? targetDef.id : '' }
-      applyLockedNodeSignature(node, targetDef ? targetDef.type : 'scalar')
+        (initialRefId ? materialUniforms.value.find(u => u.id === initialRefId) : undefined) ??
+        materialUniforms.value[0]
+      syncUniformNodeParams(node, targetDef ? targetDef.type : 'scalar', targetDef ? targetDef.id : '')
     } else if (kind === 'attribute') {
       const targetDef =
-        (initialRefId ? resolveAttributeDef(initialRefId, materialAttributes.value) : undefined) ??
-        materialAttributes.value[0] ??
-        BUILTIN_MATERIAL_ATTRIBUTES[0]
+        (initialRefId ? materialAttributes.value.find(a => a.id === initialRefId) : undefined) ??
+        materialAttributes.value[0]
       node.params = { refId: targetDef ? targetDef.id : '' }
       applyLockedNodeSignature(node, targetDef ? targetDef.type : 'color')
     } else if (kind === AGGREGATE_INPUT_KIND) {
@@ -564,11 +558,15 @@ export function useGraphCommands({
 
     const currentAssetCount = Object.keys(doc.value.assets ?? {}).length
     const prevAssetId = typeof active.params[paramKey] === 'string' ? active.params[paramKey] : ''
-    const remainingRefs = collectReferencedAssetIds(doc.value.graph.nodes, {
-      nodeId,
-      activeParamKey: paramKey,
-      activeSigId: nodeSignature(active).id,
-    })
+    const remainingRefs = collectReferencedAssetIds(
+      doc.value.graph.nodes,
+      {
+        nodeId,
+        activeParamKey: paramKey,
+        activeSigId: nodeSignature(active).id,
+      },
+      doc.value.uniforms,
+    )
     const willReclaimPrev = prevAssetId.startsWith('asset:') && !remainingRefs.has(prevAssetId)
     if (currentAssetCount - (willReclaimPrev ? 1 : 0) >= MAX_DOCUMENT_ASSETS) {
       return ''

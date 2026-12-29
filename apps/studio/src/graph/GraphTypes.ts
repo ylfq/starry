@@ -10,8 +10,29 @@ import type { NodeInputs, NodeOutput, ShaderOps } from './compile/ShaderOperatio
 /** 全局唯一的节点类型标识（每个概念节点对应唯一的 `kind`）。 */
 export type Kind = string
 
-/** 端口数据类型（直接复用 WGSL 数学类型集合）。 */
-export type PortType = MathType
+/** 全部受支持的 WebGPU 纹理句柄端口类型（2D / 立方体 / 3D 体纹理 / 2D 纹理数组）。 */
+export type TexturePortType = 'texture2d' | 'textureCube' | 'texture3d' | 'texture2dArray'
+
+/** 全部纹理句柄端口类型的有序清单。 */
+export const TEXTURE_PORT_TYPES: readonly TexturePortType[] = [
+  'texture2d',
+  'textureCube',
+  'texture3d',
+  'texture2dArray',
+] as const
+
+/** 判断端口类型是否为受支持的纹理句柄类型之一。 */
+export function isTexturePortType(type: unknown): type is TexturePortType {
+  return type === 'texture2d' || type === 'textureCube' || type === 'texture3d' || type === 'texture2dArray'
+}
+
+/** 端口数据类型（19 种 WGSL 数学类型 + 4 种 WebGPU 纹理句柄类型）。 */
+export type PortType = MathType | TexturePortType
+
+/** 判断端口类型是否为 19 种 WGSL 数学类型之一（非纹理句柄）。 */
+export function isMathPortType(type: PortType): type is MathType {
+  return !isTexturePortType(type)
+}
 /** 节点本地可编辑参数值类型：标量数字、十六进制颜色/枚举字符串、布尔开关或向量/矩阵分量数组。 */
 export type ParamValue = number | string | number[] | boolean
 /** 节点参数键值对映射表。 */
@@ -58,6 +79,8 @@ interface Field {
   section?: string | undefined
   /** 是否同时生成左侧可连线输入端口（数值/颜色/元组默认 `true`；枚举/布尔/资产默认 `false`）。 */
   port?: boolean | undefined
+  /** 为真时该非连线配置参数（如离散枚举、布尔开关）也会以紧凑行内控件直接展示并编辑于画布节点卡片上。 */
+  inline?: boolean | undefined
   /** 是否属于影响着色器结构或管线状态的编译期配置（纳入 `subgraphKey` 触发后台重编译）。 */
   compileTime?: boolean | undefined
 }
@@ -92,11 +115,22 @@ export interface EnumOption {
   readonly label: string
 }
 
+/** 离散枚举选择器的展示形态：`'select'` 为下拉选择，`'segmented'` 为横向排列菜单选择。 */
+export type EnumControlStyle = 'select' | 'segmented'
+
 /** 离散枚举选择器参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */
 export interface EnumParam extends Field {
   type: 'enum'
   options: readonly EnumOption[]
-  segmented?: boolean
+  /**
+   * 选择器展示形态：`'select'` 为下拉选择，`'segmented'` 为横向排列菜单选择。
+   * 同时作用于属性面板与开启 `inline: true` 的画布节点卡片；若需在画布单独指定形态，可用 `inlineStyle` 覆写。
+   */
+  control?: EnumControlStyle | undefined
+  /** 画布节点卡片内联展示形态覆写（缺省继承 `control` / `segmented`）。 */
+  inlineStyle?: EnumControlStyle | undefined
+  /** 等价于 `control: 'segmented'` 的简写兼容字段。 */
+  segmented?: boolean | undefined
 }
 
 /** 布尔开关参数描述（默认不暴露连线端口，改动触发编译期结构键刷新）。 */

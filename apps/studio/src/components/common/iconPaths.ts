@@ -63,6 +63,12 @@ export const ICON_PATHS: Readonly<Record<string, string>> = {
     '<circle cx="5.5" cy="12" r="2.5"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><path d="M8 12h8m-3-3 3 3-3 3" stroke-dasharray="2 1.5"/>',
   cameraInfo:
     '<rect x="2.5" y="7" width="13" height="10" rx="2"/><path d="m15.5 10.5 6-3v9l-6-3z"/><circle cx="9" cy="12" r="2.3"/>',
+  viewportInfo:
+    '<rect x="3" y="4.5" width="18" height="15" rx="2.2"/><path d="M6.5 9V7.5H8m8 0h1.5V9m0 6v1.5H16m-8 0H6.5V15"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+  modelInfo:
+    '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>',
+  geometry:
+    '<path d="m12 2.8 8.2 4.7v9L12 21.2l-8.2-4.7v-9z"/><path d="M12 2.8v18.4M3.8 7.5 12 12l8.2-4.5M3.8 16.5 12 12l8.2 4.5"/>',
   spaceTransform:
     '<path d="m7 4 4.5 2.6v5.2L7 14.4 2.5 11.8V6.6z"/><circle cx="17.5" cy="16" r="4"/><path d="M12 9h5.5v3m-2.2-1.8 2.2 1.8 2.2-1.8"/>',
   clipSpace:

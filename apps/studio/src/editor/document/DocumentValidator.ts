@@ -22,13 +22,15 @@ import {
   isAllowedInAggregate,
   isAttributeMathType,
   isKind,
+  isTextureColorSpace,
+  isTextureFilterMode,
+  isTextureUniformType,
+  isTextureWrapMode,
   isUniformMathType,
   isValidParamValue,
   nodeSignature,
   normalizePreviewSource,
-  resolveAttributeDef,
   resolveGraphDetailed,
-  resolveUniformDef,
   sanitizeAggregatePortKey,
   sanitizeShaderIdent,
   signatureOf,
@@ -44,7 +46,7 @@ import {
   type MaterialUniformDef,
   type MaterialUniformValue,
 } from '../../graph'
-import { BUILTIN_TEXTURE_ASSETS, type TextureAssetRecord } from '../../gpu/types'
+import { ALL_BUILTIN_TEXTURE_ASSETS, builtinTextureAssetsFor, type TextureAssetRecord } from '../../gpu/types'
 import { isScalarType, laneCount, validLane, type MathType } from '../../math'
 import { isShowcaseId } from '../../showcase'
 import {
@@ -69,7 +71,7 @@ export interface NodeValidationContext {
 }
 
 const FORBIDDEN_IDENT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const BUILTIN_TEXTURE_ID_SET = new Set<string>(BUILTIN_TEXTURE_ASSETS.map(item => item.id))
+const BUILTIN_TEXTURE_ID_SET = new Set<string>(ALL_BUILTIN_TEXTURE_ASSETS.map(item => item.id))
 const VALID_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif);base64,[A-Za-z0-9+/=\s]+$/i
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,44 +239,44 @@ export function validateNodeStrict(value: unknown, ctx: NodeValidationContext): 
     }
   }
 
-  // 节点跨引用完整性校验
+  // 节点跨引用完整性校验（仅允许绑定当前材质自定义定义，内置 Uniform/Attribute 均由具名纯输出节点覆盖）
   if (value.kind === 'uniform') {
     const refId = typeof params.refId === 'string' ? params.refId : ''
     if (refId) {
-      const bound = resolveUniformDef(refId, ctx.uniforms)
+      const bound = ctx.uniforms?.find(u => u.id === refId)
       if (!bound) {
         return {
           ok: false,
-          reason: `${ctx.scopeLabel}Uniform 节点「${value.id}」引用了不存在的定义「${refId}」`,
+          reason: `${ctx.scopeLabel}自定义输入节点「${value.id}」引用了不存在的自定义定义「${refId}」`,
         }
       }
-      if (bound.type !== sig.output) {
+      if (bound.type !== sig.id) {
         return {
           ok: false,
-          reason: `${ctx.scopeLabel}Uniform 节点「${value.id}」签名与定义「${bound.name}」类型不匹配`,
+          reason: `${ctx.scopeLabel}自定义输入节点「${value.id}」签名与定义「${bound.name}」类型不匹配`,
         }
       }
-    } else if (sig.output !== 'scalar') {
-      return { ok: false, reason: `${ctx.scopeLabel}未绑定的 Uniform 节点「${value.id}」签名无效` }
+    } else if (sig.id !== 'scalar') {
+      return { ok: false, reason: `${ctx.scopeLabel}未绑定的自定义输入节点「${value.id}」签名无效` }
     }
   } else if (value.kind === 'attribute') {
     const refId = typeof params.refId === 'string' ? params.refId : ''
     if (refId) {
-      const bound = resolveAttributeDef(refId, ctx.attributes)
+      const bound = ctx.attributes?.find(a => a.id === refId)
       if (!bound) {
         return {
           ok: false,
-          reason: `${ctx.scopeLabel}Attribute 节点「${value.id}」引用了不存在的定义「${refId}」`,
+          reason: `${ctx.scopeLabel}自定义几何属性节点「${value.id}」引用了不存在的自定义定义「${refId}」`,
         }
       }
       if (bound.type !== sig.output) {
         return {
           ok: false,
-          reason: `${ctx.scopeLabel}Attribute 节点「${value.id}」签名与定义「${bound.name}」类型不匹配`,
+          reason: `${ctx.scopeLabel}自定义几何属性节点「${value.id}」签名与定义「${bound.name}」类型不匹配`,
         }
       }
     } else if (sig.output !== 'color') {
-      return { ok: false, reason: `${ctx.scopeLabel}未绑定的 Attribute 节点「${value.id}」签名无效` }
+      return { ok: false, reason: `${ctx.scopeLabel}未绑定的自定义几何属性节点「${value.id}」签名无效` }
     }
   } else if (value.kind === AGGREGATE_INPUT_KIND && ctx.aggregateInputs) {
     const pk = typeof params.portKey === 'string' ? params.portKey : ''
@@ -362,13 +364,37 @@ export function isValidEdge(value: unknown): value is Edge {
   )
 }
 
-/** 校验材质级预定义 `Uniform` 列表（唯一 ID、唯一合法标识符名称、合法类型与默认值）。 */
-export function validateMaterialUniformsStrict(value: unknown): ValidationResult {
-  return validateMaterialDefListStrict(value, 'Uniform', (item, name) =>
-    isUniformMathType(item.type) && isValidMaterialUniformValue(item.type, item.value)
+/** 校验材质级预定义 `Uniform` 列表（唯一 ID、唯一合法标识符名称、合法数学或 4 类纹理类型与默认值）。 */
+export function validateMaterialUniformsStrict(
+  value: unknown,
+  assets?: Readonly<Record<string, TextureAssetRecord>>,
+): ValidationResult {
+  return validateMaterialDefListStrict(value, 'Uniform', (item, name) => {
+    if (isTextureUniformType(item.type)) {
+      const rawVal = item.value
+      if (typeof rawVal !== 'string' || !rawVal) {
+        return { ok: false, reason: `材质贴图 Uniform「${name}」缺少有效的贴图资产标识` }
+      }
+      const isBuiltin = builtinTextureAssetsFor(item.type).some(b => b.id === rawVal)
+      const isDocAsset = rawVal.startsWith('asset:') && Boolean(assets && Object.hasOwn(assets, rawVal))
+      if (!isBuiltin && !isDocAsset) {
+        return { ok: false, reason: `材质贴图 Uniform「${name}」引用了不存在或类型不匹配的贴图资产「${rawVal}」` }
+      }
+      if (item.colorSpace !== undefined && !isTextureColorSpace(item.colorSpace)) {
+        return { ok: false, reason: `材质贴图 Uniform「${name}」色彩空间配置无效` }
+      }
+      if (item.wrap !== undefined && !isTextureWrapMode(item.wrap)) {
+        return { ok: false, reason: `材质贴图 Uniform「${name}」边缘包裹模式配置无效` }
+      }
+      if (item.filter !== undefined && !isTextureFilterMode(item.filter)) {
+        return { ok: false, reason: `材质贴图 Uniform「${name}」过滤模式配置无效` }
+      }
+      return { ok: true }
+    }
+    return isUniformMathType(item.type) && isValidMaterialUniformValue(item.type, item.value)
       ? { ok: true }
-      : { ok: false, reason: `材质 Uniform「${name}」类型或默认值不受支持` },
-  )
+      : { ok: false, reason: `材质 Uniform「${name}」类型或默认值不受支持` }
+  })
 }
 
 /** 校验材质级预定义 `Attribute` 列表（唯一 ID、唯一合法标识符名称与合法顶点属性数值类型）。 */
@@ -553,6 +579,12 @@ export function validateAssetsStrict(value: unknown): ValidationResult {
     if (rec.height !== undefined && (typeof rec.height !== 'number' || rec.height < 1 || rec.height > 8192)) {
       return { ok: false, reason: `贴图资产「${rec.name || key}」高度超出范围` }
     }
+    if (
+      rec.layers !== undefined &&
+      (typeof rec.layers !== 'number' || !Number.isInteger(rec.layers) || rec.layers < 1 || rec.layers > 64)
+    ) {
+      return { ok: false, reason: `贴图资产「${rec.name || key}」层数超出范围` }
+    }
   }
   return { ok: true }
 }
@@ -573,8 +605,9 @@ export function validateDocumentStrict(value: unknown): ValidationResult {
     const assetCheck = validateAssetsStrict(value.assets)
     if (!assetCheck.ok) return assetCheck
   }
+  const assets = value.assets as Record<string, TextureAssetRecord> | undefined
   if (value.uniforms !== undefined) {
-    const uCheck = validateMaterialUniformsStrict(value.uniforms)
+    const uCheck = validateMaterialUniformsStrict(value.uniforms, assets)
     if (!uCheck.ok) return uCheck
   }
   if (value.attributes !== undefined) {
@@ -593,7 +626,6 @@ export function validateDocumentStrict(value: unknown): ValidationResult {
   const aggregates = (value.aggregates as AggregateNodeDef[] | undefined) ?? []
   const uniforms = value.uniforms as MaterialUniformDef[] | undefined
   const attributes = value.attributes as MaterialAttributeDef[] | undefined
-  const assets = value.assets as Record<string, TextureAssetRecord> | undefined
 
   if (mode === 'aggregate') {
     if (typeof value.rootAggregateId !== 'string' || !aggregates.some(a => a.id === value.rootAggregateId)) {

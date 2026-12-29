@@ -23,8 +23,6 @@ import { useGPUThumbnails } from '../../editor/preview/useGPUThumbnails'
 import type { ConnectOutcome } from '../../editor/state/useGraphEditor'
 import {
   aggregateIdFromKind,
-  findBuiltinAttributeDef,
-  findBuiltinUniformDef,
   findNodeParam,
   indexResolvedGraph,
   isAggregateKind,
@@ -139,9 +137,7 @@ const canvasAdapter = computed(() => {
   return createWgslCanvasAdapter(
     nodeId => connectedInputsByNode.value.get(nodeId),
     (kind, refId) =>
-      kind === 'uniform'
-        ? (findBuiltinUniformDef(refId)?.name ?? uniformNamesById.value.get(refId))
-        : (findBuiltinAttributeDef(refId)?.name ?? attributeNamesById.value.get(refId)),
+      kind === 'uniform' ? uniformNamesById.value.get(refId) : attributeNamesById.value.get(refId),
   )
 })
 

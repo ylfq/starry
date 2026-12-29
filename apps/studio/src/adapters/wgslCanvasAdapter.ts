@@ -33,10 +33,13 @@ import {
   nodeStructuralStamp,
   nodeSubtitle,
   outputsOf,
+  paramsOf,
   portTypeExprOf,
   visiblePhysicalInputKeys,
+  visibleSampleTextureInputKeys,
   type GNode,
   type Kind,
+  type Param,
   type PortType,
 } from '../graph'
 import { draggedNode, endNodeDrag, hasDraggedNode, readDraggedNode } from './NodeDragTransfer'
@@ -44,9 +47,9 @@ import { resolveInputPortDescription, resolveOutputPortDescription } from './Por
 import { portTypes } from './PortTypes'
 import { wgslSolver } from './wgslTypeDomain'
 
-/** 预构建并冻结的 19 种 WGSL 端口样式表，保证画布渲染热路径 O(1) 零分配查询。 */
-const FROZEN_PORT_STYLES: Readonly<Record<string, PortVisualStyle>> = Object.freeze(
-  Object.fromEntries(
+/** 预构建并冻结的 20 种 WGSL 端口样式表（含 `texture2d` 纹理端口与 `enum` 行内选项样式），保证画布渲染热路径 O(1) 零分配查询。 */
+const FROZEN_PORT_STYLES: Readonly<Record<string, PortVisualStyle>> = Object.freeze({
+  ...Object.fromEntries(
     (Object.keys(portTypes) as PortType[]).map(type => {
       const s = portTypes[type]
       return [
@@ -60,7 +63,13 @@ const FROZEN_PORT_STYLES: Readonly<Record<string, PortVisualStyle>> = Object.fre
       ]
     }),
   ),
-)
+  enum: Object.freeze<PortVisualStyle>({
+    color: '#38E8FF',
+    name: '离散模式选项',
+    badge: 'enum',
+    codeLabel: 'enum',
+  }),
+})
 
 const FALLBACK_PORT_STYLE: PortVisualStyle = Object.freeze({
   color: '#a5c4df',
@@ -91,6 +100,29 @@ function isNonConcreteTypeExpr(expr: TypeExpr | undefined): boolean {
   }
 }
 
+/** 筛选需要在画布节点卡片上以无端口行内控件展示的非连线配置参数（枚举选择 / 布尔开关）。 */
+function collectInlineConfigParams(params: readonly Param[]): readonly Param[] {
+  return params.filter(p => p.inline === true && p.port === false && (p.type === 'enum' || p.type === 'boolean'))
+}
+
+/** 计算节点在画布卡片上实际渲染的输入区域总行数（含可连线端口、材质/聚合选择器行与行内配置选项行）。 */
+export function wgslNodeInputRowCount(
+  node: Pick<GNode, 'kind' | 'signature' | 'params'>,
+  connectedInputs?: ReadonlySet<string>,
+): number {
+  const sig = nodeSignature(node)
+  const portCount =
+    node.kind === 'physicalMaterial'
+      ? visiblePhysicalInputKeys(node, connectedInputs).size
+      : node.kind === 'sampleTexture'
+        ? visibleSampleTextureInputKeys(node, connectedInputs).size
+        : sig.inputs.length
+  const refRow =
+    node.kind === 'uniform' || node.kind === 'attribute' || isAggregateInputKind(node.kind) ? 1 : 0
+  const inlineCount = collectInlineConfigParams(sig.params).length
+  return portCount + refRow + inlineCount
+}
+
 /** 按结构指纹与激活端口列表缓存不变的 `NodeRenderMeta`，避免每帧重复构造端口数组。 */
 const renderMetaCache = new Map<string, NodeRenderMeta>()
 
@@ -112,7 +144,11 @@ function resolveWgslNodeMetaWithEdges(
     isVertexOutputKind(node.kind) ||
     isAggregateOutputKind(node.kind)
   const visibleKeys =
-    node.kind === 'physicalMaterial' ? visiblePhysicalInputKeys(node, connectedInputs) : null
+    node.kind === 'physicalMaterial'
+      ? visiblePhysicalInputKeys(node, connectedInputs)
+      : node.kind === 'sampleTexture'
+        ? visibleSampleTextureInputKeys(node, connectedInputs)
+        : null
   const visTag = visibleKeys ? [...visibleKeys].join(',') : ''
   const boundName =
     (node.kind === 'uniform' || node.kind === 'attribute') && typeof node.params.refId === 'string' && node.params.refId
@@ -142,15 +178,16 @@ function resolveWgslNodeMetaWithEdges(
     hasParam: paramKeys.has(p.key),
   }))
   if (node.kind === 'uniform' || node.kind === 'attribute') {
+    const refType: PortType = sig.output ?? (node.kind === 'uniform' ? 'scalar' : 'color')
     const refPort = {
       key: 'refId',
-      label: node.kind === 'uniform' ? 'Uniform' : 'Attribute',
-      type: sig.output ?? ('scalar' as const),
+      label: node.kind === 'uniform' ? '自定义输入' : '自定义几何属性',
+      type: refType,
     }
-    mappedInputs.push({
+    mappedInputs.unshift({
       key: 'refId',
       label: refPort.label,
-      typeId: refPort.type,
+      typeId: refType,
       description: resolveInputPortDescription(node, refPort, paramByKey.get('refId'), boundName),
       hasParam: true,
       portless: true,
@@ -166,6 +203,22 @@ function resolveWgslNodeMetaWithEdges(
       label: refPort.label,
       typeId: refPort.type,
       description: resolveInputPortDescription(node, refPort, paramByKey.get('portKey'), boundName),
+      hasParam: true,
+      portless: true,
+    })
+  }
+
+  for (const p of collectInlineConfigParams(sig.params)) {
+    mappedInputs.push({
+      key: p.key,
+      label: p.label,
+      typeId: p.type === 'enum' ? 'enum' : 'bool',
+      description: resolveInputPortDescription(
+        node,
+        { key: p.key, label: p.label, type: p.type === 'boolean' ? 'bool' : 'scalar' },
+        p,
+        boundName,
+      ),
       hasParam: true,
       portless: true,
     })
@@ -204,19 +257,22 @@ const wgslDragDropAdapter: CanvasDragDropAdapter = {
     const dragged = draggedNode.value
     if (!dragged) return null
     const def = definitionOf(dragged.kind)
-    const inputCount =
+    const inlineCount = collectInlineConfigParams(paramsOf(dragged)).length
+    const baseInputCount =
       dragged.kind === 'physicalMaterial'
         ? visiblePhysicalInputKeys({ params: def.defaults }).size
-        : dragged.kind === 'uniform' || dragged.kind === 'attribute' || isAggregateInputKind(dragged.kind)
-          ? 1
-          : inputsOf(dragged).length
+        : dragged.kind === 'sampleTexture'
+          ? visibleSampleTextureInputKeys({ signature: dragged.signature, params: def.defaults }).size
+          : dragged.kind === 'uniform' || dragged.kind === 'attribute' || isAggregateInputKind(dragged.kind)
+            ? inputsOf(dragged).length + 1
+            : inputsOf(dragged).length
     return {
       kind: dragged.kind,
       icon: def.icon ?? dragged.kind,
       label: nodeLabel(dragged),
       color: def.color,
       width: wgslNodeWidth(dragged.kind),
-      height: cardHeightFromCounts(outputsOf(dragged).length, inputCount, DEFAULT_LAYOUT_METRICS),
+      height: cardHeightFromCounts(outputsOf(dragged).length, baseInputCount + inlineCount, DEFAULT_LAYOUT_METRICS),
     }
   },
   readDrop: event => {

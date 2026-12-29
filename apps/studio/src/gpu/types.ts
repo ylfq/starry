@@ -128,6 +128,8 @@ export interface TextureAssetRecord {
   name: string
   width?: number | undefined
   height?: number | undefined
+  /** 可选：用于二维纹理数组或体纹理切片的层数提示（省略时按纵横比或网格自动切分）。 */
+  layers?: number | undefined
   /** 内容修订号（替换同 ID 资源时递增触发重新解码）。 */
   rev?: number | undefined
   /** 上传瞬态二进制对象（写入文档状态时自动剥离存入 `AssetBlobStore`）。 */
@@ -136,13 +138,64 @@ export interface TextureAssetRecord {
   dataUrl?: string | undefined
 }
 
-/** 内置零网络依赖的程序化测试贴图选项清单。 */
-export const BUILTIN_TEXTURE_ASSETS: readonly { readonly id: string; readonly label: string }[] = [
-  { id: 'builtin:checker', label: '内置 · UV 诊断棋盘格' },
-  { id: 'builtin:grid', label: '内置 · PBR 标尺网格' },
-  { id: 'builtin:brushed', label: '内置 · 金属拉丝纹' },
-  { id: 'builtin:weave', label: '内置 · 碳纤经纬编织' },
+/** 单条内置程序化测试纹理元数据。 */
+export interface BuiltinTextureAssetOption {
+  readonly id: string
+  readonly label: string
+  readonly kind: 'texture2d' | 'textureCube' | 'texture3d' | 'texture2dArray'
+}
+
+/** 内置零网络依赖的二维程序化测试贴图选项清单（`texture_2d<f32>`）。 */
+export const BUILTIN_TEXTURE_ASSETS: readonly BuiltinTextureAssetOption[] = [
+  { id: 'builtin:checker', label: '内置 · UV 诊断棋盘格', kind: 'texture2d' },
+  { id: 'builtin:grid', label: '内置 · PBR 标尺网格', kind: 'texture2d' },
+  { id: 'builtin:brushed', label: '内置 · 金属拉丝纹', kind: 'texture2d' },
+  { id: 'builtin:weave', label: '内置 · 碳纤经纬编织', kind: 'texture2d' },
 ] as const
+
+/** 内置零网络依赖的立方体程序化环境贴图选项清单（`texture_cube<f32>`）。 */
+export const BUILTIN_CUBE_TEXTURE_ASSETS: readonly BuiltinTextureAssetOption[] = [
+  { id: 'builtin:cube:studio', label: '内置 · 棚拍柔光箱', kind: 'textureCube' },
+  { id: 'builtin:cube:sunset', label: '内置 · 落日晴空', kind: 'textureCube' },
+  { id: 'builtin:cube:grid', label: '内置 · 六面坐标诊断盒', kind: 'textureCube' },
+] as const
+
+/** 内置零网络依赖的三维体程序化纹理选项清单（`texture_3d<f32>`）。 */
+export const BUILTIN_3D_TEXTURE_ASSETS: readonly BuiltinTextureAssetOption[] = [
+  { id: 'builtin:3d:clouds', label: '内置 · 3D 体积云噪声', kind: 'texture3d' },
+  { id: 'builtin:3d:cells', label: '内置 · 3D 蜂窝晶胞', kind: 'texture3d' },
+  { id: 'builtin:3d:lut', label: '内置 · 3D RGB 色彩立方', kind: 'texture3d' },
+] as const
+
+/** 内置零网络依赖的二维纹理数组程序化选项清单（`texture_2d_array<f32>`）。 */
+export const BUILTIN_ARRAY_TEXTURE_ASSETS: readonly BuiltinTextureAssetOption[] = [
+  { id: 'builtin:array:materials', label: '内置 · 4 层材质图集', kind: 'texture2dArray' },
+  { id: 'builtin:array:shapes', label: '内置 · 4 层几何贴花', kind: 'texture2dArray' },
+] as const
+
+/** 全量内置程序化纹理选项清单（覆盖 2D / 立方体 / 3D / 2D 数组）。 */
+export const ALL_BUILTIN_TEXTURE_ASSETS: readonly BuiltinTextureAssetOption[] = [
+  ...BUILTIN_TEXTURE_ASSETS,
+  ...BUILTIN_CUBE_TEXTURE_ASSETS,
+  ...BUILTIN_3D_TEXTURE_ASSETS,
+  ...BUILTIN_ARRAY_TEXTURE_ASSETS,
+] as const
+
+/** 按纹理类型返回对应的内置程序化测试纹理清单。 */
+export function builtinTextureAssetsFor(
+  kind: 'texture2d' | 'textureCube' | 'texture3d' | 'texture2dArray',
+): readonly BuiltinTextureAssetOption[] {
+  switch (kind) {
+    case 'textureCube':
+      return BUILTIN_CUBE_TEXTURE_ASSETS
+    case 'texture3d':
+      return BUILTIN_3D_TEXTURE_ASSETS
+    case 'texture2dArray':
+      return BUILTIN_ARRAY_TEXTURE_ASSETS
+    default:
+      return BUILTIN_TEXTURE_ASSETS
+  }
+}
 
 /** 节点缩略图物理像素边长上限（与 WebGPU 4× MSAA 及 `useGPUThumbnails` 统一约束）。 */
 export const MAX_THUMBNAIL_PIXEL_SIZE = 200

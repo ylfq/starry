@@ -56,7 +56,7 @@ export const varyingBridgeNode: NodeDefinition = defineNode({
   wrapOutput: true,
   outputLabel: '片元值',
   monomorph({ outputs }) {
-    const outType = outputs[0]?.type ?? 'color'
+    const outType = (outputs[0]?.type ?? 'color') as MathType
     const defaults = Array<number>(laneCount(outType)).fill(0)
     return {
       inputs: [{ key: 'value', label: '顶点值', type: outType }],
@@ -77,7 +77,8 @@ export const varyingBridgeNode: NodeDefinition = defineNode({
             { value: 'flat', label: '平坦' },
           ],
           {
-            segmented: true,
+            control: 'segmented',
+            inline: true,
             description: 'WGSL @interpolate 插值模式（i32 / u32 整数类型按规范自动使用平坦 Flat 插值）',
           },
         ),

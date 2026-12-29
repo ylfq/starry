@@ -1,18 +1,13 @@
 <script setup lang="ts">
 /**
- * 材质预定义项（Uniform / Attribute）共享下拉选择控件。
- * 基于 `StudioSelect` 统一渲染自定义项与 Three.js 内置分组选项（含类型色点、WGSL 类型徽章与内置语义说明），
+ * 材质自定义项（自定义输入 / 自定义几何属性）共享下拉选择控件。
+ * 基于 `StudioSelect` 统一渲染用户在「材质定义」中创建的自定义项（含类型色点与 WGSL/贴图类型徽章），
  * 复用于画布节点内联控件与右侧检查器；`class` 与 `aria-label` 等属性自动透传至触发器根节点。
  */
 
 import { computed } from 'vue'
-import {
-  BUILTIN_MATERIAL_ATTRIBUTES,
-  BUILTIN_UNIFORM_GROUPS,
-  type MaterialAttributeDef,
-  type MaterialUniformDef,
-} from '../../graph'
-import { portTypes } from '../../adapters/PortTypes'
+import type { MaterialAttributeDef, MaterialUniformDef } from '../../graph'
+import { portTypes, uniformTypeStyle } from '../../adapters/PortTypes'
 import StudioSelect, { type StudioSelectGroup } from '../common/StudioSelect.vue'
 
 const props = withDefaults(
@@ -34,63 +29,55 @@ const emit = defineEmits<{
   change: [refId: string]
 }>()
 
+const hasOptions = computed(() =>
+  props.kind === 'uniform'
+    ? Boolean(props.customUniforms && props.customUniforms.length > 0)
+    : Boolean(props.customAttributes && props.customAttributes.length > 0),
+)
+
 const groups = computed<readonly StudioSelectGroup[]>(() => {
   if (props.kind === 'uniform') {
-    const out: StudioSelectGroup[] = []
-    if (props.customUniforms && props.customUniforms.length > 0) {
-      out.push({
-        label: '自定义 Uniform',
-        options: props.customUniforms.map(def => ({
-          value: def.id,
-          label: def.name,
-          badge: props.compact ? portTypes[def.type].short : portTypes[def.type].shader,
-          dotColor: portTypes[def.type].color,
-        })),
-      })
-    }
-    for (const grp of BUILTIN_UNIFORM_GROUPS) {
-      out.push({
-        label: grp.label,
-        options: grp.items.map(def => ({
-          value: def.id,
-          label: def.name,
-          badge: props.compact ? portTypes[def.type].short : portTypes[def.type].shader,
-          description: def.description,
-          dotColor: portTypes[def.type].color,
-        })),
-      })
-    }
-    return out
+    if (!props.customUniforms || props.customUniforms.length === 0) return []
+    return [
+      {
+        label: '自定义输入',
+        options: props.customUniforms.map(def => {
+          const style = uniformTypeStyle(def.type)
+          return {
+            value: def.id,
+            label: def.name,
+            badge: props.compact ? style.short : style.shader,
+            dotColor: style.color,
+          }
+        }),
+      },
+    ]
   }
 
-  const out: StudioSelectGroup[] = []
-  if (props.customAttributes && props.customAttributes.length > 0) {
-    out.push({
-      label: '自定义 Attribute',
+  if (!props.customAttributes || props.customAttributes.length === 0) return []
+  return [
+    {
+      label: '自定义几何属性',
       options: props.customAttributes.map(def => ({
         value: def.id,
         label: def.name,
         badge: props.compact ? portTypes[def.type].short : portTypes[def.type].shader,
         dotColor: portTypes[def.type].color,
       })),
-    })
-  }
-  out.push({
-    label: '内置 · 网格顶点属性',
-    options: BUILTIN_MATERIAL_ATTRIBUTES.map(def => ({
-      value: def.id,
-      label: def.name,
-      badge: props.compact ? portTypes[def.type].short : portTypes[def.type].shader,
-      description: def.description,
-      dotColor: portTypes[def.type].color,
-    })),
-  })
-  return out
+    },
+  ]
 })
 
-const placeholder = computed(() =>
-  props.compact ? `选择 ${props.kind === 'uniform' ? 'Uniform' : 'Attribute'}` : '请选择…',
-)
+const placeholder = computed(() => {
+  if (!hasOptions.value) {
+    return props.kind === 'uniform' ? '尚未定义自定义输入' : '尚未定义自定义几何属性'
+  }
+  return props.compact
+    ? props.kind === 'uniform'
+      ? '选择自定义输入'
+      : '选择自定义几何属性'
+    : '请选择…'
+})
 </script>
 
 <template>
@@ -98,14 +85,14 @@ const placeholder = computed(() =>
     :model-value="modelValue"
     :groups="groups"
     :placeholder="placeholder"
-    :aria-label="ariaLabel ?? (kind === 'uniform' ? '选择 Uniform' : '选择 Attribute')"
+    :aria-label="ariaLabel ?? (kind === 'uniform' ? '选择自定义输入' : '选择自定义几何属性')"
     :size="compact ? 'xs' : 'sm'"
     :warning="!modelValue"
     :align="compact ? 'left' : 'right'"
-    :menu-min-width="compact ? 248 : 268"
-    :search-placeholder="kind === 'uniform' ? '搜索 Uniform 名称或说明…' : '搜索 Attribute 名称或说明…'"
+    :menu-min-width="compact ? 228 : 248"
+    :searchable="hasOptions"
+    :search-placeholder="kind === 'uniform' ? '搜索自定义输入名称…' : '搜索自定义几何属性名称…'"
     mono
-    searchable
     @change="emit('change', $event)"
   />
 </template>

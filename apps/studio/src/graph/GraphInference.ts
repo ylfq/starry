@@ -6,7 +6,7 @@
 import { laneCount, normalizeLane } from '../math'
 import type { ConcreteBindings, SolverNode, TypeDiagnostic } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
-import type { Edge, GNode, Graph, NodeSignature, Params, PortType } from './GraphTypes'
+import { isTexturePortType, type Edge, type GNode, type Graph, type NodeSignature, type Params, type PortType } from './GraphTypes'
 import { definitionOf, inputsOf, isKind, nodeSignature, outputsOf, signatureOf } from './NodeCatalog'
 
 /** 按目标签名迁移本地参数：标量自动广播到各分量，向量缺失分量补齐新签名默认值，并保留非端口配置参数。 */
@@ -15,6 +15,7 @@ export function adaptParamsForSignature(node: GNode, signature: NodeSignature): 
   const inputKeys = new Set<string>()
   for (const { key, type } of signature.inputs) {
     inputKeys.add(key)
+    if (isTexturePortType(type)) continue
     const fallback = signature.defaults[key]
     if (fallback === undefined) continue
     const original = node.params[key]
@@ -44,6 +45,9 @@ export function adaptParamsForSignature(node: GNode, signature: NodeSignature): 
     } else if (field.type === 'range' && typeof fallback === 'number') {
       const raw = Array.isArray(existing) ? existing[0] : typeof existing === 'number' ? existing : typeof existing === 'boolean' ? (existing ? 1 : 0) : undefined
       params[field.key] = raw !== undefined ? normalizeLane(Number(raw), field.valueType ?? 'scalar') : fallback
+    } else if (field.type === 'enum') {
+      params[field.key] =
+        typeof existing === 'string' && field.options.some(opt => opt.value === existing) ? existing : fallback
     } else {
       params[field.key] = existing !== undefined && typeof existing === typeof fallback ? existing : fallback
     }

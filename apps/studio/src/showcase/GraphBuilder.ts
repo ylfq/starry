@@ -204,10 +204,13 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
 
   const outerGraph = withScopedAggregates([aggregate], () => {
     const outer = new GraphBuilder()
-    const coordNode = is3DCoord ? outer.node('position', 0, 0) : outer.node('uv', 0, 0)
+    const coordNode = is3DCoord ? outer.node('geometry', 0, 0) : outer.node('uv', 0, 0)
+    const needsTimeScale = options.timeSpeed !== undefined && options.timeSpeed !== 1
     const clock =
-      options.timeSpeed !== undefined
-        ? outer.node('time', 0, 1, { params: { speed: options.timeSpeed } })
+      options.timeSpeed !== undefined ? outer.node('time', needsTimeScale ? -0.95 : 0, 1) : null
+    const scaledClock =
+      clock && needsTimeScale
+        ? outer.node('product', 0, 1, { params: { b: options.timeSpeed! } })
         : null
     const aggNode = outer.node(aggregateKindOf(aggregate.id), 1.05, 0.15, {
       id: `${aggregate.id}-1`,
@@ -215,11 +218,16 @@ export function buildAggregateShaderPayload(options: AggregateShaderCaseOptions)
     })
 
     if (is3DCoord) {
-      outer.link(coordNode, aggNode, 'coord')
+      outer.link(coordNode, aggNode, 'coord', 'position')
     } else {
       outer.link(coordNode, aggNode, 'coord', 'uv0')
     }
-    if (clock) outer.link(clock, aggNode, 'time')
+    if (clock && scaledClock) {
+      outer.link(clock, scaledClock, 'a', 'time')
+      outer.link(scaledClock, aggNode, 'time')
+    } else if (clock) {
+      outer.link(clock, aggNode, 'time', 'time')
+    }
 
     if (options.material === 'standard') {
       const cfg = options.roughnessMap

@@ -13,7 +13,7 @@ import {
   type VectorType,
 } from '../../math'
 import { splitOutput, type NodeOutput, type ShaderOps } from '../compile/ShaderOperations'
-import type { InputPort, NodeCompileContext, NodeDefinition, OutputPort } from '../GraphTypes'
+import { isMathPortType, type InputPort, type NodeCompileContext, type NodeDefinition, type OutputPort } from '../GraphTypes'
 import {
   adaptUniformValueForType,
   defaultUniformValueForType,
@@ -267,7 +267,7 @@ function buildAggregateNodeDefinition(def: AggregateNodeDef): NodeDefinition {
     params,
     defaultPreview: firstOutType === 'color' || firstOutType === 'scalar',
     previewType: firstOutType,
-    readout: outputs.length === 1 && isScalarType(outputs[0]!.type),
+    readout: outputs.length === 1 && isMathPortType(outputs[0]!.type) && isScalarType(outputs[0]!.type),
     compile<T>(ctx: NodeCompileContext<T>): NodeOutput<T> {
       const liveDef = getAggregateDef(def.id) ?? def
       if (!ctx.compileAggregate) {

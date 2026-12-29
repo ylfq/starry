@@ -14,7 +14,7 @@ import { indexGraph, type GraphIndex } from '../GraphTopology'
 import type { Edge, Graph, PortType } from '../GraphTypes'
 import { definitionOf, nodeSignature, outputTypeOf } from '../NodeCatalog'
 import { createInputs, type InputSource, type NodeInputs } from './NodeInputs'
-import { isSplitOutput, splitOutput, type NodeOutput, type ShaderOps } from './ShaderOperations'
+import { isSplitOutput, readSplitLane, splitOutput, type NodeOutput, type ShaderOps } from './ShaderOperations'
 
 function isGraphIndex(source: Graph | GraphIndex): source is GraphIndex {
   return 'incoming' in source
@@ -54,8 +54,8 @@ export function createCompileSession<T>(
   const activeAggregates = options?.activeAggregates
 
   function readOutput(result: NodeOutput<T>, output: string | undefined, emitted: PortType): T {
-    if (output === undefined) return isSplitOutput(result) ? result.value : result
-    if (isSplitOutput(result)) return result.lanes[output] ?? ops.zero(emitted)
+    if (isSplitOutput(result)) return readSplitLane(result, output) ?? ops.zero(emitted)
+    if (output === undefined) return result
     const index = (components as readonly string[]).indexOf(output)
     return index >= 0 ? ops.comp(result, components[index]!) : ops.zero(emitted)
   }

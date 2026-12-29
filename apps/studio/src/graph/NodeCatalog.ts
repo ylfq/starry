@@ -7,22 +7,39 @@ import { typeName } from '../math'
 import { initClauseEnv, type TypeExpr } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
 import { resolveDynamicAggregateNodeDef } from './aggregates'
-import type {
-  GNode,
-  InputPort,
-  Kind,
-  NodeDefinition,
-  NodeSignature,
-  OutputPort,
-  Param,
-  Params,
-  PortType,
+import {
+  isTexturePortType,
+  type GNode,
+  type InputPort,
+  type Kind,
+  type NodeDefinition,
+  type NodeSignature,
+  type OutputPort,
+  type Param,
+  type Params,
+  type PortType,
+  type TexturePortType,
 } from './GraphTypes'
-import { allNodes, visiblePhysicalInputKeys, visiblePhysicalSections } from './nodes'
+import {
+  allNodes,
+  resolveSampleTextureMode,
+  sampleModeOptionsFor,
+  visiblePhysicalInputKeys,
+  visiblePhysicalSections,
+  visibleSampleTextureInputKeys,
+  visibleSampleTextureParamKeys,
+} from './nodes'
 import { formatNodeSubtitle } from './NodeSubtitles'
 import { cloneParamValue } from './ParamSpecs'
 
-export { visiblePhysicalInputKeys, visiblePhysicalSections }
+export {
+  resolveSampleTextureMode,
+  sampleModeOptionsFor,
+  visiblePhysicalInputKeys,
+  visiblePhysicalSections,
+  visibleSampleTextureInputKeys,
+  visibleSampleTextureParamKeys,
+}
 
 /** 已注册的全部节点定义列表。 */
 export const nodeDefinitions: readonly NodeDefinition[] = allNodes
@@ -219,13 +236,25 @@ export function portAcceptsType(node: NodeRef, inputKey: string, emitted: PortTy
   return wgslSolver.canImplicitlyConvert(emitted, targetPort.type)
 }
 
-/** 以类 TS 冒号风格格式化具体签名（如 `(vec2<f32>, f32): f32`）。 */
+const TEXTURE_WGSL_NAMES: Readonly<Record<TexturePortType, string>> = {
+  texture2d: 'texture_2d<f32>',
+  textureCube: 'texture_cube<f32>',
+  texture3d: 'texture_3d<f32>',
+  texture2dArray: 'texture_2d_array<f32>',
+}
+
+/** 返回任意端口类型（含 4 种 WebGPU 纹理类型）的 WGSL 展示名。 */
+export function portTypeName(type: PortType): string {
+  return isTexturePortType(type) ? TEXTURE_WGSL_NAMES[type] : typeName(type)
+}
+
+/** 以类 TS 冒号风格格式化具体签名（如 `(vec2<f32>, f32): f32`、`(): texture_2d<f32>`）。 */
 export function formatSignature(sig: Pick<NodeSignature, 'inputs' | 'outputs'>): string {
   const result =
     sig.outputs.length > 1
-      ? '(' + sig.outputs.map(p => `${p.label}: ${typeName(p.type)}`).join(', ') + ')'
+      ? '(' + sig.outputs.map(p => `${p.label}: ${portTypeName(p.type)}`).join(', ') + ')'
       : sig.outputs[0]
-        ? typeName(sig.outputs[0].type)
+        ? portTypeName(sig.outputs[0].type)
         : 'void'
-  return `(${sig.inputs.map(p => typeName(p.type)).join(', ')}): ${result}`
+  return `(${sig.inputs.map(p => portTypeName(p.type)).join(', ')}): ${result}`
 }

@@ -37,7 +37,7 @@ export function makeMaterialPipelineParams(toneMappedDescription: string): Param
         { value: 'mask', label: '裁剪' },
         { value: 'blend', label: '混合' },
       ],
-      { section: '渲染管线', segmented: true, description: '控制片元 Alpha 裁剪（AlphaTest）或半透明混合' },
+      { section: '渲染管线', control: 'segmented', inline: true, description: '控制片元 Alpha 裁剪（AlphaTest）或半透明混合' },
     ),
     enumParam(
       'side',
@@ -48,7 +48,7 @@ export function makeMaterialPipelineParams(toneMappedDescription: string): Param
         { value: 'double', label: '双面' },
         { value: 'back', label: '背面' },
       ],
-      { section: '渲染管线', segmented: true },
+      { section: '渲染管线', control: 'segmented', inline: true },
     ),
     booleanParam('toneMapped', 'HDR 色调映射', true, {
       section: '渲染管线',

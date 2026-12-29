@@ -13,11 +13,8 @@ import {
   defaultMaterialGraph,
   defaultMrtMaterialGraph,
   definitionOf,
-  isAnimatedBuiltinUniformId,
   isOutputKind,
   nodeLabel,
-  resolveAttributeDef,
-  resolveUniformDef,
   type Edge,
   type Kind,
   type OutputKind,
@@ -171,11 +168,7 @@ const hasTimeNode = computed(() => {
         inputs.find(p => p.key === String(n.params.portKey ?? ''))?.previewSource === 'time',
     )
   }
-  return graph.value.nodes.some(
-    n =>
-      Boolean(definitionOf(n.kind).animated) ||
-      (n.kind === 'uniform' && isAnimatedBuiltinUniformId(String(n.params.refId ?? ''))),
-  )
+  return graph.value.nodes.some(n => Boolean(definitionOf(n.kind).animated))
 })
 const studioTimeActive = computed(() => view.value === 'studio' && hasTimeNode.value)
 const { seconds, playing, play, seek, restart } = usePlayback(studioTimeActive)
@@ -327,8 +320,8 @@ function addAt(kind: Kind, x: number, y: number, signature?: string): void {
 function spawnMaterialDefNode(kind: 'uniform' | 'attribute', refId: string): void {
   const def =
     kind === 'uniform'
-      ? resolveUniformDef(refId, materialUniforms.value)
-      : resolveAttributeDef(refId, materialAttributes.value)
+      ? materialUniforms.value.find(u => u.id === refId)
+      : materialAttributes.value.find(a => a.id === refId)
   const outcome = editor.addNode(kind, viewport.value?.centerPoint() ?? { x: 220, y: 160 }, false, undefined, refId)
   if (outcome.ok) mobile.value = 'graph'
   notify(outcome.ok ? `已添加 ${nodeLabel({ kind })} · ${def?.name ?? ''}` : outcome.reason)
@@ -400,6 +393,15 @@ function uploadAsset(nodeId: string, paramKey: string, record: TextureAssetRecor
   const assetId = editor.uploadNodeAsset(nodeId, paramKey, record)
   if (!assetId) {
     notify('无法导入贴图：当前项目贴图资产数量已达上限（32 张）或目标节点不存在')
+    return
+  }
+  notify(`已导入贴图「${record.name}」`)
+}
+
+function uploadUniformAsset(uniformId: string, record: TextureAssetRecord): void {
+  const assetId = editor.uploadMaterialUniformAsset(uniformId, record)
+  if (!assetId) {
+    notify('无法导入贴图：当前项目贴图资产数量已达上限（32 张）或目标自定义输入不存在')
     return
   }
   notify(`已导入贴图「${record.name}」`)
@@ -771,6 +773,7 @@ provide(editorContextKey, {
     remove,
     resetCurrent,
     uploadAsset,
+    uploadUniformAsset,
     createAggregate,
     enterAggregate,
     exitAggregate,

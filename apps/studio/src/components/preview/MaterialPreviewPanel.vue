@@ -9,7 +9,14 @@
 
 import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
-import { isOutputKind, type OutputKind } from '../../graph'
+import {
+  isOutputKind,
+  type MaterialUniformValue,
+  type OutputKind,
+  type TextureColorSpace,
+  type TextureFilterMode,
+  type TextureWrapMode,
+} from '../../graph'
 import { is3DPreviewMode, PREVIEW_CHANNELS, type PreviewChannel } from '../../gpu/types'
 import { computeBasePreviewSize, type PreviewResolutionMetrics } from '../../editor/preview/AdaptiveResolution'
 import { buildCustomPropertyTip } from '../../adapters/PortDescriptions'
@@ -28,12 +35,15 @@ import Icon from '../common/Icon.vue'
 import PlaybackTransportBar from '../common/PlaybackTransportBar.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
 import ToneMappingControl from '../common/ToneMappingControl.vue'
+import UniformControlList from '../common/UniformControlList.vue'
 import SceneViewportCanvas from '../scene/SceneViewportCanvas.vue'
 import TexturePreview from './TexturePreview.vue'
 
-const { editor, scene, preview } = useEditorContext()
+const { editor, scene, preview, shell, actions } = useEditorContext()
 
 const collapsed = ref(false)
+const uniformDrawerOpen = ref(false)
+const expandedUniformDrawerOpen = ref(true)
 const texturePreviewRef = ref<InstanceType<typeof TexturePreview>>()
 const liveMetrics = ref<PreviewResolutionMetrics | null>(null)
 // ==================== 预览形态与输出上下文派生 ====================
@@ -43,6 +53,8 @@ const activeOutputKind = computed<OutputKind | 'aggregateOutput'>(
 )
 const aggregateOutputs = computed(() => editor.activeAggregate.value?.outputs)
 const is3DMaterialOutput = computed(() => isOutputKind(activeOutputKind.value))
+const customUniforms = computed(() => editor.materialUniforms.value)
+const showUniformControls = computed(() => is3DMaterialOutput.value && customUniforms.value.length > 0)
 const isAggregatePreview = computed(() => activeOutputKind.value === 'aggregateOutput')
 const hasScenePreviewOption = computed(() => is3DMaterialOutput.value && Boolean(scene.sceneContext.value))
 const isScenePreviewShown = computed(() => hasScenePreviewOption.value && preview.scenePreviewActive.value)
@@ -265,6 +277,23 @@ function setCamera(pose: {
   texturePreviewRef.value?.setView(pose)
 }
 
+function onUpdateUniformValue(uniformId: string, value: MaterialUniformValue): void {
+  editor.updateMaterialUniform(uniformId, { value })
+}
+
+function onUpdateUniformTextureMeta(
+  uniformId: string,
+  patch: { colorSpace?: TextureColorSpace; wrap?: TextureWrapMode; filter?: TextureFilterMode },
+): void {
+  editor.updateMaterialUniform(uniformId, patch)
+  editor.endTransaction()
+}
+
+function openMaterialDefsTab(): void {
+  preview.expanded.value = false
+  shell.inspectorTab.value = 'material'
+}
+
 defineExpose({ resetCamera, setCamera })
 </script>
 
@@ -354,6 +383,20 @@ defineExpose({ resetCamera, setCamera })
         </div>
 
         <button
+          v-if="preview.expanded.value && showUniformControls"
+          v-tip="expandedUniformDrawerOpen ? '收起自定义输入侧栏' : '展开自定义输入侧栏'"
+          type="button"
+          class="expanded-head-btn"
+          :class="{ active: expandedUniformDrawerOpen }"
+          :aria-pressed="expandedUniformDrawerOpen"
+          @click="expandedUniformDrawerOpen = !expandedUniformDrawerOpen"
+        >
+          <Icon name="uniform" :size="13" />
+          <span>自定义输入</span>
+          <small class="head-count-pill">{{ customUniforms.length }}</small>
+        </button>
+
+        <button
           v-if="preview.expanded.value && is3DModeActive"
           v-tip="'复位三维相机视角（或双击画布）'"
           type="button"
@@ -380,79 +423,115 @@ defineExpose({ resetCamera, setCamera })
     </header>
 
     <template v-if="!collapsed || preview.expanded.value">
-      <div class="preview-frame" :style="quadFrameStyle">
-        <SceneViewportCanvas
-          v-if="isScenePreviewShown"
-          :renderer="scene.renderer"
-          surface-slot="preview"
-          :interactive-pick="false"
-          @dblclick-pick="scene.resetCamera('preview')"
-        />
-        <TexturePreview
-          v-else
-          ref="texturePreviewRef"
-          :resolution="preview.previewResolution.value"
-          :mode="preview.mode.value"
-          :playing="preview.playing.value"
-          :env-intensity="preview.envIntensity.value"
-          :tone-mapping="preview.toneMapping.value"
-          :exposure="preview.exposure.value"
-          @update:metrics="liveMetrics = $event"
-        />
+      <div class="preview-stage-wrap">
+        <div class="preview-frame" :style="quadFrameStyle">
+          <SceneViewportCanvas
+            v-if="isScenePreviewShown"
+            :renderer="scene.renderer"
+            surface-slot="preview"
+            :interactive-pick="false"
+            @dblclick-pick="scene.resetCamera('preview')"
+          />
+          <TexturePreview
+            v-else
+            ref="texturePreviewRef"
+            :resolution="preview.previewResolution.value"
+            :mode="preview.mode.value"
+            :playing="preview.playing.value"
+            :env-intensity="preview.envIntensity.value"
+            :tone-mapping="preview.toneMapping.value"
+            :exposure="preview.exposure.value"
+            @update:metrics="liveMetrics = $event"
+          />
 
-        <span
-          v-if="isScenePreviewShown && scene.renderer.isCompiling.value"
-          class="preview-res-badge is-auto"
-        >
-          <i class="res-dot" aria-hidden="true" />
-          <span>场景编译中 {{ scene.renderer.compilingDone.value }}/{{ scene.renderer.compilingTotal.value }}</span>
-        </span>
-        <span
-          v-else-if="!isScenePreviewShown && resolutionBadgeText"
-          v-tip="resolutionBadgeTip"
-          class="preview-res-badge"
-          :class="{
-            'is-auto': isAutoResolution,
-            'is-scaled': isAutoResolution && liveMetrics?.isScaledDown,
-            'at-top-right': showEmptyHint,
-          }"
-          @pointerdown.stop
-        >
-          <i class="res-dot" aria-hidden="true" />
-          <span>{{ resolutionBadgeText }}</span>
-        </span>
-
-        <span v-if="preview.expanded.value && is3DModeActive && !showEmptyHint" class="expanded-stage-hint" aria-hidden="true">
-          拖动旋转 · 滚轮缩放 · 双击复位
-        </span>
-
-        <div v-if="showEmptyHint" class="mrt-empty-hint">
-          <Icon name="link" :size="14" />
-          <span>
-            {{
-              activeOutputKind === 'mrtOutput'
-                ? '将材质节点的「颜色」连接至 MRT 输出「主颜色」即可渲染'
-                : '将材质节点的「颜色」连接至材质输出「颜色」即可渲染'
-            }}
+          <span
+            v-if="isScenePreviewShown && scene.renderer.isCompiling.value"
+            class="preview-res-badge is-auto"
+          >
+            <i class="res-dot" aria-hidden="true" />
+            <span>场景编译中 {{ scene.renderer.compilingDone.value }}/{{ scene.renderer.compilingTotal.value }}</span>
           </span>
+          <span
+            v-else-if="!isScenePreviewShown && resolutionBadgeText"
+            v-tip="resolutionBadgeTip"
+            class="preview-res-badge"
+            :class="{
+              'is-auto': isAutoResolution,
+              'is-scaled': isAutoResolution && liveMetrics?.isScaledDown,
+              'at-top-right': showEmptyHint,
+            }"
+            @pointerdown.stop
+          >
+            <i class="res-dot" aria-hidden="true" />
+            <span>{{ resolutionBadgeText }}</span>
+          </span>
+
+          <span v-if="preview.expanded.value && is3DModeActive && !showEmptyHint" class="expanded-stage-hint" aria-hidden="true">
+            拖动旋转 · 滚轮缩放 · 双击复位
+          </span>
+
+          <div v-if="showEmptyHint" class="mrt-empty-hint">
+            <Icon name="link" :size="14" />
+            <span>
+              {{
+                activeOutputKind === 'mrtOutput'
+                  ? '将材质节点的「颜色」连接至 MRT 输出「主颜色」即可渲染'
+                  : '将材质节点的「颜色」连接至材质输出「颜色」即可渲染'
+              }}
+            </span>
+          </div>
+
+          <template v-if="activeOutputKind === 'mrtOutput' && preview.previewChannel.value === 'quad'">
+            <span class="quad-badge q-tl">T0 主渲染</span>
+            <span class="quad-badge q-tr">T1 MRT 1</span>
+            <span class="quad-badge q-bl">T2 MRT 2</span>
+            <span class="quad-badge q-br">T3 MRT 3</span>
+          </template>
+
+          <button
+            v-if="!preview.expanded.value"
+            v-tip="'放大预览'"
+            class="expand-button"
+            aria-label="放大预览"
+            @click="preview.expanded.value = true"
+          >
+            <Icon name="expand" :size="13" />
+          </button>
         </div>
 
-        <template v-if="activeOutputKind === 'mrtOutput' && preview.previewChannel.value === 'quad'">
-          <span class="quad-badge q-tl">T0 主渲染</span>
-          <span class="quad-badge q-tr">T1 MRT 1</span>
-          <span class="quad-badge q-bl">T2 MRT 2</span>
-          <span class="quad-badge q-br">T3 MRT 3</span>
-        </template>
-
-        <button
-          v-if="!preview.expanded.value"
-          v-tip="'放大预览'"
-          class="expand-button"
-          aria-label="放大预览"
-          @click="preview.expanded.value = true"
+        <!-- 放大沉浸态右侧 Uniform 控制抽屉 -->
+        <aside
+          v-if="preview.expanded.value && showUniformControls && expandedUniformDrawerOpen"
+          class="expanded-uniform-drawer"
+          aria-label="自定义输入实时控制属性"
         >
-          <Icon name="expand" :size="13" />
-        </button>
+          <header class="drawer-head">
+            <div class="drawer-title">
+              <Icon name="uniform" :size="13" />
+              <strong>自定义输入</strong>
+              <small>{{ customUniforms.length }}</small>
+            </div>
+            <button
+              v-tip="'返回侧栏「材质定义」管理自定义输入'"
+              type="button"
+              class="drawer-manage-btn"
+              @click="openMaterialDefsTab"
+            >
+              管理
+            </button>
+          </header>
+          <div class="drawer-body">
+            <UniformControlList
+              :uniforms="customUniforms"
+              :assets="editor.doc.value.assets"
+              compact
+              @update-value="onUpdateUniformValue"
+              @update-texture-meta="onUpdateUniformTextureMeta"
+              @upload-asset="actions.uploadUniformAsset"
+              @finish="editor.endTransaction()"
+            />
+          </div>
+        </aside>
       </div>
 
       <!-- ── 放大沉浸检视态：统一底部工作室控制坞 ── -->
@@ -652,6 +731,42 @@ defineExpose({ resetCamera, setCamera })
           @play="preview.play"
           @seek="preview.seek"
         />
+
+        <!-- 侧栏紧凑态：可折叠 Uniform 实时控制区 -->
+        <div v-if="showUniformControls" class="preview-uniform-box">
+          <div class="preview-uniform-head">
+            <button
+              type="button"
+              class="preview-uniform-toggle"
+              :aria-expanded="uniformDrawerOpen"
+              @click="uniformDrawerOpen = !uniformDrawerOpen"
+            >
+              <Icon name="chevron" :size="11.5" class="uni-caret" :class="{ folded: !uniformDrawerOpen }" />
+              <Icon name="uniform" :size="12.5" />
+              <span>自定义输入</span>
+              <small>{{ customUniforms.length }}</small>
+            </button>
+            <button
+              v-tip="'前往「材质定义」新增或管理自定义输入'"
+              type="button"
+              class="preview-uniform-manage"
+              @click="shell.inspectorTab.value = 'material'"
+            >
+              管理
+            </button>
+          </div>
+          <div v-if="uniformDrawerOpen" class="preview-uniform-body">
+            <UniformControlList
+              :uniforms="customUniforms"
+              :assets="editor.doc.value.assets"
+              compact
+              @update-value="onUpdateUniformValue"
+              @update-texture-meta="onUpdateUniformTextureMeta"
+              @upload-asset="actions.uploadUniformAsset"
+              @finish="editor.endTransaction()"
+            />
+          </div>
+        </div>
 
         <p v-if="preview.lastError.value" class="inline-error">{{ preview.lastError.value }}</p>
       </template>
@@ -937,6 +1052,144 @@ defineExpose({ resetCamera, setCamera })
   background: var(--raised);
   border-color: var(--border-strong);
   color: var(--text-1);
+}
+.expanded-head-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: #ebfcff;
+}
+.head-count-pill {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(148, 174, 214, 0.14);
+  font: 600 9.5px/1.45 var(--mono);
+  color: var(--accent);
+}
+.preview-stage-wrap {
+  display: contents;
+}
+.expanded .preview-stage-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.expanded-uniform-drawer {
+  width: 288px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #0a0f18;
+  border-left: 1px solid var(--border);
+}
+.drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: #0d1422;
+}
+.drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.drawer-title small {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 174, 214, 0.12);
+  font: 10px var(--mono);
+  color: var(--text-2);
+}
+.drawer-manage-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+}
+.drawer-manage-btn:hover {
+  background: var(--raised);
+  color: var(--text-1);
+}
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+.preview-uniform-box {
+  margin-top: 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #080c14;
+  overflow: hidden;
+}
+.preview-uniform-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.preview-uniform-toggle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 560;
+  text-align: left;
+}
+.preview-uniform-toggle:hover {
+  color: var(--text-1);
+}
+.preview-uniform-toggle small {
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font: 10px/1.45 var(--mono);
+}
+.uni-caret {
+  transition: transform 0.14s ease;
+}
+.uni-caret.folded {
+  transform: rotate(-90deg);
+}
+.preview-uniform-manage {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.preview-uniform-manage:hover {
+  color: var(--text-1);
+  border-color: var(--border-strong);
+}
+.preview-uniform-body {
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 6px 7px 7px;
+  border-top: 1px solid var(--border);
 }
 .expanded-close-btn {
   display: inline-flex;

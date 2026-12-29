@@ -204,10 +204,19 @@ export interface BatchEdgeSpec {
 /** 材质级定义列表结果。 */
 export interface MaterialDefsResult {
   readonly builtinUniforms: readonly { readonly id: string; readonly name: string; readonly type: string; readonly wgslType: string; readonly label: string }[]
-  readonly customUniforms: readonly { readonly id: string; readonly name: string; readonly type: string; readonly wgslType: string; readonly value: unknown }[]
+  readonly customUniforms: readonly {
+    readonly id: string
+    readonly name: string
+    readonly type: string
+    readonly wgslType: string
+    readonly value: unknown
+    readonly colorSpace?: 'srgb' | 'linear' | undefined
+    readonly wrap?: 'repeat' | 'clamp' | 'mirror' | undefined
+    readonly filter?: 'linear' | 'nearest' | undefined
+  }[]
   readonly builtinAttributes: readonly { readonly id: string; readonly name: string; readonly type: string; readonly wgslType: string; readonly label: string }[]
   readonly customAttributes: readonly { readonly id: string; readonly name: string; readonly type: string; readonly wgslType: string }[]
-  readonly builtinTextures: readonly { readonly id: string; readonly label: string }[]
+  readonly builtinTextures: readonly { readonly id: string; readonly label: string; readonly kind?: string | undefined }[]
 }
 
 /** 自定义聚合节点摘要结果。 */
@@ -479,6 +488,9 @@ export interface BridgeMethodMap {
       name?: string | undefined
       type?: string | undefined
       value?: unknown
+      colorSpace?: 'srgb' | 'linear' | undefined
+      wrap?: 'repeat' | 'clamp' | 'mirror' | undefined
+      filter?: 'linear' | 'nearest' | undefined
     }
     result: {
       readonly action: 'add' | 'update' | 'remove'

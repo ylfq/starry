@@ -5,7 +5,12 @@
  */
 
 export {
+  ALL_BUILTIN_TEXTURE_ASSETS,
+  BUILTIN_3D_TEXTURE_ASSETS,
+  BUILTIN_ARRAY_TEXTURE_ASSETS,
+  BUILTIN_CUBE_TEXTURE_ASSETS,
   BUILTIN_TEXTURE_ASSETS,
+  builtinTextureAssetsFor,
   clampExposure,
   DEFAULT_EXPOSURE,
   DEFAULT_TONE_MAPPING,
@@ -19,6 +24,7 @@ export {
   TONE_MAPPING_MODES,
   toneMappingLabel,
   type BakeChannel,
+  type BuiltinTextureAssetOption,
   type EvalStage,
   type GPUStatus,
   type MainDrawReason,
@@ -52,6 +58,7 @@ export {
   type GalaxyStar,
 } from './galaxy/galaxyField'
 export {
+  applySceneUniformOverrides,
   createDefaultSceneCamera,
   createEmptySceneDocument,
   DEFAULT_MODEL_ANIMATION_STATE,
@@ -74,6 +81,7 @@ export {
   type SceneShaderOutputTarget,
   type SceneShaderRef,
   type SceneTransform,
+  type SceneUniformOverride,
   type ShaderRuntimeStatus,
 } from './scene/SceneTypes'
 export {

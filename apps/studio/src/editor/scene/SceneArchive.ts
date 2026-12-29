@@ -10,7 +10,7 @@
  * 模型按 SHA-256 去重写入 `ModelBlobStore` 并重映射 `models[].modelBlobId`。
  */
 
-import type { SceneDocument } from '../../gpu'
+import { getAssetDataUrl, putAssetDataUrl, type SceneDocument, type TextureAssetRecord } from '../../gpu'
 import { getModelBlobRecord, putModelBlob } from '../../gpu/assets/ModelBlobStore'
 import { buildStoreZip, readZipEntries } from '../../gpu/export/zipStore'
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
@@ -37,9 +37,25 @@ export async function exportSceneArchiveZip(scene: SceneDocument): Promise<{
   const encoder = new TextEncoder()
   const entries: { name: string; data: Uint8Array }[] = []
 
+  let sceneForExport: SceneDocument = scene
+  if (scene.assets && Object.keys(scene.assets).length > 0) {
+    const inlinedAssets: Record<string, TextureAssetRecord> = {}
+    for (const [id, rec] of Object.entries(scene.assets)) {
+      const dataUrl = rec.dataUrl ?? (await getAssetDataUrl(id))
+      inlinedAssets[id] = {
+        name: rec.name,
+        ...(rec.width !== undefined ? { width: rec.width } : {}),
+        ...(rec.height !== undefined ? { height: rec.height } : {}),
+        ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
+        ...(dataUrl ? { dataUrl } : {}),
+      }
+    }
+    sceneForExport = { ...scene, assets: inlinedAssets }
+  }
+
   entries.push({
     name: 'scene.json',
-    data: encoder.encode(serializeScenePretty(scene)),
+    data: encoder.encode(serializeScenePretty(sceneForExport)),
   })
 
   // 打包模型二进制（按 modelBlobId 去重）
@@ -159,9 +175,27 @@ export async function importSceneArchiveZip(file: File): Promise<{
     importedModels++
   }
 
+  // 2.5 将场景内嵌贴图覆盖资产写入 IndexedDB 并剥离 dataUrl
+  let cleanSceneAssets: Record<string, TextureAssetRecord> | undefined
+  if (scene.assets && Object.keys(scene.assets).length > 0) {
+    cleanSceneAssets = {}
+    for (const [id, rec] of Object.entries(scene.assets)) {
+      if (rec.dataUrl) {
+        await putAssetDataUrl(id, rec.dataUrl)
+      }
+      cleanSceneAssets[id] = {
+        name: rec.name,
+        ...(rec.width !== undefined ? { width: rec.width } : {}),
+        ...(rec.height !== undefined ? { height: rec.height } : {}),
+        ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
+      }
+    }
+  }
+
   // 3. 重映射场景文档中的项目引用与模型 Blob 引用，创建全新场景项目
   const remappedScene: SceneDocument = {
     ...scene,
+    ...(cleanSceneAssets ? { assets: cleanSceneAssets } : {}),
     models: scene.models.map(m => ({
       ...m,
       modelBlobId: modelBlobIdMap.get(m.modelBlobId) ?? m.modelBlobId,

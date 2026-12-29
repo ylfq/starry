@@ -4,11 +4,20 @@
  * 以及为未显式书写泛型签名的单态节点自动合成等价的 `TypeScheme`。
  */
 
-import { typeName, type MathType } from '../math'
+import { typeName } from '../math'
 import type { ConcreteBindings, TypeScheme } from '@starry/type-solver'
 import { wgslSolver } from '../adapters/wgslTypeDomain'
 import { isSplitOutput } from './compile/ShaderOperations'
-import type { InputPort, NodeCompiler, NodeSignature, OutputPort, Param, Params, PortType } from './GraphTypes'
+import {
+  isTexturePortType,
+  type InputPort,
+  type NodeCompiler,
+  type NodeSignature,
+  type OutputPort,
+  type Param,
+  type Params,
+  type PortType,
+} from './GraphTypes'
 import { isPortParam, paramInputType, type ParamSpec } from './ParamSpecs'
 
 /** 单次单态化回调返回的具体端口、参数与编译覆写规格。 */
@@ -96,8 +105,9 @@ export function buildNodeSignature(
   }
 }
 
-/** 将具体 `MathType` 转换为签名解析器可识别的 DSL 写法（如 `vec<3, f32>`、`mat<3>`）。 */
-function mathTypeToDsl(type: MathType): string {
+/** 将具体 `PortType` 转换为签名解析器可识别的 DSL 写法（如 `vec<3, f32>`、`mat<3>`、`texture2d`、`textureCube`）。 */
+function portTypeToDsl(type: PortType): string {
+  if (isTexturePortType(type)) return type
   const raw = typeName(type)
   const vec = raw.match(/^vec([234])<(.+)>$/)
   if (vec) return `vec<${vec[1]}, ${vec[2]}>`
@@ -107,18 +117,18 @@ function mathTypeToDsl(type: MathType): string {
 }
 
 /** 为未显式提供泛型 `types` 的单态节点，依据静态 `inputs`/`params`/`output` 合成单条具体 `TypeScheme`。 */
-export function synthesizeConcreteScheme(spec: Pick<MonomorphSpec, 'inputs' | 'outputs' | 'output' | 'params'>): TypeScheme<MathType> {
+export function synthesizeConcreteScheme(spec: Pick<MonomorphSpec, 'inputs' | 'outputs' | 'output' | 'params'>): TypeScheme<PortType> {
   const baseInputs = spec.inputs ?? []
   const allInputs = [...baseInputs, ...collectImplicitParamInputs(baseInputs, spec.params ?? [])]
 
-  const inText = allInputs.map(p => `${p.key}: ${mathTypeToDsl(p.type)}`).join(', ')
+  const inText = allInputs.map(p => `${p.key}: ${portTypeToDsl(p.type)}`).join(', ')
   let outText = 'void'
   if (spec.outputs && (spec.outputs.length > 1 || (spec.outputs.length === 1 && spec.outputs[0]!.key !== undefined))) {
-    outText = '(' + spec.outputs.map(p => (p.key ? `${p.key}: ` : '') + mathTypeToDsl(p.type)).join(', ') + ')'
+    outText = '(' + spec.outputs.map(p => (p.key ? `${p.key}: ` : '') + portTypeToDsl(p.type)).join(', ') + ')'
   } else if (spec.outputs && spec.outputs.length === 1) {
-    outText = mathTypeToDsl(spec.outputs[0]!.type)
+    outText = portTypeToDsl(spec.outputs[0]!.type)
   } else if (spec.output) {
-    outText = mathTypeToDsl(spec.output)
+    outText = portTypeToDsl(spec.output)
   }
   return wgslSolver.parseScheme([`(${inText}): ${outText}`])
 }
