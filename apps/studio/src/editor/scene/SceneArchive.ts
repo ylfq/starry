@@ -10,7 +10,17 @@
  * 模型按 SHA-256 去重写入 `ModelBlobStore` 并重映射 `models[].modelBlobId`。
  */
 
-import { getAssetDataUrl, putAssetDataUrl, type SceneDocument, type TextureAssetRecord } from '../../gpu'
+import {
+  disposeParsedModelAsset,
+  getAssetDataUrl,
+  makeModelTextureAssetId,
+  parseModelBlob,
+  putAssetBlob,
+  putAssetDataUrl,
+  type SceneDocument,
+  type SceneUniformOverride,
+  type TextureAssetRecord,
+} from '../../gpu'
 import { getModelBlobRecord, putModelBlob } from '../../gpu/assets/ModelBlobStore'
 import { buildStoreZip, readZipEntries } from '../../gpu/export/zipStore'
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
@@ -27,6 +37,31 @@ import {
 } from '../document/ProjectStore'
 import { parseSceneDocument, serializeSceneCompact, serializeScenePretty } from './SceneValidator'
 
+function remapOverrideMap(
+  raw: Readonly<Record<string, SceneUniformOverride>> | undefined,
+  assetIdMap: ReadonlyMap<string, string>,
+): Record<string, SceneUniformOverride> | undefined {
+  if (!raw) return undefined
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return undefined
+  const out: Record<string, SceneUniformOverride> = {}
+  for (const [uid, ov] of entries) {
+    const nextVal =
+      typeof ov.value === 'string' && assetIdMap.has(ov.value)
+        ? assetIdMap.get(ov.value)!
+        : Array.isArray(ov.value)
+          ? [...ov.value]
+          : ov.value
+    out[uid] = {
+      value: nextVal,
+      ...(ov.colorSpace !== undefined ? { colorSpace: ov.colorSpace } : {}),
+      ...(ov.wrap !== undefined ? { wrap: ov.wrap } : {}),
+      ...(ov.filter !== undefined ? { filter: ov.filter } : {}),
+    }
+  }
+  return out
+}
+
 /** 将当前场景、模型文件与全部被引用着色器打包下载为 `.starry-scene.zip`。 */
 export async function exportSceneArchiveZip(scene: SceneDocument): Promise<{
   readonly exportedModels: number
@@ -35,31 +70,11 @@ export async function exportSceneArchiveZip(scene: SceneDocument): Promise<{
   readonly missingShaders: number
 }> {
   const encoder = new TextEncoder()
-  const entries: { name: string; data: Uint8Array }[] = []
+  const modelEntries: { name: string; data: Uint8Array }[] = []
 
-  let sceneForExport: SceneDocument = scene
-  if (scene.assets && Object.keys(scene.assets).length > 0) {
-    const inlinedAssets: Record<string, TextureAssetRecord> = {}
-    for (const [id, rec] of Object.entries(scene.assets)) {
-      const dataUrl = rec.dataUrl ?? (await getAssetDataUrl(id))
-      inlinedAssets[id] = {
-        name: rec.name,
-        ...(rec.width !== undefined ? { width: rec.width } : {}),
-        ...(rec.height !== undefined ? { height: rec.height } : {}),
-        ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
-        ...(dataUrl ? { dataUrl } : {}),
-      }
-    }
-    sceneForExport = { ...scene, assets: inlinedAssets }
-  }
-
-  entries.push({
-    name: 'scene.json',
-    data: encoder.encode(serializeScenePretty(sceneForExport)),
-  })
-
-  // 打包模型二进制（按 modelBlobId 去重）
+  // 先打包模型二进制（按 modelBlobId 去重），以便已打包模型的内嵌贴图免于在 scene.json 中重复 Base64 膨胀
   const seenModelBlobs = new Set<string>()
+  const exportedModelBlobIds = new Set<string>()
   let exportedModels = 0
   let missingModels = 0
   for (const model of scene.models) {
@@ -72,12 +87,48 @@ export async function exportSceneArchiveZip(scene: SceneDocument): Promise<{
     }
     const ext = rec.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb'
     const bytes = new Uint8Array(await rec.blob.arrayBuffer())
-    entries.push({
+    modelEntries.push({
       name: `models/${model.modelBlobId}${ext}`,
       data: bytes,
     })
+    exportedModelBlobIds.add(model.modelBlobId)
     exportedModels++
   }
+
+  const packedModelAssetIds = new Set<string>()
+  for (const model of scene.models) {
+    if (!exportedModelBlobIds.has(model.modelBlobId)) continue
+    for (const tex of model.textures ?? []) {
+      packedModelAssetIds.add(tex.assetId)
+    }
+  }
+
+  let sceneForExport: SceneDocument = scene
+  if (scene.assets && Object.keys(scene.assets).length > 0) {
+    const inlinedAssets: Record<string, TextureAssetRecord> = {}
+    for (const [id, rec] of Object.entries(scene.assets)) {
+      const skipInline = packedModelAssetIds.has(id)
+      const dataUrl = skipInline ? undefined : (rec.dataUrl ?? (await getAssetDataUrl(id)))
+      inlinedAssets[id] = {
+        name: rec.name,
+        ...(rec.width !== undefined ? { width: rec.width } : {}),
+        ...(rec.height !== undefined ? { height: rec.height } : {}),
+        ...(rec.layers !== undefined ? { layers: rec.layers } : {}),
+        ...(rec.flipY !== undefined ? { flipY: rec.flipY } : {}),
+        ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
+        ...(dataUrl ? { dataUrl } : {}),
+      }
+    }
+    sceneForExport = { ...scene, assets: inlinedAssets }
+  }
+
+  const entries: { name: string; data: Uint8Array }[] = [
+    {
+      name: 'scene.json',
+      data: encoder.encode(serializeScenePretty(sceneForExport)),
+    },
+    ...modelEntries,
+  ]
 
   // 打包被引用的着色器项目（含内嵌贴图）
   const seenProjects = new Set<string>()
@@ -110,7 +161,7 @@ export async function exportSceneArchiveZip(scene: SceneDocument): Promise<{
   return { exportedModels, exportedShaders, missingModels, missingShaders }
 }
 
-/** 导入 `.starry-scene.zip` 归档：自动为全部项目生成新 ID 并重映射引用，返回新建的场景项目 ID。 */
+/** 导入 `.starry-scene.zip` 归档：自动为全部项目生成新 ID 并重映射引用与模型内置贴图，返回新建的场景项目 ID。 */
 export async function importSceneArchiveZip(file: File): Promise<{
   readonly sceneProjectId: string
   readonly sceneName: string
@@ -159,8 +210,9 @@ export async function importSceneArchiveZip(file: File): Promise<{
     importedShaders++
   }
 
-  // 2. 导入每个模型二进制并按 sha256 去重重映射 modelBlobId
+  // 2. 导入每个模型二进制并按 sha256 去重重映射 modelBlobId，同时还原其内嵌贴图至 AssetBlobStore
   const modelBlobIdMap = new Map<string, string>()
+  const importedModelBlobs = new Map<string, { blob: Blob; filename: string; newId: string }>()
   let importedModels = 0
   for (const model of scene.models) {
     if (modelBlobIdMap.has(model.modelBlobId)) continue
@@ -170,40 +222,103 @@ export async function importSceneArchiveZip(file: File): Promise<{
     if (!bytes) continue
     const ext = glbBytes ? '.glb' : '.gltf'
     const mime = glbBytes ? 'model/gltf-binary' : 'model/gltf+json'
-    const stored = await putModelBlob(`${model.name}${ext}`, new Blob([bytes as BlobPart], { type: mime }))
+    const filename = `${model.name}${ext}`
+    const modelBlob = new Blob([bytes as BlobPart], { type: mime })
+    const stored = await putModelBlob(filename, modelBlob)
     modelBlobIdMap.set(model.modelBlobId, stored.id)
+    importedModelBlobs.set(model.modelBlobId, { blob: modelBlob, filename, newId: stored.id })
     importedModels++
   }
 
-  // 2.5 将场景内嵌贴图覆盖资产写入 IndexedDB 并剥离 dataUrl
+  const assetIdMap = new Map<string, string>()
+  const parsedTexturesByOldBlobId = new Map<string, Map<string, Blob>>()
+  for (const model of scene.models) {
+    if (!model.textures || model.textures.length === 0) continue
+    const imported = importedModelBlobs.get(model.modelBlobId)
+    if (!imported) continue
+    let texBySource = parsedTexturesByOldBlobId.get(model.modelBlobId)
+    if (!texBySource) {
+      texBySource = new Map()
+      try {
+        const parsedModel = await parseModelBlob(imported.blob, imported.filename)
+        try {
+          for (const tex of parsedModel.textures) {
+            texBySource.set(tex.sourceKey, tex.blob)
+          }
+        } finally {
+          disposeParsedModelAsset(parsedModel)
+        }
+      } catch {
+        /* 模型若损坏则跳过贴图预提取，加载阶段仍会报诊断 */
+      }
+      parsedTexturesByOldBlobId.set(model.modelBlobId, texBySource)
+    }
+    for (const texEntry of model.textures) {
+      const nextAssetId = makeModelTextureAssetId(imported.newId, texEntry.sourceKey)
+      assetIdMap.set(texEntry.assetId, nextAssetId)
+      const blob = texBySource.get(texEntry.sourceKey)
+      if (blob) {
+        await putAssetBlob(nextAssetId, blob)
+      }
+    }
+  }
+
+  // 2.5 将场景内嵌贴图覆盖资产写入 IndexedDB 并剥离 dataUrl（同时应用模型贴图 assetId 重映射）
   let cleanSceneAssets: Record<string, TextureAssetRecord> | undefined
   if (scene.assets && Object.keys(scene.assets).length > 0) {
     cleanSceneAssets = {}
     for (const [id, rec] of Object.entries(scene.assets)) {
+      const mappedId = assetIdMap.get(id) ?? id
       if (rec.dataUrl) {
-        await putAssetDataUrl(id, rec.dataUrl)
+        await putAssetDataUrl(mappedId, rec.dataUrl)
       }
-      cleanSceneAssets[id] = {
+      cleanSceneAssets[mappedId] = {
         name: rec.name,
         ...(rec.width !== undefined ? { width: rec.width } : {}),
         ...(rec.height !== undefined ? { height: rec.height } : {}),
+        ...(rec.layers !== undefined ? { layers: rec.layers } : {}),
+        ...(rec.flipY !== undefined ? { flipY: rec.flipY } : {}),
         ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
       }
     }
   }
 
-  // 3. 重映射场景文档中的项目引用与模型 Blob 引用，创建全新场景项目
+  // 3. 重映射场景文档中的项目引用、模型 Blob 引用与贴图资产引用，创建全新场景项目
+  const remappedSlotUniformOverrides = scene.slotUniformOverrides
+    ? (() => {
+        const out: Record<string, Record<string, SceneUniformOverride>> = {}
+        for (const [sKey, mapVal] of Object.entries(scene.slotUniformOverrides)) {
+          const remapped = remapOverrideMap(mapVal, assetIdMap)
+          if (remapped) out[sKey] = remapped
+        }
+        return Object.keys(out).length > 0 ? out : undefined
+      })()
+    : undefined
+
   const remappedScene: SceneDocument = {
     ...scene,
     ...(cleanSceneAssets ? { assets: cleanSceneAssets } : {}),
     models: scene.models.map(m => ({
       ...m,
       modelBlobId: modelBlobIdMap.get(m.modelBlobId) ?? m.modelBlobId,
+      ...(m.textures !== undefined
+        ? {
+            textures: m.textures.map(t => ({
+              ...t,
+              assetId: assetIdMap.get(t.assetId) ?? t.assetId,
+            })),
+          }
+        : {}),
     })),
-    shaderRefs: scene.shaderRefs.map(r => ({
-      ...r,
-      projectId: projectIdMap.get(r.projectId) ?? r.projectId,
-    })),
+    shaderRefs: scene.shaderRefs.map(r => {
+      const remappedOv = remapOverrideMap(r.uniformOverrides, assetIdMap)
+      return {
+        ...r,
+        projectId: projectIdMap.get(r.projectId) ?? r.projectId,
+        ...(remappedOv ? { uniformOverrides: remappedOv } : {}),
+      }
+    }),
+    ...(remappedSlotUniformOverrides ? { slotUniformOverrides: remappedSlotUniformOverrides } : {}),
   }
 
   const now = Date.now()

@@ -260,10 +260,126 @@ export function useMaterialDefsCommands({ doc, graph, remember }: MaterialDefsCo
       ...(record.width !== undefined ? { width: record.width } : {}),
       ...(record.height !== undefined ? { height: record.height } : {}),
       ...(record.layers !== undefined ? { layers: record.layers } : {}),
+      ...(record.flipY !== undefined ? { flipY: record.flipY } : {}),
     }
     def.value = assetId
     pruneUnusedAssetsInDoc(doc.value)
     return assetId
+  }
+
+  /**
+   * 复用工作区已有 `AssetBlobStore` 贴图（例如从场景模型提取的贴图）并登记到当前着色器文档 `assets`，
+   * 同时在单步可撤销事务中绑定到目标纹理自定义输入及其推荐采样配置。
+   */
+  function adoptMaterialUniformAsset(
+    uniformId: string,
+    assetId: string,
+    record: TextureAssetRecord,
+    samplerMeta?: {
+      readonly colorSpace?: TextureColorSpace | undefined
+      readonly wrap?: TextureWrapMode | undefined
+      readonly filter?: TextureFilterMode | undefined
+    },
+  ): boolean {
+    const def = doc.value.uniforms?.find(u => u.id === uniformId && isTextureUniformType(u.type))
+    if (!def || !assetId.startsWith('asset:')) return false
+
+    const alreadyInDoc = Boolean(doc.value.assets && Object.hasOwn(doc.value.assets, assetId))
+    if (!alreadyInDoc) {
+      const currentAssetCount = Object.keys(doc.value.assets ?? {}).length
+      const prevAssetId = typeof def.value === 'string' ? def.value : ''
+      const remainingRefs = collectReferencedAssetIds(doc.value.graph.nodes, undefined, doc.value.uniforms, uniformId)
+      const willReclaimPrev = prevAssetId.startsWith('asset:') && !remainingRefs.has(prevAssetId)
+      if (currentAssetCount - (willReclaimPrev ? 1 : 0) >= MAX_DOCUMENT_ASSETS) {
+        return false
+      }
+    }
+
+    remember()
+    doc.value.assets ??= {}
+    if (!alreadyInDoc) {
+      doc.value.assets[assetId] = {
+        name: record.name,
+        ...(record.width !== undefined ? { width: record.width } : {}),
+        ...(record.height !== undefined ? { height: record.height } : {}),
+        ...(record.layers !== undefined ? { layers: record.layers } : {}),
+        ...(record.flipY !== undefined ? { flipY: record.flipY } : {}),
+      }
+    }
+    def.value = assetId
+    if (isTextureColorSpace(samplerMeta?.colorSpace)) def.colorSpace = samplerMeta.colorSpace
+    if (isTextureWrapMode(samplerMeta?.wrap)) def.wrap = samplerMeta.wrap
+    if (isTextureFilterMode(samplerMeta?.filter)) def.filter = samplerMeta.filter
+    pruneUnusedAssetsInDoc(doc.value)
+    return true
+  }
+
+  /**
+   * 直接从已有 `AssetBlobStore` 贴图（如场景模型内置贴图）新建一条命名规范的二维纹理自定义输入并登记资产。
+   */
+  function createMaterialUniformFromAsset(
+    assetId: string,
+    record: TextureAssetRecord,
+    init?: {
+      readonly name?: string | undefined
+      readonly colorSpace?: TextureColorSpace | undefined
+      readonly wrap?: TextureWrapMode | undefined
+      readonly filter?: TextureFilterMode | undefined
+      readonly txKey?: string | undefined
+    },
+  ): { readonly ok: true; readonly id: string; readonly name: string } | { readonly ok: false; readonly reason: string } {
+    if (!assetId.startsWith('asset:')) {
+      return { ok: false, reason: '无效的贴图资产标识' }
+    }
+    if (materialUniforms.value.length >= MAX_MATERIAL_DEFS) {
+      return { ok: false, reason: `自定义输入数量已达上限（${MAX_MATERIAL_DEFS} 项）` }
+    }
+    const alreadyInDoc = Boolean(doc.value.assets && Object.hasOwn(doc.value.assets, assetId))
+    if (!alreadyInDoc && Object.keys(doc.value.assets ?? {}).length >= MAX_DOCUMENT_ASSETS) {
+      return { ok: false, reason: `当前着色器贴图资产已达上限（${MAX_DOCUMENT_ASSETS} 张）` }
+    }
+
+    const name = uniqueMaterialDefName(init?.name ?? 'uModelTex', 'uModelTex', [
+      ...BUILTIN_UNIFORM_NAMES,
+      ...materialUniforms.value.map(u => u.name),
+    ])
+    const id = makeShortUid('u')
+    const wasEmpty = materialUniforms.value.length === 0
+
+    remember(init?.txKey ?? '')
+    doc.value.assets ??= {}
+    if (!alreadyInDoc) {
+      doc.value.assets[assetId] = {
+        name: record.name,
+        ...(record.width !== undefined ? { width: record.width } : {}),
+        ...(record.height !== undefined ? { height: record.height } : {}),
+        ...(record.layers !== undefined ? { layers: record.layers } : {}),
+        ...(record.flipY !== undefined ? { flipY: record.flipY } : {}),
+      }
+    }
+    doc.value.uniforms ??= []
+    doc.value.uniforms.push({
+      id,
+      name,
+      type: 'texture2d',
+      value: assetId,
+      colorSpace: isTextureColorSpace(init?.colorSpace) ? init.colorSpace : defaultTextureColorSpaceFor('texture2d'),
+      wrap: isTextureWrapMode(init?.wrap) ? init.wrap : DEFAULT_TEXTURE_WRAP,
+      filter: isTextureFilterMode(init?.filter) ? init.filter : DEFAULT_TEXTURE_FILTER,
+    })
+
+    if (wasEmpty) {
+      let boundAny = false
+      for (const n of doc.value.graph.nodes) {
+        if (n.kind === 'uniform' && !n.params.refId) {
+          syncUniformNodeParams(n, 'texture2d', id)
+          boundAny = true
+        }
+      }
+      if (boundAny) doc.value.graph.edges = pruneInvalidEdges(doc.value.graph)
+    }
+
+    return { ok: true, id, name }
   }
 
   function removeMaterialUniform(id: string): void {
@@ -381,6 +497,8 @@ export function useMaterialDefsCommands({ doc, graph, remember }: MaterialDefsCo
     addMaterialUniform,
     updateMaterialUniform,
     uploadMaterialUniformAsset,
+    adoptMaterialUniformAsset,
+    createMaterialUniformFromAsset,
     removeMaterialUniform,
     addMaterialAttribute,
     updateMaterialAttribute,

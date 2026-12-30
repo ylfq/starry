@@ -18,6 +18,9 @@ import {
   type Edge,
   type Kind,
   type OutputKind,
+  type TextureColorSpace,
+  type TextureFilterMode,
+  type TextureWrapMode,
 } from './graph'
 import {
   downloadTslModuleFile,
@@ -34,10 +37,11 @@ import {
   serializeAggregateDocument,
   type DocumentState,
 } from './editor/document/DocumentCodec'
-import { MAX_IMPORT_FILE_BYTES } from './editor/document/DocumentLimits'
+import { MAX_DOCUMENT_ASSETS, MAX_IMPORT_FILE_BYTES } from './editor/document/DocumentLimits'
 import { resolveNodeDrivenStates } from './editor/inspector/DrivenValues'
 import { useMcpBridge } from './editor/mcp/useMcpBridge'
 import { usePlayback } from './editor/preview/usePlayback'
+import type { SceneModelTextureCatalogItem } from './editor/scene/modelTextureCatalog'
 import { useSceneEditor } from './editor/scene/useSceneEditor'
 import {
   editorContextKey,
@@ -401,10 +405,88 @@ function uploadAsset(nodeId: string, paramKey: string, record: TextureAssetRecor
 function uploadUniformAsset(uniformId: string, record: TextureAssetRecord): void {
   const assetId = editor.uploadMaterialUniformAsset(uniformId, record)
   if (!assetId) {
-    notify('无法导入贴图：当前项目贴图资产数量已达上限（32 张）或目标自定义输入不存在')
+    notify(`无法导入贴图：当前项目贴图资产数量已达上限（${MAX_DOCUMENT_ASSETS} 张）或目标自定义输入不存在`)
     return
   }
   notify(`已导入贴图「${record.name}」`)
+}
+
+function selectUniformAsset(
+  uniformId: string,
+  assetId: string,
+  samplerMeta?: {
+    readonly colorSpace?: TextureColorSpace | undefined
+    readonly wrap?: TextureWrapMode | undefined
+    readonly filter?: TextureFilterMode | undefined
+  },
+): void {
+  if (assetId.startsWith('asset:') && !Object.hasOwn(doc.value.assets ?? {}, assetId)) {
+    const fromScene = scene.availableSceneDoc.value.assets?.[assetId]
+    if (fromScene) {
+      const ok = editor.adoptMaterialUniformAsset(uniformId, assetId, fromScene, samplerMeta)
+      editor.endTransaction()
+      if (!ok) {
+        notify(`无法引用模型贴图：当前着色器贴图资产已达上限（${MAX_DOCUMENT_ASSETS} 张）`)
+      }
+      return
+    }
+  }
+  editor.updateMaterialUniform(uniformId, {
+    value: assetId,
+    ...(samplerMeta?.colorSpace !== undefined ? { colorSpace: samplerMeta.colorSpace } : {}),
+    ...(samplerMeta?.wrap !== undefined ? { wrap: samplerMeta.wrap } : {}),
+    ...(samplerMeta?.filter !== undefined ? { filter: samplerMeta.filter } : {}),
+  })
+  editor.endTransaction()
+}
+
+function importSceneTextureAsUniform(item: SceneModelTextureCatalogItem): void {
+  const res = editor.createMaterialUniformFromAsset(item.assetId, item.record, {
+    name: item.suggestedUniformName,
+    colorSpace: item.colorSpace,
+    wrap: item.wrap,
+    filter: item.filter,
+  })
+  editor.endTransaction()
+  if (!res.ok) {
+    notify(res.reason)
+    return
+  }
+  notify(`已引入模型贴图「${item.name}」为自定义输入 ${res.name}`)
+}
+
+function importSceneTexturesBatch(items: readonly SceneModelTextureCatalogItem[]): void {
+  const boundAssetIds = new Set(
+    materialUniforms.value
+      .filter(u => u.type === 'texture2d' && typeof u.value === 'string')
+      .map(u => String(u.value)),
+  )
+  const batchTx = `batch-scene-tex:${Date.now()}`
+  let added = 0
+  let lastError = ''
+  for (const item of items) {
+    if (boundAssetIds.has(item.assetId)) continue
+    const res = editor.createMaterialUniformFromAsset(item.assetId, item.record, {
+      name: item.suggestedUniformName,
+      colorSpace: item.colorSpace,
+      wrap: item.wrap,
+      filter: item.filter,
+      txKey: batchTx,
+    })
+    if (res.ok) {
+      boundAssetIds.add(item.assetId)
+      added++
+    } else {
+      lastError = res.reason
+      break
+    }
+  }
+  editor.endTransaction()
+  if (added > 0) {
+    notify(lastError ? `已引入 ${added} 张模型贴图（部分受上限跳过：${lastError}）` : `已一键引入 ${added} 张场景模型贴图`)
+  } else {
+    notify(lastError || '所选场景模型贴图均已在当前着色器中引用')
+  }
 }
 
 function selectOutputTarget(kind: OutputKind): void {
@@ -774,6 +856,9 @@ provide(editorContextKey, {
     resetCurrent,
     uploadAsset,
     uploadUniformAsset,
+    selectUniformAsset,
+    importSceneTextureAsUniform,
+    importSceneTexturesBatch,
     createAggregate,
     enterAggregate,
     exitAggregate,

@@ -21,9 +21,10 @@ import type { TextureAssetRecord } from '../../gpu/types'
 import { laneType } from '../../math'
 import { buildCustomPropertyTip } from '../../adapters/PortDescriptions'
 import { uniformTypeStyle } from '../../adapters/PortTypes'
+import type { TextureAssetGroup } from '../../editor/scene/modelTextureCatalog'
 import { axisLabel } from '../../editor/utils/ui'
 import Icon from './Icon.vue'
-import TextureUniformEditor from './TextureUniformEditor.vue'
+import TextureUniformEditor, { type TextureAssetPresetMeta } from './TextureUniformEditor.vue'
 import TypedValueEditor from './TypedValueEditor.vue'
 
 /** 单条 Uniform 覆盖负载（与场景文档 `SceneUniformOverride` 结构对齐）。 */
@@ -42,6 +43,8 @@ const props = withDefaults(
     /** 上一级继承覆盖字典（如材质槽继承着色器引用级覆盖）。 */
     inheritedOverrides?: Readonly<Record<string, UniformControlOverride>> | undefined
     assets?: Readonly<Record<string, TextureAssetRecord>> | undefined
+    /** 可选：优先展示在纹理下拉框顶部的分组资产（如场景模型提取的内置贴图）。 */
+    assetGroups?: readonly TextureAssetGroup[] | undefined
     overrideBadgeLabel?: string
     compact?: boolean
   }>(),
@@ -52,7 +55,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  'update-value': [uniformId: string, value: MaterialUniformValue]
+  'update-value': [uniformId: string, value: MaterialUniformValue, textureMeta?: TextureAssetPresetMeta]
   'update-texture-meta': [
     uniformId: string,
     patch: { colorSpace?: TextureColorSpace; wrap?: TextureWrapMode; filter?: TextureFilterMode },
@@ -166,9 +169,10 @@ function tipFor(u: MaterialUniformDef, laneIndex?: number) {
         :filter="effectiveFilter(u)"
         :label="u.name"
         :assets="assets"
+        :extra-asset-groups="assetGroups"
         :tip="tipFor(u)"
         :compact="compact"
-        @update:asset="emit('update-value', u.id, $event)"
+        @update:asset="(assetId, meta) => emit('update-value', u.id, assetId, meta)"
         @update:color-space="emit('update-texture-meta', u.id, { colorSpace: $event })"
         @update:wrap="emit('update-texture-meta', u.id, { wrap: $event })"
         @update:filter="emit('update-texture-meta', u.id, { filter: $event })"

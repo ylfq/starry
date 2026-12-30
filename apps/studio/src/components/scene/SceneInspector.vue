@@ -14,6 +14,8 @@ import type {
 } from '../../graph'
 import {
   meshOverrideKey,
+  modelTextureRoleColor,
+  modelTextureRoleLabel,
   resolveMeshAssignment,
   resolveModelAnimationState,
   slotAssignmentKey,
@@ -28,6 +30,12 @@ import {
   type TextureAssetRecord,
 } from '../../gpu'
 import type { ProjectSummary } from '../../editor/document/ProjectStore'
+import {
+  buildSceneModelTextureGroups,
+  collectSceneModelTextures,
+  countSceneModelTextures,
+} from '../../editor/scene/modelTextureCatalog'
+import { useAssetThumbnails } from '../../editor/utils/useAssetThumbnails'
 import Icon from '../common/Icon.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
 import UniformControlList from '../common/UniformControlList.vue'
@@ -58,10 +66,10 @@ const emit = defineEmits<{
     refId: string,
     uniformId: string,
     patch: {
-      value?: MaterialUniformValue
-      colorSpace?: TextureColorSpace
-      wrap?: TextureWrapMode
-      filter?: TextureFilterMode
+      value?: MaterialUniformValue | undefined
+      colorSpace?: TextureColorSpace | undefined
+      wrap?: TextureWrapMode | undefined
+      filter?: TextureFilterMode | undefined
     },
     txKey?: string,
   ]
@@ -72,15 +80,16 @@ const emit = defineEmits<{
     slotKey: string,
     uniformId: string,
     patch: {
-      value?: MaterialUniformValue
-      colorSpace?: TextureColorSpace
-      wrap?: TextureWrapMode
-      filter?: TextureFilterMode
+      value?: MaterialUniformValue | undefined
+      colorSpace?: TextureColorSpace | undefined
+      wrap?: TextureWrapMode | undefined
+      filter?: TextureFilterMode | undefined
     },
     txKey?: string,
   ]
   'reset-slot-uniform': [modelId: string, slotKey: string, uniformId: string]
   'reset-all-slot-uniforms': [modelId: string, slotKey: string]
+  'auto-match-slot-textures': [modelId: string, slotKey: string]
   'upload-scene-uniform-asset': [
     target:
       | { readonly scope: 'ref'; readonly refId: string; readonly uniformId: string }
@@ -187,15 +196,62 @@ const selectedSlotAssignedRef = computed(() => {
   return props.scene.slotAssignments[slotAssignmentKey(selectedModel.value.id, selectedSlot.value.key)] || 'clay'
 })
 
+/** 当前选中材质槽（或继承材质槽的网格）所对应的材质槽键。 */
+const activeInspectedSlotKey = computed<string | null>(() => {
+  if (!selectedModel.value) return null
+  if (selectedSlot.value) return selectedSlot.value.key
+  if (selectedMesh.value && selectedMeshOverrideMode.value === 'inherit') return selectedMesh.value.slotKey
+  return null
+})
+
+/** 当前选中模型提取保留的全部贴图清单。 */
+const selectedModelTextures = computed(() => {
+  const model = selectedModel.value
+  if (!model || !model.textures || model.textures.length === 0) return []
+  const slotNames = new Map(model.slots.map(s => [s.key, s.name]))
+  return model.textures.map(tex => {
+    const roles = [...new Set(tex.usages.map(u => u.role))]
+    const usedSlots = [...new Set(tex.usages.map(u => slotNames.get(u.slotKey) ?? u.slotKey))]
+    return {
+      assetId: tex.assetId,
+      name: tex.name,
+      dims: tex.width !== undefined && tex.height !== undefined ? `${tex.width}×${tex.height}` : '',
+      colorSpace: tex.colorSpace,
+      roles: roles.length > 0 ? roles : (['other'] as const),
+      slotNames: usedSlots,
+    }
+  })
+})
+
+/** 当前选中材质槽（或继承材质槽的网格）自带的 glTF 贴图清单。 */
+const activeSlotPreservedTextures = computed(() => {
+  const model = selectedModel.value
+  const slotKey = activeInspectedSlotKey.value
+  if (!model || !slotKey) return []
+  return collectSceneModelTextures(props.scene, {
+    focusModelId: model.id,
+    focusSlotKey: slotKey,
+  }).filter(item => item.isFocusedSlot)
+})
+
+const totalSceneModelTextures = computed(() => countSceneModelTextures(props.scene))
+
+const visibleThumbAssetIds = computed(() => {
+  if (activeInspectedSlotKey.value && activeSlotPreservedTextures.value.length > 0) {
+    return activeSlotPreservedTextures.value.map(t => t.assetId)
+  }
+  if (selectedModel.value && !selectedSlot.value && !selectedMesh.value) {
+    return selectedModelTextures.value.map(t => t.assetId)
+  }
+  return []
+})
+
+const textureThumbs = useAssetThumbnails(visibleThumbAssetIds)
+
 /** 当前材质槽（或继承材质槽的选中网格）对应的材质槽键、引用着色器与 Uniform 覆盖上下文。 */
 const activeSlotUniformContext = computed(() => {
   if (!selectedModel.value) return null
-  let slotKey: string | null = null
-  if (selectedSlot.value) {
-    slotKey = selectedSlot.value.key
-  } else if (selectedMesh.value && selectedMeshOverrideMode.value === 'inherit') {
-    slotKey = selectedMesh.value.slotKey
-  }
+  const slotKey = activeInspectedSlotKey.value
   if (!slotKey) return null
   const sKey = slotAssignmentKey(selectedModel.value.id, slotKey)
   const refId = props.scene.slotAssignments[sKey]
@@ -205,6 +261,7 @@ const activeSlotUniformContext = computed(() => {
   const refEntry = props.scene.shaderRefs.find(r => r.refId === refId)
   const slotOverrides = props.scene.slotUniformOverrides?.[sKey]
   const overrideCount = slotOverrides ? Object.keys(slotOverrides).length : 0
+  const hasTexture2DUniform = uniforms.some(u => u.type === 'texture2d')
   return {
     modelId: selectedModel.value.id,
     slotKey,
@@ -213,6 +270,7 @@ const activeSlotUniformContext = computed(() => {
     refOverrides: refEntry?.uniformOverrides,
     slotOverrides,
     overrideCount,
+    canAutoMatchTextures: hasTexture2DUniform && activeSlotPreservedTextures.value.length > 0,
   }
 })
 
@@ -221,6 +279,14 @@ function mergedAssetsForRef(refId: string): Readonly<Record<string, TextureAsset
   const fromScene = props.scene.assets
   if (!fromShader && !fromScene) return undefined
   return { ...(fromShader ?? {}), ...(fromScene ?? {}) }
+}
+
+function modelAssetGroupsForRef(refId: string) {
+  return buildSceneModelTextureGroups(props.scene, { focusRefId: refId })
+}
+
+function modelAssetGroupsForSlot(modelId: string, slotKey: string) {
+  return buildSceneModelTextureGroups(props.scene, { focusModelId: modelId, focusSlotKey: slotKey })
 }
 
 function refOverrideCount(refId: string): number {
@@ -582,11 +648,18 @@ function onModelSpeedChange(rawSpeed: string): void {
               :uniforms="shaderUniformDefs[refEntry.refId] ?? []"
               :overrides="refEntry.uniformOverrides"
               :assets="mergedAssetsForRef(refEntry.refId)"
+              :asset-groups="modelAssetGroupsForRef(refEntry.refId)"
               override-badge-label="引用覆盖"
               compact
               @update-value="
-                (uid, val) =>
-                  emit('set-ref-uniform', refEntry.refId, uid, { value: val }, `ref-u:${refEntry.refId}:${uid}`)
+                (uid, val, texMeta) =>
+                  emit(
+                    'set-ref-uniform',
+                    refEntry.refId,
+                    uid,
+                    { value: val, ...(texMeta ?? {}) },
+                    `ref-u:${refEntry.refId}:${uid}`,
+                  )
               "
               @update-texture-meta="(uid, patch) => emit('set-ref-uniform', refEntry.refId, uid, patch)"
               @upload-asset="
@@ -634,33 +707,77 @@ function onModelSpeedChange(rawSpeed: string): void {
             />
           </div>
 
+          <div v-if="activeSlotPreservedTextures.length > 0" class="prop-block model-tex-card">
+            <div class="anim-card-head">
+              <label class="prop-label">材质槽内置贴图</label>
+              <span class="anim-count-tag">{{ activeSlotPreservedTextures.length }} 张</span>
+            </div>
+            <div class="model-tex-list">
+              <div v-for="tex in activeSlotPreservedTextures" :key="tex.assetId" class="model-tex-row">
+                <div class="model-tex-thumb">
+                  <img v-if="textureThumbs[tex.assetId]" :src="textureThumbs[tex.assetId]" :alt="tex.name" />
+                  <Icon v-else name="imageTexture" :size="14" />
+                </div>
+                <div class="model-tex-info">
+                  <strong :title="tex.name">{{ tex.name }}</strong>
+                  <div class="model-tex-meta">
+                    <span
+                      v-for="role in tex.roles"
+                      :key="role"
+                      class="tex-role-pill"
+                      :style="{ '--role-color': modelTextureRoleColor(role) }"
+                    >
+                      {{ modelTextureRoleLabel(role) }}
+                    </span>
+                    <span v-if="tex.width && tex.height" class="tex-dim-tag">{{ tex.width }}×{{ tex.height }}</span>
+                    <span class="tex-space-tag">{{ tex.colorSpace === 'linear' ? 'Linear' : 'sRGB' }}</span>
+                    <span v-for="uvCh in tex.uvChannels" :key="uvCh" class="tex-space-tag">UV{{ uvCh }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div v-if="activeSlotUniformContext" class="prop-block slot-uniform-card">
             <div class="uni-override-head">
               <span class="prop-label">材质槽 Uniform 覆盖</span>
-              <button
-                v-if="activeSlotUniformContext.overrideCount > 0"
-                type="button"
-                class="uni-reset-all"
-                @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
-              >
-                全部还原
-              </button>
+              <div class="uni-head-btns">
+                <button
+                  v-if="activeSlotUniformContext.canAutoMatchTextures"
+                  v-tip="'按通道名称自动将本材质槽的内置贴图匹配到下方二维贴图输入'"
+                  type="button"
+                  class="uni-auto-match"
+                  @click="emit('auto-match-slot-textures', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+                >
+                  <Icon name="sparkles" :size="10.5" />
+                  <span>自动匹配贴图</span>
+                </button>
+                <button
+                  v-if="activeSlotUniformContext.overrideCount > 0"
+                  type="button"
+                  class="uni-reset-all"
+                  @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+                >
+                  全部还原
+                </button>
+              </div>
             </div>
             <UniformControlList
               :uniforms="activeSlotUniformContext.uniforms"
               :overrides="activeSlotUniformContext.slotOverrides"
               :inherited-overrides="activeSlotUniformContext.refOverrides"
               :assets="mergedAssetsForRef(activeSlotUniformContext.refId)"
+              :asset-groups="modelAssetGroupsForSlot(activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
               override-badge-label="槽位覆盖"
               compact
               @update-value="
-                (uid, val) =>
+                (uid, val, texMeta) =>
                   emit(
                     'set-slot-uniform',
                     activeSlotUniformContext!.modelId,
                     activeSlotUniformContext!.slotKey,
                     uid,
-                    { value: val },
+                    { value: val, ...(texMeta ?? {}) },
                     `slot-u:${activeSlotUniformContext!.modelId}:${activeSlotUniformContext!.slotKey}:${uid}`,
                   )
               "
@@ -743,33 +860,76 @@ function onModelSpeedChange(rawSpeed: string): void {
 
           <p class="effective-note">当前生效：<strong>{{ selectedMeshEffectiveName }}</strong></p>
 
+          <div v-if="activeSlotPreservedTextures.length > 0" class="prop-block model-tex-card">
+            <div class="anim-card-head">
+              <label class="prop-label">所属材质槽内置贴图</label>
+              <span class="anim-count-tag">{{ activeSlotPreservedTextures.length }} 张</span>
+            </div>
+            <div class="model-tex-list">
+              <div v-for="tex in activeSlotPreservedTextures" :key="tex.assetId" class="model-tex-row">
+                <div class="model-tex-thumb">
+                  <img v-if="textureThumbs[tex.assetId]" :src="textureThumbs[tex.assetId]" :alt="tex.name" />
+                  <Icon v-else name="imageTexture" :size="14" />
+                </div>
+                <div class="model-tex-info">
+                  <strong :title="tex.name">{{ tex.name }}</strong>
+                  <div class="model-tex-meta">
+                    <span
+                      v-for="role in tex.roles"
+                      :key="role"
+                      class="tex-role-pill"
+                      :style="{ '--role-color': modelTextureRoleColor(role) }"
+                    >
+                      {{ modelTextureRoleLabel(role) }}
+                    </span>
+                    <span v-if="tex.width && tex.height" class="tex-dim-tag">{{ tex.width }}×{{ tex.height }}</span>
+                    <span class="tex-space-tag">{{ tex.colorSpace === 'linear' ? 'Linear' : 'sRGB' }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div v-if="activeSlotUniformContext" class="prop-block slot-uniform-card">
             <div class="uni-override-head">
               <span class="prop-label">所属材质槽 Uniform 覆盖</span>
-              <button
-                v-if="activeSlotUniformContext.overrideCount > 0"
-                type="button"
-                class="uni-reset-all"
-                @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
-              >
-                全部还原
-              </button>
+              <div class="uni-head-btns">
+                <button
+                  v-if="activeSlotUniformContext.canAutoMatchTextures"
+                  v-tip="'按通道名称自动将所属材质槽的内置贴图匹配到下方二维贴图输入'"
+                  type="button"
+                  class="uni-auto-match"
+                  @click="emit('auto-match-slot-textures', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+                >
+                  <Icon name="sparkles" :size="10.5" />
+                  <span>自动匹配贴图</span>
+                </button>
+                <button
+                  v-if="activeSlotUniformContext.overrideCount > 0"
+                  type="button"
+                  class="uni-reset-all"
+                  @click="emit('reset-all-slot-uniforms', activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
+                >
+                  全部还原
+                </button>
+              </div>
             </div>
             <UniformControlList
               :uniforms="activeSlotUniformContext.uniforms"
               :overrides="activeSlotUniformContext.slotOverrides"
               :inherited-overrides="activeSlotUniformContext.refOverrides"
               :assets="mergedAssetsForRef(activeSlotUniformContext.refId)"
+              :asset-groups="modelAssetGroupsForSlot(activeSlotUniformContext.modelId, activeSlotUniformContext.slotKey)"
               override-badge-label="槽位覆盖"
               compact
               @update-value="
-                (uid, val) =>
+                (uid, val, texMeta) =>
                   emit(
                     'set-slot-uniform',
                     activeSlotUniformContext!.modelId,
                     activeSlotUniformContext!.slotKey,
                     uid,
-                    { value: val },
+                    { value: val, ...(texMeta ?? {}) },
                     `slot-u:${activeSlotUniformContext!.modelId}:${activeSlotUniformContext!.slotKey}:${uid}`,
                   )
               "
@@ -871,6 +1031,40 @@ function onModelSpeedChange(rawSpeed: string): void {
             </div>
           </div>
 
+          <div v-if="selectedModelTextures.length > 0" class="prop-block model-tex-card">
+            <div class="anim-card-head">
+              <label class="prop-label">保留的模型贴图</label>
+              <span class="anim-count-tag">{{ selectedModelTextures.length }} 张</span>
+            </div>
+            <p class="model-tex-hint">已提取保留，可在着色器自定义输入或材质槽 Uniform 覆盖中直接选用。</p>
+            <div class="model-tex-list">
+              <div v-for="tex in selectedModelTextures" :key="tex.assetId" class="model-tex-row">
+                <div class="model-tex-thumb">
+                  <img v-if="textureThumbs[tex.assetId]" :src="textureThumbs[tex.assetId]" :alt="tex.name" />
+                  <Icon v-else name="imageTexture" :size="14" />
+                </div>
+                <div class="model-tex-info">
+                  <strong :title="tex.name">{{ tex.name }}</strong>
+                  <div class="model-tex-meta">
+                    <span
+                      v-for="role in tex.roles"
+                      :key="role"
+                      class="tex-role-pill"
+                      :style="{ '--role-color': modelTextureRoleColor(role) }"
+                    >
+                      {{ modelTextureRoleLabel(role) }}
+                    </span>
+                    <span v-if="tex.dims" class="tex-dim-tag">{{ tex.dims }}</span>
+                    <span class="tex-space-tag">{{ tex.colorSpace === 'linear' ? 'Linear' : 'sRGB' }}</span>
+                  </div>
+                  <div v-if="tex.slotNames.length > 0" class="model-tex-slots" :title="tex.slotNames.join(' / ')">
+                    槽位：{{ tex.slotNames.join(' / ') }}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="prop-block">
             <label class="prop-label">位置 (Position)</label>
             <div class="vec3-inputs">
@@ -924,6 +1118,7 @@ function onModelSpeedChange(rawSpeed: string): void {
         <template v-else>
           <dl class="scene-summary">
             <div><dt>模型数量</dt><dd>{{ scene.models.length }}</dd></div>
+            <div><dt>保留贴图</dt><dd>{{ totalSceneModelTextures }}</dd></div>
             <div><dt>引用着色器</dt><dd>{{ scene.shaderRefs.length }}</dd></div>
             <div><dt>诊断提示</dt><dd>{{ diagnostics.length }}</dd></div>
           </dl>
@@ -1163,6 +1358,29 @@ function onModelSpeedChange(rawSpeed: string): void {
   font-size: 10.5px;
   color: var(--text-2);
 }
+.uni-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.uni-auto-match {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid rgba(56, 232, 255, 0.36);
+  background: var(--accent-bg);
+  color: #d6f9ff;
+  font-size: 10px;
+  font-weight: 560;
+}
+.uni-auto-match:hover {
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
+}
 .uni-reset-all {
   height: 20px;
   padding: 0 7px;
@@ -1269,6 +1487,99 @@ function onModelSpeedChange(rawSpeed: string): void {
   background: rgba(15, 23, 38, 0.72);
   border: 1px solid rgba(56, 232, 255, 0.18);
   gap: 7px;
+}
+.model-tex-card {
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: rgba(14, 21, 35, 0.78);
+  border: 1px solid rgba(56, 232, 255, 0.18);
+  gap: 6px;
+}
+.model-tex-hint {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.model-tex-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 224px;
+  overflow-y: auto;
+}
+.model-tex-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: rgba(8, 13, 23, 0.78);
+  border: 1px solid rgba(148, 174, 214, 0.14);
+}
+.model-tex-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  border: 1px solid rgba(148, 174, 214, 0.22);
+  background:
+    repeating-conic-gradient(#1a2335 0% 25%, #0e1421 0% 50%) 50% / 10px 10px;
+}
+.model-tex-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.model-tex-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.model-tex-info strong {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-tex-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tex-role-pill {
+  padding: 0 5px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 560;
+  color: var(--role-color, #94a3b8);
+  background: rgba(148, 174, 214, 0.08);
+  border: 1px solid color-mix(in srgb, var(--role-color, #94a3b8) 38%, transparent);
+}
+.tex-dim-tag,
+.tex-space-tag {
+  font: 9.5px var(--mono);
+  color: var(--text-3);
+}
+.model-tex-slots {
+  font-size: 10px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .anim-card-head {
   display: flex;
@@ -1381,7 +1692,7 @@ function onModelSpeedChange(rawSpeed: string): void {
 .scene-summary {
   margin: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 .scene-summary div {

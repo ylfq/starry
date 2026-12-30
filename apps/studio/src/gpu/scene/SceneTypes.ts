@@ -51,6 +51,122 @@ export interface SceneMeshEntry {
   slotKey: string
 }
 
+/** 从 glTF / GLB 模型材质中提取的贴图语义通道类型。 */
+export type ModelTextureRole =
+  | 'baseColor'
+  | 'normal'
+  | 'metallicRoughness'
+  | 'roughness'
+  | 'metalness'
+  | 'occlusion'
+  | 'emissive'
+  | 'alpha'
+  | 'bump'
+  | 'clearcoat'
+  | 'clearcoatRoughness'
+  | 'clearcoatNormal'
+  | 'sheenColor'
+  | 'sheenRoughness'
+  | 'specular'
+  | 'specularColor'
+  | 'transmission'
+  | 'thickness'
+  | 'iridescence'
+  | 'iridescenceThickness'
+  | 'anisotropy'
+  | 'other'
+
+/** 贴图语义通道展示元信息（中文标签、强调色、默认色彩空间与推荐自定义输入标识符）。 */
+export interface ModelTextureRoleMeta {
+  readonly label: string
+  readonly color: string
+  readonly colorSpace: TextureColorSpace
+  readonly uniformName: string
+}
+
+/** 全部模型贴图语义通道元信息映射表。 */
+export const MODEL_TEXTURE_ROLE_META: Readonly<Record<ModelTextureRole, ModelTextureRoleMeta>> = {
+  baseColor: { label: '基础色', color: '#38e8ff', colorSpace: 'srgb', uniformName: 'uBaseColorMap' },
+  normal: { label: '法线', color: '#a78bfa', colorSpace: 'linear', uniformName: 'uNormalMap' },
+  metallicRoughness: { label: '金属粗糙', color: '#f59e0b', colorSpace: 'linear', uniformName: 'uMetallicRoughnessMap' },
+  roughness: { label: '粗糙度', color: '#f59e0b', colorSpace: 'linear', uniformName: 'uRoughnessMap' },
+  metalness: { label: '金属度', color: '#fbbf24', colorSpace: 'linear', uniformName: 'uMetallicMap' },
+  occlusion: { label: '环境遮蔽', color: '#34d399', colorSpace: 'linear', uniformName: 'uAoMap' },
+  emissive: { label: '自发光', color: '#fb7185', colorSpace: 'srgb', uniformName: 'uEmissiveMap' },
+  alpha: { label: '透明通道', color: '#94a3b8', colorSpace: 'linear', uniformName: 'uAlphaMap' },
+  bump: { label: '凹凸', color: '#c084fc', colorSpace: 'linear', uniformName: 'uBumpMap' },
+  clearcoat: { label: '清漆', color: '#60a5fa', colorSpace: 'linear', uniformName: 'uClearcoatMap' },
+  clearcoatRoughness: { label: '清漆粗糙', color: '#60a5fa', colorSpace: 'linear', uniformName: 'uClearcoatRoughnessMap' },
+  clearcoatNormal: { label: '清漆法线', color: '#a78bfa', colorSpace: 'linear', uniformName: 'uClearcoatNormalMap' },
+  sheenColor: { label: '光泽色', color: '#f472b6', colorSpace: 'srgb', uniformName: 'uSheenColorMap' },
+  sheenRoughness: { label: '光泽粗糙', color: '#f472b6', colorSpace: 'linear', uniformName: 'uSheenRoughnessMap' },
+  specular: { label: '高光强度', color: '#fde047', colorSpace: 'linear', uniformName: 'uSpecularMap' },
+  specularColor: { label: '高光色', color: '#fde047', colorSpace: 'srgb', uniformName: 'uSpecularColorMap' },
+  transmission: { label: '透射', color: '#2dd4bf', colorSpace: 'linear', uniformName: 'uTransmissionMap' },
+  thickness: { label: '厚度', color: '#2dd4bf', colorSpace: 'linear', uniformName: 'uThicknessMap' },
+  iridescence: { label: '虹彩', color: '#e879f9', colorSpace: 'linear', uniformName: 'uIridescenceMap' },
+  iridescenceThickness: { label: '虹彩厚度', color: '#e879f9', colorSpace: 'linear', uniformName: 'uIridescenceThicknessMap' },
+  anisotropy: { label: '各向异性', color: '#38bdf8', colorSpace: 'linear', uniformName: 'uAnisotropyMap' },
+  other: { label: '模型贴图', color: '#94a3b8', colorSpace: 'srgb', uniformName: 'uModelTex' },
+}
+
+const MODEL_TEXTURE_ROLE_SET = new Set<string>(Object.keys(MODEL_TEXTURE_ROLE_META))
+
+/** 校验给定值是否为受支持的模型贴图语义角色。 */
+export function isModelTextureRole(value: unknown): value is ModelTextureRole {
+  return typeof value === 'string' && MODEL_TEXTURE_ROLE_SET.has(value)
+}
+
+/** 返回模型贴图语义角色的中文展示名称。 */
+export function modelTextureRoleLabel(role: ModelTextureRole): string {
+  return MODEL_TEXTURE_ROLE_META[role]?.label ?? '模型贴图'
+}
+
+/** 返回模型贴图语义角色的视觉点缀色。 */
+export function modelTextureRoleColor(role: ModelTextureRole): string {
+  return MODEL_TEXTURE_ROLE_META[role]?.color ?? '#94a3b8'
+}
+
+/** 返回模型贴图语义角色对应的推荐着色器 Uniform 标识符名称。 */
+export function suggestedUniformNameForRole(role: ModelTextureRole): string {
+  return MODEL_TEXTURE_ROLE_META[role]?.uniformName ?? 'uModelTex'
+}
+
+/** 构造模型提取贴图在 `AssetBlobStore` 与 `SceneDocument.assets` 中的确定性资产 ID（同模型文件自动去重）。 */
+export function makeModelTextureAssetId(modelBlobId: string, sourceKey: string): string {
+  const safeBlob = modelBlobId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'mdl'
+  const safeSrc = sourceKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || '0'
+  return `asset:${safeBlob}_${safeSrc}`
+}
+
+/** 某张模型内置贴图在指定材质槽中的通道绑定记录（如同一张 ORM 贴图同时绑定 `metallicRoughness` 与 `occlusion`）。 */
+export interface SceneModelTextureUsage {
+  readonly slotKey: string
+  readonly role: ModelTextureRole
+  readonly colorSpace: TextureColorSpace
+  readonly wrap: TextureWrapMode
+  readonly filter: TextureFilterMode
+  /** 使用的 UV 通道索引（`0` 为 `uv`，`1` 为 `uv1` 等；省略时为 `0`）。 */
+  readonly uvChannel?: number | undefined
+}
+
+/** 缓存于场景模型条目中的内置贴图资产描述（二进制内容托管于 `AssetBlobStore` 并在 `SceneDocument.assets` 登记元数据）。 */
+export interface SceneModelTextureEntry {
+  /** 指向 `SceneDocument.assets` 与 `AssetBlobStore` 的 `asset:*` 标识。 */
+  readonly assetId: string
+  /** 模型内部稳定来源键（如 `i0` / `t2`），供跨设备导入归档或缓存缺失时从 `.glb` 无损重建同一资产。 */
+  readonly sourceKey: string
+  readonly name: string
+  readonly width?: number | undefined
+  readonly height?: number | undefined
+  /** 推荐默认采样器配置（从 glTF 材质语义与 sampler 提取）。 */
+  readonly colorSpace: TextureColorSpace
+  readonly wrap: TextureWrapMode
+  readonly filter: TextureFilterMode
+  /** 该贴图在模型各材质槽中承担的语义角色清单（空数组表示模型内嵌但未挂在标准槽上的贴图）。 */
+  readonly usages: SceneModelTextureUsage[]
+}
+
 /** 模型内置动画片段元信息（由解析后的 glTF 动画提取，供 UI 展示与切换）。 */
 export interface SceneModelAnimationClipInfo {
   readonly index: number
@@ -104,6 +220,8 @@ export interface SceneModelEntry {
   normalize: boolean
   slots: SceneMaterialSlot[]
   meshes: SceneMeshEntry[]
+  /** 可选：导入模型时从 glTF/GLB 提取并保留的内置贴图资源清单（供着色器引用与槽位快速匹配）。 */
+  textures?: SceneModelTextureEntry[] | undefined
   visible: boolean
   /** 可选：模型自带动画播放配置（仅含内置动画的模型需要持久化）。 */
   animation?: SceneModelAnimationState | undefined
@@ -302,4 +420,163 @@ export function resolveDragAffectedMeshes(
     }
   }
   return { affectedPaths, skippedOverriddenCount }
+}
+
+/** 单条材质槽贴图到目标着色器二维纹理 Uniform 的自动匹配结果。 */
+export interface MatchedSlotTextureBinding {
+  readonly uniformId: string
+  readonly uniformName: string
+  readonly assetId: string
+  readonly textureName: string
+  readonly role: ModelTextureRole
+  readonly colorSpace: TextureColorSpace
+  readonly wrap: TextureWrapMode
+  readonly filter: TextureFilterMode
+}
+
+function tokenizeUniformName(name: string): { lower: string; tokens: Set<string> } {
+  const spaced = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase()
+  const parts = spaced.split(/\s+/).filter(Boolean)
+  // 去掉常见单字母前缀 u（如 uBaseColor -> base color）
+  if (parts.length > 1 && parts[0] === 'u') parts.shift()
+  return { lower: parts.join(''), tokens: new Set(parts) }
+}
+
+function inferRoleCandidatesForUniformName(name: string): {
+  readonly roles: readonly ModelTextureRole[]
+  readonly generic: boolean
+} {
+  const { lower, tokens } = tokenizeUniformName(name)
+  const has = (...words: string[]) => words.some(w => tokens.has(w) || lower.includes(w))
+  const hasExact = (...words: string[]) => words.some(w => tokens.has(w))
+
+  if (has('clearcoat', 'coat')) {
+    if (has('normal', 'nrm')) return { roles: ['clearcoatNormal'], generic: false }
+    if (has('rough')) return { roles: ['clearcoatRoughness'], generic: false }
+    return { roles: ['clearcoat'], generic: false }
+  }
+  if (has('sheen')) {
+    if (has('rough')) return { roles: ['sheenRoughness'], generic: false }
+    return { roles: ['sheenColor'], generic: false }
+  }
+  if (has('specular', 'spec')) {
+    if (has('color', 'col', 'tint')) return { roles: ['specularColor', 'specular'], generic: false }
+    return { roles: ['specular', 'specularColor'], generic: false }
+  }
+  if (has('iridesc')) {
+    if (has('thick')) return { roles: ['iridescenceThickness'], generic: false }
+    return { roles: ['iridescence'], generic: false }
+  }
+  if (has('aniso')) return { roles: ['anisotropy'], generic: false }
+  if (has('transmis')) return { roles: ['transmission'], generic: false }
+  if (has('thick')) return { roles: ['thickness'], generic: false }
+  if (has('emiss', 'glow')) return { roles: ['emissive'], generic: false }
+  if (has('normal') || hasExact('nrm', 'nor', 'norm')) return { roles: ['normal', 'bump'], generic: false }
+  if (has('bump', 'height', 'disp')) return { roles: ['bump', 'normal'], generic: false }
+  if (has('occlu', 'ambient') || hasExact('ao')) return { roles: ['occlusion'], generic: false }
+
+  const mentionsMetal = has('metal')
+  const mentionsRough = has('rough')
+  if ((mentionsMetal && mentionsRough) || hasExact('orm', 'arm', 'mr', 'mra', 'rma')) {
+    return { roles: ['metallicRoughness', 'roughness', 'metalness'], generic: false }
+  }
+  if (mentionsRough) return { roles: ['roughness', 'metallicRoughness'], generic: false }
+  if (mentionsMetal) return { roles: ['metalness', 'metallicRoughness'], generic: false }
+  if (has('alpha', 'opac', 'mask')) return { roles: ['alpha'], generic: false }
+  if (has('base', 'albedo', 'diffuse', 'color') || hasExact('col', 'bc', 'diff', 'alb')) {
+    return { roles: ['baseColor'], generic: false }
+  }
+  if (
+    hasExact('tex', 'texture', 'map', 'img', 'image', 'main', 'surface') ||
+    /^(tex|texture|map|img)\d*$/.test(lower)
+  ) {
+    return { roles: ['baseColor'], generic: true }
+  }
+  return { roles: [], generic: false }
+}
+
+/**
+ * 按命名语义将指定材质槽的 glTF 内置贴图自动匹配到目标着色器的 `texture2d` 自定义输入上。
+ * - 优先精确匹配各 PBR 通道（基础色、法线、金属粗糙/ORM、环境遮蔽、自发光及扩展通道）；
+ * - 若着色器仅含通用名（如 `uTex`）且尚无其他输入匹配基础色，则回退匹配该槽位的基础色贴图（或首张槽位贴图）。
+ */
+export function matchSlotTexturesToUniforms(
+  model: SceneModelEntry,
+  slotKey: string,
+  uniforms: readonly MaterialUniformDef[],
+): MatchedSlotTextureBinding[] {
+  const textures = model.textures ?? []
+  if (textures.length === 0) return []
+
+  const slotBindingsByRole = new Map<
+    ModelTextureRole,
+    { tex: SceneModelTextureEntry; usage: SceneModelTextureUsage }
+  >()
+  let firstSlotEntry: { tex: SceneModelTextureEntry; usage: SceneModelTextureUsage } | null = null
+
+  for (const tex of textures) {
+    for (const usage of tex.usages) {
+      if (usage.slotKey !== slotKey) continue
+      if (!firstSlotEntry) firstSlotEntry = { tex, usage }
+      if (!slotBindingsByRole.has(usage.role)) {
+        slotBindingsByRole.set(usage.role, { tex, usage })
+      }
+    }
+  }
+  if (slotBindingsByRole.size === 0) return []
+
+  const tex2dUniforms = uniforms.filter(u => u.type === 'texture2d')
+  if (tex2dUniforms.length === 0) return []
+
+  const matched: MatchedSlotTextureBinding[] = []
+  const genericUniforms: MaterialUniformDef[] = []
+  let baseColorMatched = false
+
+  for (const u of tex2dUniforms) {
+    const { roles, generic } = inferRoleCandidatesForUniformName(u.name)
+    if (generic) {
+      genericUniforms.push(u)
+      continue
+    }
+    for (const role of roles) {
+      const hit = slotBindingsByRole.get(role)
+      if (!hit) continue
+      if (role === 'baseColor') baseColorMatched = true
+      matched.push({
+        uniformId: u.id,
+        uniformName: u.name,
+        assetId: hit.tex.assetId,
+        textureName: hit.tex.name,
+        role: hit.usage.role,
+        colorSpace: hit.usage.colorSpace,
+        wrap: hit.usage.wrap,
+        filter: hit.usage.filter,
+      })
+      break
+    }
+  }
+
+  if (!baseColorMatched && genericUniforms.length > 0) {
+    const fallback = slotBindingsByRole.get('baseColor') ?? firstSlotEntry
+    const targetUniform = genericUniforms[0]
+    if (fallback && targetUniform) {
+      matched.push({
+        uniformId: targetUniform.id,
+        uniformName: targetUniform.name,
+        assetId: fallback.tex.assetId,
+        textureName: fallback.tex.name,
+        role: fallback.usage.role,
+        colorSpace: fallback.usage.colorSpace,
+        wrap: fallback.usage.wrap,
+        filter: fallback.usage.filter,
+      })
+    }
+  }
+
+  return matched
 }

@@ -11,6 +11,7 @@ import { vPortTip } from '@starry/node-canvas'
 import { computed, ref } from 'vue'
 import {
   isOutputKind,
+  isTextureUniformType,
   type MaterialUniformValue,
   type OutputKind,
   type TextureColorSpace,
@@ -29,11 +30,13 @@ import {
   PREVIEW_RESOLUTIONS,
   type FixedPreviewResolution,
 } from '../../editor/preview/PreviewShapes'
+import { buildSceneModelTextureGroups } from '../../editor/scene/modelTextureCatalog'
 import { useEditorContext } from '../../editor/state/editorContext'
 import EnvIntensityControl from '../common/EnvIntensityControl.vue'
 import Icon from '../common/Icon.vue'
 import PlaybackTransportBar from '../common/PlaybackTransportBar.vue'
 import StudioSelect, { type StudioSelectOption } from '../common/StudioSelect.vue'
+import type { TextureAssetPresetMeta } from '../common/TextureUniformEditor.vue'
 import ToneMappingControl from '../common/ToneMappingControl.vue'
 import UniformControlList from '../common/UniformControlList.vue'
 import SceneViewportCanvas from '../scene/SceneViewportCanvas.vue'
@@ -54,6 +57,11 @@ const activeOutputKind = computed<OutputKind | 'aggregateOutput'>(
 const aggregateOutputs = computed(() => editor.activeAggregate.value?.outputs)
 const is3DMaterialOutput = computed(() => isOutputKind(activeOutputKind.value))
 const customUniforms = computed(() => editor.materialUniforms.value)
+const sceneModelAssetGroups = computed(() =>
+  buildSceneModelTextureGroups(scene.availableSceneDoc.value, {
+    focusRefId: scene.sceneContext.value?.refId,
+  }),
+)
 const showUniformControls = computed(() => is3DMaterialOutput.value && customUniforms.value.length > 0)
 const isAggregatePreview = computed(() => activeOutputKind.value === 'aggregateOutput')
 const hasScenePreviewOption = computed(() => is3DMaterialOutput.value && Boolean(scene.sceneContext.value))
@@ -277,7 +285,16 @@ function setCamera(pose: {
   texturePreviewRef.value?.setView(pose)
 }
 
-function onUpdateUniformValue(uniformId: string, value: MaterialUniformValue): void {
+function onUpdateUniformValue(
+  uniformId: string,
+  value: MaterialUniformValue,
+  textureMeta?: TextureAssetPresetMeta,
+): void {
+  const def = editor.materialUniforms.value.find(u => u.id === uniformId)
+  if (def && isTextureUniformType(def.type) && typeof value === 'string') {
+    actions.selectUniformAsset(uniformId, value, textureMeta)
+    return
+  }
   editor.updateMaterialUniform(uniformId, { value })
 }
 
@@ -524,6 +541,7 @@ defineExpose({ resetCamera, setCamera })
             <UniformControlList
               :uniforms="customUniforms"
               :assets="editor.doc.value.assets"
+              :asset-groups="sceneModelAssetGroups"
               compact
               @update-value="onUpdateUniformValue"
               @update-texture-meta="onUpdateUniformTextureMeta"
@@ -759,6 +777,7 @@ defineExpose({ resetCamera, setCamera })
             <UniformControlList
               :uniforms="customUniforms"
               :assets="editor.doc.value.assets"
+              :asset-groups="sceneModelAssetGroups"
               compact
               @update-value="onUpdateUniformValue"
               @update-texture-meta="onUpdateUniformTextureMeta"

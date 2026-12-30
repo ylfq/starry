@@ -11,6 +11,8 @@ export const MAX_AGGREGATE_PORTS = 16
 export const MAX_MATERIAL_DEFS = 64
 /** 单份文档允许的最大位图贴图资产数量。 */
 export const MAX_DOCUMENT_ASSETS = 32
+/** 单个 3D 场景允许保存的最大贴图资产数量（含多模型内置贴图与场景覆盖贴图）。 */
+export const MAX_SCENE_ASSETS = 128
 /** 导入 JSON / 贴图文件的最大原始字节上限（16 MB）。 */
 export const MAX_IMPORT_FILE_BYTES = 16_000_000
 /** 单张贴图上传文件的最大原始字节上限（16 MiB）。 */
