@@ -548,11 +548,11 @@ export function validateAggregateDefsStrict(value: unknown): ValidationResult {
 }
 
 /** 校验可选的贴图资产字典结构与体积上限（兼容仅含元数据的本地记录与内嵌 `dataUrl` 的跨设备归档）。 */
-export function validateAssetsStrict(value: unknown): ValidationResult {
+export function validateAssetsStrict(value: unknown, maxAssets = MAX_DOCUMENT_ASSETS): ValidationResult {
   if (!isRecord(value)) return { ok: false, reason: '贴图资产字典格式无效' }
   const entries = Object.entries(value)
-  if (entries.length > MAX_DOCUMENT_ASSETS) {
-    return { ok: false, reason: `贴图资产数量超过 ${MAX_DOCUMENT_ASSETS} 张上限` }
+  if (entries.length > maxAssets) {
+    return { ok: false, reason: `贴图资产数量超过 ${maxAssets} 张上限` }
   }
   for (const [key, rec] of entries) {
     if (!key.startsWith('asset:') || key.length > 64 || FORBIDDEN_IDENT_KEYS.has(key) || !isRecord(rec)) {
@@ -584,6 +584,9 @@ export function validateAssetsStrict(value: unknown): ValidationResult {
       (typeof rec.layers !== 'number' || !Number.isInteger(rec.layers) || rec.layers < 1 || rec.layers > 64)
     ) {
       return { ok: false, reason: `贴图资产「${rec.name || key}」层数超出范围` }
+    }
+    if (rec.flipY !== undefined && typeof rec.flipY !== 'boolean') {
+      return { ok: false, reason: `贴图资产「${rec.name || key}」Y 轴翻转标记无效` }
     }
   }
   return { ok: true }

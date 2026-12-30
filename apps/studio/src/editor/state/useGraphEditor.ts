@@ -191,6 +191,8 @@ export function useGraphEditor() {
     addMaterialUniform: materialDefs.addMaterialUniform,
     updateMaterialUniform: materialDefs.updateMaterialUniform,
     uploadMaterialUniformAsset: materialDefs.uploadMaterialUniformAsset,
+    adoptMaterialUniformAsset: materialDefs.adoptMaterialUniformAsset,
+    createMaterialUniformFromAsset: materialDefs.createMaterialUniformFromAsset,
     removeMaterialUniform: materialDefs.removeMaterialUniform,
     addMaterialAttribute: materialDefs.addMaterialAttribute,
     updateMaterialAttribute: materialDefs.updateMaterialAttribute,

@@ -17,11 +17,18 @@ import type {
   TextureAssetRecord,
   ToneMappingMode,
 } from '../../gpu/types'
-import type { Kind, OutputKind } from '../../graph'
+import type {
+  Kind,
+  OutputKind,
+  TextureColorSpace,
+  TextureFilterMode,
+  TextureWrapMode,
+} from '../../graph'
 import type { DocumentState } from '../document/DocumentCodec'
 import type { DrivenParamState } from '../inspector/DrivenValues'
 import type { McpBridgeState } from '../mcp/useMcpBridge'
 import type { FixedPreviewResolution, PreviewResolutionSetting } from '../preview/PreviewShapes'
+import type { SceneModelTextureCatalogItem } from '../scene/modelTextureCatalog'
 import type { SceneEditorState } from '../scene/useSceneEditor'
 import type { GraphEditorState } from './useGraphEditor'
 import type { StudioView } from './useStudioView'
@@ -97,6 +104,17 @@ export interface StudioEditorContext {
     readonly resetCurrent: () => void
     readonly uploadAsset: (nodeId: string, paramKey: string, record: TextureAssetRecord) => void
     readonly uploadUniformAsset: (uniformId: string, record: TextureAssetRecord) => void
+    readonly selectUniformAsset: (
+      uniformId: string,
+      assetId: string,
+      samplerMeta?: {
+        readonly colorSpace?: TextureColorSpace | undefined
+        readonly wrap?: TextureWrapMode | undefined
+        readonly filter?: TextureFilterMode | undefined
+      },
+    ) => void
+    readonly importSceneTextureAsUniform: (item: SceneModelTextureCatalogItem) => void
+    readonly importSceneTexturesBatch: (items: readonly SceneModelTextureCatalogItem[]) => void
     readonly createAggregate: () => void
     readonly enterAggregate: (id: string) => void
     readonly exitAggregate: (toDepth?: number) => void

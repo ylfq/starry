@@ -42,6 +42,7 @@ import {
 } from 'three/webgpu'
 import { cloneMaterialUniformDef, type MaterialUniformDef } from '../../graph'
 import { downloadBlob, sanitizeFileStem } from '../../utils/download'
+import { getAssetBlob, putAssetBlob } from '../assets/AssetBlobStore'
 import { getModelBlob } from '../assets/ModelBlobStore'
 import { TextureAssetStore } from '../assets/TextureAssetStore'
 import type { GPUContext } from '../core/GPUContext'
@@ -60,6 +61,7 @@ import {
   ensureGeometryCustomAttributes,
   parseModelBlob,
   restoreModelRestPose,
+  type ExtractedModelTexture,
   type ParsedModelAsset,
   type RestPoseNodeSnapshot,
 } from './ModelImporter'
@@ -173,6 +175,7 @@ export class SceneRenderer {
 
   private readonly ctx: GPUContext
   private readonly sharedAssets: TextureAssetStore
+  private readonly ownsAssets: boolean
   private readonly scene = new Scene()
   private readonly camera = new PerspectiveCamera(38, 1, 0.05, 160)
   private readonly raycaster = new Raycaster()
@@ -205,6 +208,9 @@ export class SceneRenderer {
   private activeDragPreview: SceneShaderDragTarget | null = null
   private activeSurface: AttachedSceneSurface | null = null
   private shaderLoader: SceneShaderLoader | null = null
+  private legacyModelTexturesHandler:
+    | ((modelId: string, modelBlobId: string, textures: readonly ExtractedModelTexture[]) => void)
+    | null = null
 
   /** 独立维护场景主视窗与工作台「场景」预览面板的两套相机状态。 */
   private readonly cameras: Record<'viewport' | 'preview', SceneCameraState> = {
@@ -228,6 +234,7 @@ export class SceneRenderer {
 
   constructor(ctx: GPUContext, sharedAssets?: TextureAssetStore) {
     this.ctx = ctx
+    this.ownsAssets = !sharedAssets
     this.sharedAssets =
       sharedAssets ??
       new TextureAssetStore(() => {
@@ -263,6 +270,7 @@ export class SceneRenderer {
 
     this.unsubRecovered = this.ctx.onRecovered(() => {
       this.scene.background = this.ctx.envBackgroundTexture
+      if (this.ownsAssets) this.sharedAssets.markAllNeedsUpdate()
       this.disposeBuiltinMaterials()
       this.clayCompiledToneMapping = null
       if (this.activeSurface) {
@@ -305,6 +313,13 @@ export class SceneRenderer {
   /** 注册按项目 ID 加载着色器数据的异步读取器（由 `editor/scene/` 注入）。 */
   setShaderLoader(loader: SceneShaderLoader): void {
     this.shaderLoader = loader
+  }
+
+  /** 注册旧版场景模型的贴图补全回调（加载历史无 `textures` 字段模型时按需回填贴图元数据与缓存）。 */
+  setLegacyModelTexturesHandler(
+    handler: ((modelId: string, modelBlobId: string, textures: readonly ExtractedModelTexture[]) => void) | null,
+  ): void {
+    this.legacyModelTexturesHandler = handler
   }
 
   /** 挂接当前可见的场景渲染画布（同一时刻仅绘制可见的 `viewport` 或 `preview` 之一）。 */
@@ -505,11 +520,9 @@ export class SceneRenderer {
     }
 
     this.ensureBuiltinMaterials()
-    if (doc.assets) {
-      this.mergeTextureAssets(doc.assets)
-    }
     this.reconcileModels(doc.models)
     this.reconcileShaderRefs(doc)
+    this.syncCombinedTextureAssets()
     this.reconcileSlotRuntimes(doc)
     this.reapplyAllMeshMaterials()
     this.rebuildHighlightOverlay()
@@ -546,23 +559,25 @@ export class SceneRenderer {
     payload: ShaderProjectPayload,
     assets?: Readonly<Record<string, TextureAssetRecord>>,
   ): void {
-    if (assets) {
-      this.mergeTextureAssets(assets)
-    }
     let matched = false
     for (const rt of this.runtimes.values()) {
       if (rt.projectId !== projectId) continue
       matched = true
       this.basePayloads.set(rt.refId, payload)
       if (assets) this.shaderAssetsByRef.set(rt.refId, { ...assets })
-      const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
-      const effectivePayload: ShaderProjectPayload = {
-        ...payload,
-        uniforms: applySceneUniformOverrides(payload.uniforms, refEntry?.uniformOverrides),
-      }
-      rt.syncPayload(effectivePayload, this.toneMapping, { alreadyResolved: true })
+      else this.shaderAssetsByRef.delete(rt.refId)
     }
     if (matched) {
+      this.syncCombinedTextureAssets()
+      for (const rt of this.runtimes.values()) {
+        if (rt.projectId !== projectId) continue
+        const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
+        const effectivePayload: ShaderProjectPayload = {
+          ...payload,
+          uniforms: applySceneUniformOverrides(payload.uniforms, refEntry?.uniformOverrides),
+        }
+        rt.syncPayload(effectivePayload, this.toneMapping, { alreadyResolved: true })
+      }
       this.syncShaderMetaRefs()
       if (this.activeDoc) {
         this.reconcileSlotRuntimes(this.activeDoc, true)
@@ -588,12 +603,17 @@ export class SceneRenderer {
         rt.markMissing(loaded.reason)
       } else {
         if (loaded.assets) {
-          this.mergeTextureAssets(loaded.assets)
           this.shaderAssetsByRef.set(rt.refId, { ...loaded.assets })
         } else {
           this.shaderAssetsByRef.delete(rt.refId)
         }
         this.basePayloads.set(rt.refId, loaded.payload)
+      }
+    }
+    this.syncCombinedTextureAssets()
+    if (loaded.ok) {
+      for (const rt of matching) {
+        if (this.runtimes.get(rt.refId) !== rt) continue
         const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
         const effectivePayload: ShaderProjectPayload = {
           ...loaded.payload,
@@ -773,18 +793,25 @@ export class SceneRenderer {
     }
   }
 
-  private mergeTextureAssets(records: Readonly<Record<string, TextureAssetRecord>>): void {
-    let changed = false
-    for (const [id, rec] of Object.entries(records)) {
-      const cur = this.combinedAssets[id]
-      if (!cur || cur.rev !== rec.rev || cur.name !== rec.name) {
-        this.combinedAssets[id] = { ...rec }
-        changed = true
+  private syncCombinedTextureAssets(): void {
+    const next: Record<string, TextureAssetRecord> = {}
+    for (const recMap of this.shaderAssetsByRef.values()) {
+      for (const [id, rec] of Object.entries(recMap)) {
+        next[id] = { ...rec }
       }
     }
-    if (changed) {
-      this.sharedAssets.syncAssets(this.combinedAssets)
+    if (this.activeDoc?.assets) {
+      for (const [id, rec] of Object.entries(this.activeDoc.assets)) {
+        next[id] = { ...rec }
+      }
     }
+    for (const key of Object.keys(this.combinedAssets)) {
+      if (!Object.hasOwn(next, key)) delete this.combinedAssets[key]
+    }
+    for (const [id, rec] of Object.entries(next)) {
+      this.combinedAssets[id] = rec
+    }
+    this.sharedAssets.syncAssets(this.combinedAssets)
   }
 
   private ensureBuiltinMaterials(): void {
@@ -877,6 +904,31 @@ export class SceneRenderer {
         if (!latestModel || latestModel.modelBlobId !== model.modelBlobId) {
           disposeParsedModelAsset(parsed)
           return
+        }
+        // 若本地 AssetBlobStore 缺失某张模型内置贴图的二进制缓存，则从 .glb 解析结果自动无损回填
+        if (latestModel.textures && latestModel.textures.length > 0 && parsed.textures.length > 0) {
+          const bySource = new Map(parsed.textures.map(t => [t.sourceKey, t.blob]))
+          const restoredBlobs = new Map<string, Blob>()
+          for (const texEntry of latestModel.textures) {
+            const existingBlob = await getAssetBlob(texEntry.assetId)
+            if (!existingBlob) {
+              const recovered = bySource.get(texEntry.sourceKey)
+              if (recovered) {
+                await putAssetBlob(texEntry.assetId, recovered)
+                restoredBlobs.set(texEntry.assetId, recovered)
+              }
+            }
+          }
+          if (restoredBlobs.size > 0 && !this.disposed) {
+            const nextCombined: Record<string, TextureAssetRecord> = { ...this.combinedAssets }
+            for (const [assetId, recoveredBlob] of restoredBlobs) {
+              const rec = nextCombined[assetId]
+              if (rec) nextCombined[assetId] = { ...rec, blob: recoveredBlob }
+            }
+            this.sharedAssets.syncAssets(nextCombined)
+          }
+        } else if (latestModel.textures === undefined && parsed.textures.length > 0) {
+          this.legacyModelTexturesHandler?.(latestModel.id, latestModel.modelBlobId, parsed.textures)
         }
         this.registerParsedModel(latestModel, parsed)
       } catch {
@@ -1235,16 +1287,17 @@ export class SceneRenderer {
     if (!loaded.ok) {
       this.basePayloads.delete(rt.refId)
       this.shaderAssetsByRef.delete(rt.refId)
+      this.syncCombinedTextureAssets()
       this.syncShaderMetaRefs()
       rt.markMissing(loaded.reason)
       return
     }
     if (loaded.assets) {
-      this.mergeTextureAssets(loaded.assets)
       this.shaderAssetsByRef.set(rt.refId, { ...loaded.assets })
     } else {
       this.shaderAssetsByRef.delete(rt.refId)
     }
+    this.syncCombinedTextureAssets()
     this.basePayloads.set(rt.refId, loaded.payload)
     this.syncShaderMetaRefs()
     const refEntry = this.activeDoc?.shaderRefs.find(r => r.refId === rt.refId)
@@ -1573,6 +1626,9 @@ export class SceneRenderer {
     this.shaderUniformDefs.value = {}
     this.shaderAssets.value = {}
     this.disposeBuiltinMaterials()
+    if (this.ownsAssets) {
+      this.sharedAssets.dispose()
+    }
     this.highlightMaterial.dispose()
     this.dragPreviewMaterial.dispose()
     this.placeholderMaterial.dispose()

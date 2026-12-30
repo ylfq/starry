@@ -5,7 +5,7 @@
  * 引擎内置的时间、视口、相机、模型与网格几何数据统一由节点库中的具名纯输出节点直接提供。
  */
 
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   defaultTextureAssetFor,
   isTextureUniformType,
@@ -18,6 +18,7 @@ import {
   type TextureFilterMode,
   type TextureWrapMode,
 } from '../../graph'
+import { modelTextureRoleColor, modelTextureRoleLabel } from '../../gpu/scene/SceneTypes'
 import { buildCustomPropertyTip } from '../../adapters/PortDescriptions'
 import {
   portTypes,
@@ -25,15 +26,57 @@ import {
   WGSL_ATTRIBUTE_TYPE_SELECT_GROUPS,
   WGSL_UNIFORM_TYPE_SELECT_GROUPS,
 } from '../../adapters/PortTypes'
+import {
+  buildSceneModelTextureGroups,
+  collectSceneModelTextures,
+} from '../../editor/scene/modelTextureCatalog'
 import { useEditorContext } from '../../editor/state/editorContext'
+import { useAssetThumbnails } from '../../editor/utils/useAssetThumbnails'
 import { axisLabel, blurOnEnter } from '../../editor/utils/ui'
 import { laneType, type MathType } from '../../math'
 import Icon from '../common/Icon.vue'
 import StudioSelect from '../common/StudioSelect.vue'
-import TextureUniformEditor from '../common/TextureUniformEditor.vue'
+import TextureUniformEditor, { type TextureAssetPresetMeta } from '../common/TextureUniformEditor.vue'
 import TypedValueEditor from '../common/TypedValueEditor.vue'
 
-const { editor, actions } = useEditorContext()
+const { editor, scene, actions } = useEditorContext()
+
+const modelTexturesDrawerOpen = ref(Boolean(scene.sceneContext.value))
+
+const sceneModelAssetGroups = computed(() =>
+  buildSceneModelTextureGroups(scene.availableSceneDoc.value, {
+    focusRefId: scene.sceneContext.value?.refId,
+  }),
+)
+
+const sceneModelTextures = computed(() =>
+  collectSceneModelTextures(scene.availableSceneDoc.value, {
+    focusRefId: scene.sceneContext.value?.refId,
+  }),
+)
+
+const focusedSceneTextures = computed(() => sceneModelTextures.value.filter(t => t.isFocusedSlot))
+const batchImportCandidates = computed(() =>
+  focusedSceneTextures.value.length > 0 ? focusedSceneTextures.value : sceneModelTextures.value,
+)
+
+const boundTextureAssetIds = computed(
+  () =>
+    new Set(
+      editor.materialUniforms.value
+        .filter(u => u.type === 'texture2d' && typeof u.value === 'string')
+        .map(u => String(u.value)),
+    ),
+)
+
+const unimportedCandidateCount = computed(
+  () => batchImportCandidates.value.filter(t => !boundTextureAssetIds.value.has(t.assetId)).length,
+)
+
+const visibleSceneTexIds = computed(() =>
+  modelTexturesDrawerOpen.value ? sceneModelTextures.value.map(t => t.assetId) : [],
+)
+const sceneTexThumbs = useAssetThumbnails(visibleSceneTexIds)
 
 const uniformRefCounts = computed(() => {
   const counts = new Map<string, number>()
@@ -96,6 +139,14 @@ function editUniformValue(def: MaterialUniformDef, next: MaterialUniformValue): 
   editor.updateMaterialUniform(def.id, { value: next })
 }
 
+function selectUniformTextureAsset(
+  def: MaterialUniformDef,
+  assetId: string,
+  presetMeta?: TextureAssetPresetMeta,
+): void {
+  actions.selectUniformAsset(def.id, assetId, presetMeta)
+}
+
 function editUniformTextureMeta(
   def: MaterialUniformDef,
   patch: { colorSpace?: TextureColorSpace; wrap?: TextureWrapMode; filter?: TextureFilterMode },
@@ -155,6 +206,72 @@ function changeAttributeType(def: MaterialAttributeDef, nextType: string): void 
             <Icon name="plus" :size="12" />
             新建
           </button>
+        </div>
+      </div>
+
+      <!-- 场景模型保留贴图快捷引入栏（仅在活动场景存在已提取模型贴图时展示） -->
+      <div v-if="sceneModelTextures.length > 0" class="scene-tex-shelf">
+        <div class="scene-tex-shelf-head">
+          <button
+            type="button"
+            class="scene-tex-toggle"
+            :aria-expanded="modelTexturesDrawerOpen"
+            @click="modelTexturesDrawerOpen = !modelTexturesDrawerOpen"
+          >
+            <Icon name="chevron" :size="11" class="shelf-caret" :class="{ folded: !modelTexturesDrawerOpen }" />
+            <Icon name="scene" :size="12" class="shelf-icon" />
+            <span>场景模型贴图</span>
+            <small>{{ sceneModelTextures.length }}</small>
+          </button>
+          <button
+            v-if="unimportedCandidateCount > 0"
+            v-tip="focusedSceneTextures.length > 0 ? '将关联材质槽的全部内置贴图一键引入为自定义输入' : '将场景模型的内置贴图一键引入为自定义输入'"
+            type="button"
+            class="scene-tex-batch-btn"
+            @click="actions.importSceneTexturesBatch(batchImportCandidates)"
+          >
+            <Icon name="sparkles" :size="10.5" />
+            <span>{{ focusedSceneTextures.length > 0 ? '引入槽位贴图' : '全部引入' }}</span>
+          </button>
+        </div>
+
+        <div v-if="modelTexturesDrawerOpen" class="scene-tex-shelf-list">
+          <div
+            v-for="item in sceneModelTextures"
+            :key="item.assetId"
+            class="scene-tex-item"
+            :class="{ 'is-focused': item.isFocusedSlot }"
+          >
+            <div class="scene-tex-thumb">
+              <img v-if="sceneTexThumbs[item.assetId]" :src="sceneTexThumbs[item.assetId]" :alt="item.name" />
+              <Icon v-else name="imageTexture" :size="13" />
+            </div>
+            <div class="scene-tex-info">
+              <strong :title="item.name">{{ item.name }}</strong>
+              <div class="scene-tex-meta">
+                <span
+                  v-for="role in item.roles"
+                  :key="role"
+                  class="scene-role-tag"
+                  :style="{ '--role-color': modelTextureRoleColor(role) }"
+                >
+                  {{ modelTextureRoleLabel(role) }}
+                </span>
+                <span v-if="item.width && item.height" class="scene-dim-tag">{{ item.width }}×{{ item.height }}</span>
+                <span class="scene-dim-tag">{{ item.colorSpace === 'linear' ? 'Linear' : 'sRGB' }}</span>
+              </div>
+            </div>
+            <span v-if="boundTextureAssetIds.has(item.assetId)" class="scene-bound-pill">已引用</span>
+            <button
+              v-tip="`引入为自定义输入 ${item.suggestedUniformName}`"
+              type="button"
+              class="scene-tex-add-btn"
+              :aria-label="`引入模型贴图 ${item.name}`"
+              @click="actions.importSceneTextureAsUniform(item)"
+            >
+              <Icon name="plus" :size="11.5" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -229,8 +346,9 @@ function changeAttributeType(def: MaterialAttributeDef, nextType: string): void 
             :filter="u.filter"
             :label="u.name"
             :assets="editor.doc.value.assets"
+            :extra-asset-groups="sceneModelAssetGroups"
             :tip="uniformDefaultTip(u)"
-            @update:asset="editUniformValue(u, $event)"
+            @update:asset="(assetId, meta) => selectUniformTextureAsset(u, assetId, meta)"
             @update:color-space="editUniformTextureMeta(u, { colorSpace: $event })"
             @update:wrap="editUniformTextureMeta(u, { wrap: $event })"
             @update:filter="editUniformTextureMeta(u, { filter: $event })"
@@ -416,6 +534,170 @@ function changeAttributeType(def: MaterialAttributeDef, nextType: string): void 
   flex-direction: column;
   gap: 8px;
   margin-top: 9px;
+}
+.scene-tex-shelf {
+  margin-top: 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(12, 20, 34, 0.78);
+  border: 1px solid rgba(56, 232, 255, 0.24);
+  overflow: hidden;
+}
+.scene-tex-shelf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  background: rgba(16, 28, 46, 0.65);
+}
+.scene-tex-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 560;
+  color: #d8f8ff;
+}
+.scene-tex-toggle small {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(56, 232, 255, 0.14);
+  color: var(--accent);
+  font: 9.5px var(--mono);
+}
+.shelf-caret {
+  color: var(--text-3);
+  transition: transform 0.14s ease;
+}
+.shelf-caret.folded {
+  transform: rotate(-90deg);
+}
+.shelf-icon {
+  color: #34d399;
+}
+.scene-tex-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  border: 1px solid rgba(56, 232, 255, 0.34);
+  color: #d6f9ff;
+  font-size: 10.5px;
+  font-weight: 560;
+  flex: none;
+}
+.scene-tex-batch-btn:hover {
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
+}
+.scene-tex-shelf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(56, 232, 255, 0.14);
+}
+.scene-tex-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(8, 12, 21, 0.84);
+  border: 1px solid rgba(148, 174, 214, 0.14);
+}
+.scene-tex-item.is-focused {
+  border-color: rgba(56, 232, 255, 0.3);
+}
+.scene-tex-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 4px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  border: 1px solid rgba(148, 174, 214, 0.2);
+  background:
+    repeating-conic-gradient(#1a2335 0% 25%, #0e1421 0% 50%) 50% / 8px 8px;
+}
+.scene-tex-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.scene-tex-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.scene-tex-info strong {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-tex-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.scene-role-tag {
+  padding: 0 4px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 3px;
+  font-size: 9.5px;
+  color: var(--role-color, #94a3b8);
+  background: rgba(148, 174, 214, 0.08);
+  border: 1px solid color-mix(in srgb, var(--role-color, #94a3b8) 38%, transparent);
+}
+.scene-dim-tag {
+  font: 9.5px var(--mono);
+  color: var(--text-3);
+}
+.scene-bound-pill {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+  color: #6ee7b7;
+  font-size: 9.5px;
+  flex: none;
+}
+.scene-tex-add-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  flex: none;
+}
+.scene-tex-add-btn:hover {
+  background: var(--accent-bg-strong);
+  border-color: var(--accent-border);
+  color: #ffffff;
 }
 .def-card {
   display: flex;

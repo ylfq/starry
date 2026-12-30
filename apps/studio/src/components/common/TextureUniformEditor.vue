@@ -21,9 +21,17 @@ import {
 } from '../../graph'
 import { builtinTextureAssetsFor, type TextureAssetRecord } from '../../gpu/types'
 import { TEXTURE_PORT_STYLES } from '../../adapters/PortTypes'
+import type { TextureAssetChoice, TextureAssetGroup } from '../../editor/scene/modelTextureCatalog'
 import { loadImageAssetFile, loadMultiImageArrayAsset } from '../../editor/utils/imageAssetLoader'
 import Icon from './Icon.vue'
 import StudioSelect, { type StudioSelectGroup } from './StudioSelect.vue'
+
+/** 选中带采样器推荐配置的贴图（如模型内置贴图）时随 `update:asset` 一并回传的建议配置。 */
+export interface TextureAssetPresetMeta {
+  readonly colorSpace?: TextureColorSpace | undefined
+  readonly wrap?: TextureWrapMode | undefined
+  readonly filter?: TextureFilterMode | undefined
+}
 
 const props = withDefaults(
   defineProps<{
@@ -34,6 +42,8 @@ const props = withDefaults(
     filter?: TextureFilterMode | undefined
     label: string
     assets?: Readonly<Record<string, TextureAssetRecord>> | undefined
+    /** 可选：前置优先展示的分组纹理（如场景模型提取的内置贴图，仅用于 `texture2d`）。 */
+    extraAssetGroups?: readonly TextureAssetGroup[] | undefined
     tip?: PortTipContent | undefined
     compact?: boolean
   }>(),
@@ -44,7 +54,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  'update:asset': [assetId: string]
+  'update:asset': [assetId: string, presetMeta?: TextureAssetPresetMeta]
   'update:colorSpace': [colorSpace: TextureColorSpace]
   'update:wrap': [wrap: TextureWrapMode]
   'update:filter': [filter: TextureFilterMode]
@@ -84,22 +94,54 @@ const uploadButtonTip = computed(() => {
   }
 })
 
+const extraChoiceById = computed(() => {
+  const map = new Map<string, TextureAssetChoice>()
+  if (effectiveType.value !== 'texture2d') return map
+  for (const grp of props.extraAssetGroups ?? []) {
+    for (const opt of grp.options) {
+      if (!map.has(opt.id)) map.set(opt.id, opt)
+    }
+  }
+  return map
+})
+
 const assetSelectGroups = computed<readonly StudioSelectGroup[]>(() => {
   const groups: StudioSelectGroup[] = []
-  const imported = Object.entries(props.assets ?? {}).map(([id, rec]) => {
-    const dimText =
-      rec.layers !== undefined
-        ? `${rec.layers}层`
-        : rec.width !== undefined && rec.height !== undefined
-          ? `${rec.width}×${rec.height}`
-          : undefined
-    return {
-      value: id,
-      label: rec.name,
-      ...(dimText !== undefined ? { badge: dimText } : {}),
-      dotColor: '#38e8ff',
+  const listedIds = new Set<string>()
+
+  if (effectiveType.value === 'texture2d') {
+    for (const grp of props.extraAssetGroups ?? []) {
+      if (grp.options.length === 0) continue
+      const opts = grp.options.map(opt => {
+        listedIds.add(opt.id)
+        return {
+          value: opt.id,
+          label: opt.label,
+          ...(opt.badge !== undefined ? { badge: opt.badge } : {}),
+          ...(opt.description !== undefined ? { description: opt.description } : {}),
+          ...(opt.dotColor !== undefined ? { dotColor: opt.dotColor } : {}),
+        }
+      })
+      groups.push({ label: grp.label, options: opts })
     }
-  })
+  }
+
+  const imported = Object.entries(props.assets ?? {})
+    .filter(([id]) => !listedIds.has(id))
+    .map(([id, rec]) => {
+      const dimText =
+        rec.layers !== undefined
+          ? `${rec.layers}层`
+          : rec.width !== undefined && rec.height !== undefined
+            ? `${rec.width}×${rec.height}`
+            : undefined
+      return {
+        value: id,
+        label: rec.name,
+        ...(dimText !== undefined ? { badge: dimText } : {}),
+        dotColor: '#38e8ff',
+      }
+    })
   if (imported.length > 0) {
     groups.push({ label: '已导入贴图', options: imported })
   }
@@ -115,6 +157,10 @@ const assetSelectGroups = computed<readonly StudioSelectGroup[]>(() => {
   })
   return groups
 })
+
+const totalAssetOptionCount = computed(() =>
+  assetSelectGroups.value.reduce((sum, grp) => sum + grp.options.length, 0),
+)
 
 const colorSpaceOptions: readonly { value: TextureColorSpace; label: string }[] = [
   { value: 'srgb', label: 'sRGB' },
@@ -134,7 +180,16 @@ const filterOptions: readonly { value: TextureFilterMode; label: string }[] = [
 
 function onSelectAsset(nextId: string): void {
   if (nextId === effectiveAssetId.value) return
-  emit('update:asset', nextId)
+  const preset = extraChoiceById.value.get(nextId)
+  const meta: TextureAssetPresetMeta | undefined =
+    preset && (preset.colorSpace || preset.wrap || preset.filter)
+      ? {
+          ...(preset.colorSpace !== undefined ? { colorSpace: preset.colorSpace } : {}),
+          ...(preset.wrap !== undefined ? { wrap: preset.wrap } : {}),
+          ...(preset.filter !== undefined ? { filter: preset.filter } : {}),
+        }
+      : undefined
+  emit('update:asset', nextId, meta)
   emit('finish')
 }
 
@@ -181,7 +236,9 @@ async function onFileChosen(event: Event): Promise<void> {
         :groups="assetSelectGroups"
         :size="compact ? 'xs' : 'sm'"
         :aria-label="`${label} 纹理资源`"
-        :menu-min-width="224"
+        :menu-min-width="244"
+        :searchable="totalAssetOptionCount > 8"
+        search-placeholder="搜索贴图资源…"
         @change="onSelectAsset"
       />
       <button

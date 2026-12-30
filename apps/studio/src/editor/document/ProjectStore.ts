@@ -310,20 +310,29 @@ export async function runWorkspaceAssetGc(extraAssetIds: Iterable<string> = []):
   for (const rec of all) {
     try {
       const parsed = JSON.parse(rec.payload) as Record<string, unknown>
+      const assets = parsed.assets
+      if (assets && typeof assets === 'object' && !Array.isArray(assets)) {
+        for (const key of Object.keys(assets)) {
+          if (key.startsWith('asset:')) referencedAssets.add(key)
+        }
+      }
       if (rec.kind === 'scene') {
         const models = parsed.models
         if (Array.isArray(models)) {
           for (const m of models) {
-            if (m && typeof m === 'object' && typeof (m as { modelBlobId?: unknown }).modelBlobId === 'string') {
-              referencedModels.add((m as { modelBlobId: string }).modelBlobId)
+            if (!m || typeof m !== 'object') continue
+            const recModel = m as { modelBlobId?: unknown; textures?: unknown }
+            if (typeof recModel.modelBlobId === 'string') {
+              referencedModels.add(recModel.modelBlobId)
             }
-          }
-        }
-      } else {
-        const assets = parsed.assets
-        if (assets && typeof assets === 'object' && !Array.isArray(assets)) {
-          for (const key of Object.keys(assets)) {
-            if (key.startsWith('asset:')) referencedAssets.add(key)
+            if (Array.isArray(recModel.textures)) {
+              for (const t of recModel.textures) {
+                if (t && typeof t === 'object' && typeof (t as { assetId?: unknown }).assetId === 'string') {
+                  const aid = (t as { assetId: string }).assetId
+                  if (aid.startsWith('asset:')) referencedAssets.add(aid)
+                }
+              }
+            }
           }
         }
       }

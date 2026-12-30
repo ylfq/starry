@@ -14,7 +14,7 @@ interface StoredBlobEntry {
   updatedAt: number
 }
 
-const MAX_MEM_BLOBS = 32
+const MAX_MEM_BLOBS = 64
 const memBlobs = new Map<string, Blob>()
 let dbPromise: Promise<IDBDatabase | null> | null = null
 

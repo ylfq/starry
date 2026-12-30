@@ -123,13 +123,15 @@ export interface SurfaceDrawOptions {
   pbrScene?: boolean
 }
 
-/** 存盘于 `DocumentState.assets` 中的单张用户导入位图元数据记录（大体积二进制载荷由 `AssetBlobStore` 托管）。 */
+/** 存盘于 `DocumentState.assets` 中的单张用户导入或模型提取位图元数据记录（大体积二进制载荷由 `AssetBlobStore` 托管）。 */
 export interface TextureAssetRecord {
   name: string
   width?: number | undefined
   height?: number | undefined
   /** 可选：用于二维纹理数组或体纹理切片的层数提示（省略时按纵横比或网格自动切分）。 */
   layers?: number | undefined
+  /** 可选：上传 GPU 时是否垂直翻转图像 Y 轴（常规图片默认 `true`；glTF/GLB 模型内置贴图遵循左上角 UV 原点为 `false`）。 */
+  flipY?: boolean | undefined
   /** 内容修订号（替换同 ID 资源时递增触发重新解码）。 */
   rev?: number | undefined
   /** 上传瞬态二进制对象（写入文档状态时自动剥离存入 `AssetBlobStore`）。 */

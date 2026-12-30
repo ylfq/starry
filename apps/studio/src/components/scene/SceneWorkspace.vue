@@ -457,6 +457,7 @@ onBeforeUnmount(() => {
       @set-slot-uniform="scene.setSlotUniformOverride"
       @reset-slot-uniform="scene.resetSlotUniformOverride"
       @reset-all-slot-uniforms="scene.resetAllSlotUniformOverrides"
+      @auto-match-slot-textures="scene.autoMatchSlotTextures"
       @upload-scene-uniform-asset="scene.uploadSceneUniformAsset"
       @finish-edit="scene.endTransaction"
       @update-transform="scene.updateModelTransform"

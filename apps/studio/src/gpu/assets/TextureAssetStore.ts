@@ -697,6 +697,7 @@ export class TextureAssetStore {
       const prev = this.records.get(id)
       const revChanged = (prev?.rev ?? 0) !== (record.rev ?? 0)
       const layersChanged = prev?.layers !== record.layers
+      const flipYChanged = (prev?.flipY ?? true) !== (record.flipY ?? true)
       const payloadProvided = record.blob !== undefined || record.dataUrl !== undefined
       if (!prev || revChanged || layersChanged || payloadProvided) {
         this.records.set(id, {
@@ -704,14 +705,31 @@ export class TextureAssetStore {
           ...(record.width !== undefined ? { width: record.width } : {}),
           ...(record.height !== undefined ? { height: record.height } : {}),
           ...(record.layers !== undefined ? { layers: record.layers } : {}),
+          ...(record.flipY !== undefined ? { flipY: record.flipY } : {}),
           ...(record.rev !== undefined ? { rev: record.rev } : {}),
         })
         this.decodedImages.delete(id)
         this.loadingTokens.delete(id)
         void this.decodeFromStore(id)
         changed = true
-      } else if (prev.name !== record.name) {
-        this.records.set(id, { ...prev, name: record.name })
+      } else if (flipYChanged || prev.name !== record.name) {
+        const { flipY: _oldFlipY, ...restPrev } = prev
+        this.records.set(id, {
+          ...restPrev,
+          name: record.name,
+          ...(record.flipY !== undefined ? { flipY: record.flipY } : {}),
+        })
+        if (flipYChanged) {
+          const nextFlipY = record.flipY ?? true
+          for (const [variantKey, tex] of this.variants) {
+            const parts = variantKey.split('|')
+            if (parts[0] === 'texture2d' && parts[1] === id) {
+              tex.flipY = nextFlipY
+              tex.needsUpdate = true
+            }
+          }
+          changed = true
+        }
       }
     }
 
@@ -764,7 +782,7 @@ export class TextureAssetStore {
       return new DataTexture(pixels, BUILTIN_2D_SIZE, BUILTIN_2D_SIZE, RGBAFormat, UnsignedByteType)
     }
     const tex = new Texture(decoded ?? createPlaceholderCanvas())
-    tex.flipY = true
+    tex.flipY = this.records.get(assetId)?.flipY ?? true
     return tex
   }
 
@@ -875,7 +893,7 @@ export class TextureAssetStore {
         const kind = parts[0] as UniformTextureType
         if (kind === 'texture2d') {
           tex.image = img
-          tex.flipY = true
+          tex.flipY = this.records.get(id)?.flipY ?? true
           tex.needsUpdate = true
         } else if (kind === 'textureCube') {
           const faces = convertImageToCubeFaces(img, BUILTIN_CUBE_SIZE)

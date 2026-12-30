@@ -3,15 +3,18 @@
  */
 
 import { isTextureColorSpace, isTextureFilterMode, isTextureWrapMode } from '../../graph'
-import type {
-  SceneCameraState,
-  SceneDocument,
-  SceneModelEntry,
-  SceneShaderOutputTarget,
-  SceneShaderRef,
-  SceneUniformOverride,
-  TextureAssetRecord,
+import {
+  isModelTextureRole,
+  type SceneCameraState,
+  type SceneDocument,
+  type SceneModelEntry,
+  type SceneModelTextureEntry,
+  type SceneShaderOutputTarget,
+  type SceneShaderRef,
+  type SceneUniformOverride,
+  type TextureAssetRecord,
 } from '../../gpu'
+import { MAX_SCENE_ASSETS } from '../document/DocumentLimits'
 import { validateAssetsStrict } from '../document/DocumentValidator'
 import { DOCUMENT_SCHEMA_VERSION, formatVersionLabel } from '../document/VersionMigration'
 
@@ -202,6 +205,64 @@ export function validateSceneDocumentStrict(value: unknown): SceneValidationResu
         return { ok: false, reason: `模型「${rawModel.name}」动画播放倍速无效` }
       }
     }
+    if (rawModel.textures !== undefined) {
+      if (!Array.isArray(rawModel.textures) || rawModel.textures.length > MAX_SCENE_ASSETS) {
+        return { ok: false, reason: `模型「${rawModel.name}」贴图清单格式无效或超出数量上限` }
+      }
+      const seenTexIds = new Set<string>()
+      for (const rawTex of rawModel.textures) {
+        if (!isRecord(rawTex)) {
+          return { ok: false, reason: `模型「${rawModel.name}」存在损坏的贴图条目` }
+        }
+        if (
+          typeof rawTex.assetId !== 'string' ||
+          !rawTex.assetId.startsWith('asset:') ||
+          rawTex.assetId.length > 64 ||
+          FORBIDDEN_KEYS.has(rawTex.assetId) ||
+          seenTexIds.has(rawTex.assetId)
+        ) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图标识「${String(rawTex.assetId)}」无效或重复` }
+        }
+        seenTexIds.add(rawTex.assetId)
+        if (typeof rawTex.sourceKey !== 'string' || !rawTex.sourceKey || rawTex.sourceKey.length > 64) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.assetId}」缺少有效的 sourceKey` }
+        }
+        if (typeof rawTex.name !== 'string' || rawTex.name.length > 120) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.assetId}」名称无效` }
+        }
+        if (rawTex.width !== undefined && (typeof rawTex.width !== 'number' || rawTex.width < 1 || rawTex.width > 8192)) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」宽度无效` }
+        }
+        if (rawTex.height !== undefined && (typeof rawTex.height !== 'number' || rawTex.height < 1 || rawTex.height > 8192)) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」高度无效` }
+        }
+        if (!isTextureColorSpace(rawTex.colorSpace) || !isTextureWrapMode(rawTex.wrap) || !isTextureFilterMode(rawTex.filter)) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」采样配置无效` }
+        }
+        if (!Array.isArray(rawTex.usages) || rawTex.usages.length > 64) {
+          return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」用途清单无效` }
+        }
+        for (const usage of rawTex.usages) {
+          if (
+            !isRecord(usage) ||
+            typeof usage.slotKey !== 'string' ||
+            !usage.slotKey ||
+            !isModelTextureRole(usage.role) ||
+            !isTextureColorSpace(usage.colorSpace) ||
+            !isTextureWrapMode(usage.wrap) ||
+            !isTextureFilterMode(usage.filter)
+          ) {
+            return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」通道绑定记录无效` }
+          }
+          if (
+            usage.uvChannel !== undefined &&
+            (typeof usage.uvChannel !== 'number' || !Number.isInteger(usage.uvChannel) || usage.uvChannel < 0 || usage.uvChannel > 7)
+          ) {
+            return { ok: false, reason: `模型「${rawModel.name}」贴图「${rawTex.name || rawTex.assetId}」UV 通道索引无效` }
+          }
+        }
+      }
+    }
   }
 
   // 校验 shaderRefs[]
@@ -269,7 +330,7 @@ export function validateSceneDocumentStrict(value: unknown): SceneValidationResu
     }
   }
   if (value.assets !== undefined) {
-    const assetRes = validateAssetsStrict(value.assets)
+    const assetRes = validateAssetsStrict(value.assets, MAX_SCENE_ASSETS)
     if (!assetRes.ok) return assetRes
   }
 
@@ -318,6 +379,30 @@ export function parseSceneDocument(rawJson: string): ParseSceneResult {
       normalize: m.normalize,
       slots: m.slots.map(s => ({ key: s.key, name: s.name })),
       meshes: m.meshes.map(ms => ({ path: ms.path, name: ms.name, slotKey: ms.slotKey })),
+      ...(m.textures !== undefined
+        ? {
+            textures: m.textures.map(
+              (t: SceneModelTextureEntry): SceneModelTextureEntry => ({
+                assetId: t.assetId,
+                sourceKey: t.sourceKey,
+                name: t.name,
+                ...(t.width !== undefined ? { width: t.width } : {}),
+                ...(t.height !== undefined ? { height: t.height } : {}),
+                colorSpace: t.colorSpace,
+                wrap: t.wrap,
+                filter: t.filter,
+                usages: t.usages.map(u => ({
+                  slotKey: u.slotKey,
+                  role: u.role,
+                  colorSpace: u.colorSpace,
+                  wrap: u.wrap,
+                  filter: u.filter,
+                  ...(u.uvChannel !== undefined ? { uvChannel: u.uvChannel } : {}),
+                })),
+              }),
+            ),
+          }
+        : {}),
       visible: m.visible,
       ...(m.animation
         ? {
@@ -361,6 +446,8 @@ export function parseSceneDocument(rawJson: string): ParseSceneResult {
                 name: rec.name,
                 ...(rec.width !== undefined ? { width: rec.width } : {}),
                 ...(rec.height !== undefined ? { height: rec.height } : {}),
+                ...(rec.layers !== undefined ? { layers: rec.layers } : {}),
+                ...(rec.flipY !== undefined ? { flipY: rec.flipY } : {}),
                 ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
                 ...(rec.dataUrl !== undefined ? { dataUrl: rec.dataUrl } : {}),
               },

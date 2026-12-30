@@ -21,6 +21,8 @@ import {
   createDefaultSceneCamera,
   createEmptySceneDocument,
   DEFAULT_MODEL_ANIMATION_STATE,
+  makeModelTextureAssetId,
+  matchSlotTexturesToUniforms,
   meshOverrideKey,
   parseModelBlob,
   putAssetBlob,
@@ -29,11 +31,13 @@ import {
   SCENE_REF_COLOR_PRESETS,
   SceneRenderer,
   slotAssignmentKey,
+  type ExtractedModelTexture,
   type GPUService,
   type SceneCameraState,
   type SceneDocument,
   type SceneModelAnimationState,
   type SceneModelEntry,
+  type SceneModelTextureEntry,
   type SceneSelection,
   type SceneShaderOutputTarget,
   type SceneShaderRef,
@@ -49,7 +53,7 @@ import {
   serializeDocumentCompact,
   type DocumentState,
 } from '../document/DocumentCodec'
-import { MAX_DOCUMENT_ASSETS } from '../document/DocumentLimits'
+import { MAX_SCENE_ASSETS } from '../document/DocumentLimits'
 import {
   generateProjectId,
   getProjectRecord,
@@ -95,11 +99,13 @@ export function useSceneEditor({
   exposure,
   notify,
 }: UseSceneEditorDeps) {
-  const renderer = new SceneRenderer(gpu.ctx, gpu.assets)
+  const renderer = new SceneRenderer(gpu.ctx)
 
   const currentSceneId = ref<string | null>(null)
   const currentCreatedAt = ref<number>(Date.now())
   const sceneDoc = ref<SceneDocument>(createEmptySceneDocument())
+  /** 未打开场景主视图时从本地工作区惰性读取的轻量场景快照（供着色器工作台直接引用场景模型贴图，不触发重型模型解析）。 */
+  const peekedSceneDoc = ref<SceneDocument | null>(null)
   const selection = ref<SceneSelection>(null)
   const sceneContext = ref<ActiveSceneContext | null>(null)
   const saveStatus = ref('已保存到本地')
@@ -142,6 +148,28 @@ export function useSceneEditor({
     return map
   })
 
+  /** 供着色器工作台访问当前活动（或最近打开）场景文档，便于直接选用已导入模型的内置贴图。 */
+  const availableSceneDoc = computed<SceneDocument>(() =>
+    currentSceneId.value ? sceneDoc.value : (peekedSceneDoc.value ?? sceneDoc.value),
+  )
+
+  /** 轻量读取最近打开的场景文档元数据（仅 JSON，不触发 WebGPU 或 GLB 几何解析），供设计台随时列出模型贴图。 */
+  async function loadAvailableSceneTexturesMeta(): Promise<void> {
+    if (currentSceneId.value) return
+    const preferred = readCurrentSceneId()
+    const targetId = preferred || (await listProjectSummaries('scene'))[0]?.id
+    if (!targetId) {
+      peekedSceneDoc.value = null
+      return
+    }
+    const rec = await getProjectRecord(targetId)
+    if (!rec || rec.kind !== 'scene') return
+    const parsed = parseSceneDocument(rec.payload)
+    if (parsed.ok) {
+      peekedSceneDoc.value = parsed.scene
+    }
+  }
+
   async function refreshProjectLists(): Promise<void> {
     const [shaders, scenes] = await Promise.all([
       listProjectSummaries('shader'),
@@ -150,6 +178,73 @@ export function useSceneEditor({
     shaderProjects.value = shaders
     sceneProjects.value = scenes
   }
+
+  /** 将从 glTF/GLB 提取的贴图写入 `AssetBlobStore` 并构建受容量上限约束的文档资产元数据与模型贴图条目。 */
+  async function persistExtractedModelTextures(
+    modelBlobId: string,
+    extracted: readonly ExtractedModelTexture[],
+    existingAssets: Readonly<Record<string, TextureAssetRecord>> | undefined,
+  ): Promise<{
+    readonly entries: SceneModelTextureEntry[]
+    readonly assetRecords: Record<string, TextureAssetRecord>
+    readonly skippedCount: number
+  }> {
+    const entries: SceneModelTextureEntry[] = []
+    const assetRecords: Record<string, TextureAssetRecord> = {}
+    const existingKeys = new Set(Object.keys(existingAssets ?? {}))
+    let totalAssetSlots = existingKeys.size
+    let skippedCount = 0
+
+    for (const tex of extracted) {
+      const assetId = makeModelTextureAssetId(modelBlobId, tex.sourceKey)
+      const alreadyRegistered = existingKeys.has(assetId) || Object.hasOwn(assetRecords, assetId)
+      if (!alreadyRegistered && totalAssetSlots >= MAX_SCENE_ASSETS) {
+        skippedCount++
+        continue
+      }
+      await putAssetBlob(assetId, tex.blob)
+      if (!alreadyRegistered) {
+        totalAssetSlots++
+      }
+      assetRecords[assetId] = {
+        name: tex.name,
+        ...(tex.width !== undefined ? { width: tex.width } : {}),
+        ...(tex.height !== undefined ? { height: tex.height } : {}),
+        flipY: false,
+      }
+      entries.push({
+        assetId,
+        sourceKey: tex.sourceKey,
+        name: tex.name,
+        ...(tex.width !== undefined ? { width: tex.width } : {}),
+        ...(tex.height !== undefined ? { height: tex.height } : {}),
+        colorSpace: tex.colorSpace,
+        wrap: tex.wrap,
+        filter: tex.filter,
+        usages: tex.usages.map(u => ({ ...u })),
+      })
+    }
+
+    return { entries, assetRecords, skippedCount }
+  }
+
+  // 对旧版场景中尚未保存 `textures` 字段的模型，在加载 `.glb` 时静默补全贴图缓存与元数据（不污染撤销栈）
+  renderer.setLegacyModelTexturesHandler((modelId, modelBlobId, extracted) => {
+    void (async () => {
+      const target = sceneDoc.value.models.find(m => m.id === modelId && m.modelBlobId === modelBlobId)
+      if (!target || target.textures !== undefined || extracted.length === 0) return
+      const persisted = await persistExtractedModelTextures(modelBlobId, extracted, sceneDoc.value.assets)
+      const latest = sceneDoc.value.models.find(m => m.id === modelId && m.modelBlobId === modelBlobId)
+      if (!latest || latest.textures !== undefined) return
+      if (Object.keys(persisted.assetRecords).length > 0) {
+        sceneDoc.value.assets ??= {}
+        for (const [id, rec] of Object.entries(persisted.assetRecords)) {
+          sceneDoc.value.assets[id] = rec
+        }
+      }
+      latest.textures = persisted.entries
+    })()
+  })
 
   // 注册着色器加载器（过滤掉非 shader 项目并做严格校验）
   renderer.setShaderLoader(async projectId => {
@@ -283,6 +378,7 @@ export function useSceneEditor({
     currentSceneId.value = rec.id
     currentCreatedAt.value = rec.createdAt
     sceneDoc.value = parsed.scene
+    peekedSceneDoc.value = null
     selection.value = null
     endTransaction()
     writeCurrentSceneId(rec.id)
@@ -343,14 +439,22 @@ export function useSceneEditor({
     sceneDoc.value.name = clean
   }
 
-  /** 导入 `.glb` 或自包含 `.gltf` 模型文件，执行预处理并写入 `ModelBlobStore` 与场景文档。 */
+  /** 导入 `.glb` 或自包含 `.gltf` 模型文件，执行预处理并保留其中贴图写入本地工作区与场景文档。 */
   async function importModelFile(file: File): Promise<SceneModelEntry | null> {
     importingModel.value = true
-    importingStatusText.value = `正在解析模型「${file.name}」并生成 MikkTSpace 切线…`
+    importingStatusText.value = `正在解析模型「${file.name}」、提取贴图并生成 MikkTSpace 切线…`
     try {
       const parsed = await parseModelBlob(file, file.name)
-      importingStatusText.value = '正在保存模型到本地工作区…'
+      importingStatusText.value =
+        parsed.textures.length > 0
+          ? `正在保存模型与 ${parsed.textures.length} 张内置贴图到本地工作区…`
+          : '正在保存模型到本地工作区…'
       const stored = await putModelBlob(file.name, file)
+
+      const persistedTextures =
+        parsed.textures.length > 0
+          ? await persistExtractedModelTextures(stored.id, parsed.textures, sceneDoc.value.assets)
+          : { entries: [] as SceneModelTextureEntry[], assetRecords: {} as Record<string, TextureAssetRecord>, skippedCount: 0 }
 
       const displayName = file.name.replace(/\.(glb|gltf)$/i, '').slice(0, 60) || '未命名模型'
       const entry: SceneModelEntry = {
@@ -361,6 +465,7 @@ export function useSceneEditor({
         normalize: true,
         slots: parsed.slots,
         meshes: parsed.meshes,
+        textures: persistedTextures.entries,
         visible: true,
         ...(parsed.animationClips.length > 0
           ? { animation: { ...DEFAULT_MODEL_ANIMATION_STATE } }
@@ -368,6 +473,12 @@ export function useSceneEditor({
       }
 
       remember()
+      if (Object.keys(persistedTextures.assetRecords).length > 0) {
+        sceneDoc.value.assets ??= {}
+        for (const [assetId, rec] of Object.entries(persistedTextures.assetRecords)) {
+          sceneDoc.value.assets[assetId] = rec
+        }
+      }
       sceneDoc.value.models.push(entry)
       renderer.registerParsedModel(entry, parsed)
       selection.value = { kind: 'model', modelId: entry.id }
@@ -375,10 +486,16 @@ export function useSceneEditor({
       const warnCount = parsed.diagnostics.length
       const animPart =
         parsed.animationClips.length > 0 ? `，${parsed.animationClips.length} 段动画` : ''
+      const texPart =
+        persistedTextures.entries.length > 0
+          ? persistedTextures.skippedCount > 0
+            ? `，保留 ${persistedTextures.entries.length} 张贴图（${persistedTextures.skippedCount} 张因达场景上限跳过）`
+            : `，保留 ${persistedTextures.entries.length} 张贴图`
+          : ''
       notify(
         warnCount > 0
-          ? `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽${animPart}，${warnCount} 条诊断提示）`
-          : `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${parsed.meshes.length} 个网格${animPart}）`,
+          ? `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽${texPart}${animPart}，${warnCount} 条诊断提示）`
+          : `已导入模型「${displayName}」（${parsed.slots.length} 个材质槽，${parsed.meshes.length} 个网格${texPart}${animPart}）`,
       )
       return entry
     } catch (err) {
@@ -392,6 +509,11 @@ export function useSceneEditor({
 
   function collectSceneReferencedAssetIds(doc: SceneDocument): Set<string> {
     const used = new Set<string>()
+    for (const model of doc.models) {
+      for (const tex of model.textures ?? []) {
+        if (tex.assetId.startsWith('asset:')) used.add(tex.assetId)
+      }
+    }
     for (const refEntry of doc.shaderRefs) {
       for (const ov of Object.values(refEntry.uniformOverrides ?? {})) {
         if (typeof ov.value === 'string' && ov.value.startsWith('asset:')) used.add(ov.value)
@@ -616,10 +738,10 @@ export function useSceneEditor({
     refId: string,
     uniformId: string,
     patch: {
-      value?: MaterialUniformValue
-      colorSpace?: TextureColorSpace
-      wrap?: TextureWrapMode
-      filter?: TextureFilterMode
+      value?: MaterialUniformValue | undefined
+      colorSpace?: TextureColorSpace | undefined
+      wrap?: TextureWrapMode | undefined
+      filter?: TextureFilterMode | undefined
     },
     txKey?: string,
   ): void {
@@ -697,10 +819,10 @@ export function useSceneEditor({
     slotKey: string,
     uniformId: string,
     patch: {
-      value?: MaterialUniformValue
-      colorSpace?: TextureColorSpace
-      wrap?: TextureWrapMode
-      filter?: TextureFilterMode
+      value?: MaterialUniformValue | undefined
+      colorSpace?: TextureColorSpace | undefined
+      wrap?: TextureWrapMode | undefined
+      filter?: TextureFilterMode | undefined
     },
     txKey?: string,
   ): void {
@@ -778,6 +900,35 @@ export function useSceneEditor({
     pruneUnusedSceneAssets()
   }
 
+  /** 按材质槽内置贴图通道语义一键匹配该槽已分配着色器的 `texture2d` 自定义输入（单步可撤销）。 */
+  function autoMatchSlotTextures(modelId: string, slotKey: string): number {
+    const model = sceneDoc.value.models.find(m => m.id === modelId)
+    if (!model) return 0
+    const sKey = slotAssignmentKey(modelId, slotKey)
+    const refId = sceneDoc.value.slotAssignments[sKey]
+    if (!refId) return 0
+    const uniforms = renderer.shaderUniformDefs.value[refId] ?? []
+    const bindings = matchSlotTexturesToUniforms(model, slotKey, uniforms)
+    if (bindings.length === 0) {
+      notify('未找到与材质槽内置贴图通道相匹配的二维贴图自定义输入，可在下方下拉框手动选择')
+      return 0
+    }
+    remember()
+    sceneDoc.value.slotUniformOverrides ??= {}
+    sceneDoc.value.slotUniformOverrides[sKey] ??= {}
+    for (const b of bindings) {
+      sceneDoc.value.slotUniformOverrides[sKey][b.uniformId] = {
+        value: b.assetId,
+        colorSpace: b.colorSpace,
+        wrap: b.wrap,
+        filter: b.filter,
+      }
+    }
+    pruneUnusedSceneAssets()
+    notify(`已自动匹配 ${bindings.length} 项材质槽贴图（${bindings.map(b => b.uniformName).join('、')}）`)
+    return bindings.length
+  }
+
   /** 在场景检查器中为着色器引用或材质槽的二维贴图 Uniform 覆盖上传本地图片资产。 */
   function uploadSceneUniformAsset(
     target:
@@ -786,8 +937,8 @@ export function useSceneEditor({
     record: TextureAssetRecord,
   ): void {
     const existingCount = Object.keys(sceneDoc.value.assets ?? {}).length
-    if (existingCount >= MAX_DOCUMENT_ASSETS) {
-      notify(`无法导入贴图：当前场景贴图覆盖资产已达上限（${MAX_DOCUMENT_ASSETS} 张）`)
+    if (existingCount >= MAX_SCENE_ASSETS) {
+      notify(`无法导入贴图：当前场景贴图资产已达上限（${MAX_SCENE_ASSETS} 张）`)
       return
     }
     const suffix = globalThis.crypto?.randomUUID?.()?.slice(0, 8) ?? Math.random().toString(36).slice(2, 10)
@@ -907,8 +1058,12 @@ export function useSceneEditor({
 
   onMounted(() => {
     void refreshProjectLists()
+    void loadAvailableSceneTexturesMeta()
     unsubProjects = subscribeProjectChanges(evt => {
       void refreshProjectLists()
+      if (!currentSceneId.value && evt.kind === 'scene') {
+        void loadAvailableSceneTexturesMeta()
+      }
       if (evt.projectId === currentSceneId.value) {
         if (evt.type === 'delete') {
           currentSceneId.value = null
@@ -943,6 +1098,7 @@ export function useSceneEditor({
     renderer,
     currentSceneId,
     sceneDoc,
+    availableSceneDoc,
     selection,
     sceneContext,
     saveStatus,
@@ -980,7 +1136,9 @@ export function useSceneEditor({
     setSlotUniformOverride,
     resetSlotUniformOverride,
     resetAllSlotUniformOverrides,
+    autoMatchSlotTextures,
     uploadSceneUniformAsset,
+    loadAvailableSceneTexturesMeta,
     updateCameraState,
     resetCamera,
     frameSelection,

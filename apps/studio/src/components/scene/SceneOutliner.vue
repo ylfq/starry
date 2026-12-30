@@ -261,6 +261,14 @@ onBeforeUnmount(() => {
           </button>
           <Icon name="box" :size="13" class="row-icon" />
           <span class="row-name">{{ model.name }}</span>
+          <span
+            v-if="(model.textures?.length ?? 0) > 0"
+            v-tip="`已保留 ${model.textures?.length ?? 0} 张模型内置贴图，可供着色器引用`"
+            class="tex-badge-pill"
+          >
+            <Icon name="imageTexture" :size="9" />
+            <span>{{ model.textures?.length }}</span>
+          </span>
           <button
             v-if="modelAnimBadge(model)"
             v-tip="modelAnimBadge(model)?.tip"
@@ -586,6 +594,19 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: #f59e0b;
   box-shadow: 0 0 6px rgba(245, 158, 11, 0.75);
+  flex: none;
+}
+.tex-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 232, 255, 0.28);
+  background: rgba(56, 232, 255, 0.09);
+  color: #9beeff;
+  font: 10px var(--mono);
   flex: none;
 }
 .anim-badge-btn {

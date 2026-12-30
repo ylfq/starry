@@ -118,6 +118,8 @@ function stripAndStashInlineAssets(
       name: rec.name,
       ...(rec.width !== undefined ? { width: rec.width } : {}),
       ...(rec.height !== undefined ? { height: rec.height } : {}),
+      ...(rec.layers !== undefined ? { layers: rec.layers } : {}),
+      ...(rec.flipY !== undefined ? { flipY: rec.flipY } : {}),
       ...(rec.rev !== undefined ? { rev: rec.rev } : {}),
     }
   }
@@ -320,6 +322,8 @@ export async function serializeDocumentWithAssets(doc: DocumentState): Promise<s
       name: rec.name,
       ...(rec.width !== undefined ? { width: rec.width } : {}),
       ...(rec.height !== undefined ? { height: rec.height } : {}),
+      ...(rec.layers !== undefined ? { layers: rec.layers } : {}),
+      ...(rec.flipY !== undefined ? { flipY: rec.flipY } : {}),
       ...(dataUrl !== undefined ? { dataUrl } : {}),
     }
   }
