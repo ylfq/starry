@@ -23,7 +23,7 @@
 | `GraphModel.ts` | 定义通用最小图数据契约：`BaseGraphNode`、`BaseGraphEdge`、`BaseGraph`、`PortRef`、`ConnectOutcome`。 |
 | `GraphTopology.ts` | 构建双向邻接表 `indexGraphAdjacency`；提供祖先/下游遍历（`collectAncestors` / `collectAffectedDescendants`）、谓词匹配（`hasMatchingAncestor`）与拓扑子图缓存键计算（`computeSubgraphKey`）。 |
 | `LayoutEngine.ts` | 定义卡片布局常量 `DEFAULT_LAYOUT_METRICS`，按输出/输入行数量计算卡片高度（`cardHeightFromCounts`）、端口世界坐标锚点（`computePortAnchor`）与顶部预览框世界位置（`previewBoxPosition`）。 |
-| `WirePath.ts` | 根据起终点坐标与水平距离自适应曲率，计算三次贝塞尔连线 SVG 路径字符串（`wirePath`）。 |
+| `WirePath.ts` | 仅根据两端口坐标计算三次贝塞尔连线（`wirePath`）和裁剪包围盒（`wireBounds`）。水平控制柄长度只取决于水平跨距，保持同列正向分支的上下顺序。 |
 | `DotGrid.ts` | 纯数学自适应点阵倍频计算（`resolveDotGridOctave`、`resolveDotGridLayers`、`computeDotGridRange`），随画布缩放平滑切换主/副两级网格间距与透明度，不触碰任何 DOM / Canvas API。 |
 
 ### 2. `src/adapter/` —— 宿主领域适配契约
